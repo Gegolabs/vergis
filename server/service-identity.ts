@@ -185,12 +185,19 @@ export const mensajeRechazo = (m: MotivoRechazo): string =>
  * borde desvía la request al camino de servicio (sin SSO) y el nodo, mirando solo el primero, la
  * trataría como una request del proxy: un bypass del SSO. Por eso el nodo lee todos los valores.
  */
-export const valoresDeAuthorization = (rawHeaders: readonly string[]): string[] => {
-  const vals: string[] = []
-  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
-    if (rawHeaders[i].toLowerCase() === 'authorization') vals.push(rawHeaders[i + 1])
+export const valoresDeAuthorization = (req: Pick<IncomingMessage, 'headers'> & { rawHeaders?: readonly string[] }): string[] => {
+  const raw = req.rawHeaders
+  if (Array.isArray(raw)) {
+    const vals: string[] = []
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      if (String(raw[i]).toLowerCase() === 'authorization') vals.push(String(raw[i + 1]))
+    }
+    return vals
   }
-  return vals
+  // Sin `rawHeaders` (un `IncomingMessage` de `node:http` siempre lo trae; un doble de prueba puede
+  // no traerlo): lo que haya en `headers`, todos los valores si llegó como arreglo.
+  const h = req.headers?.['authorization'] as string | string[] | undefined
+  return h === undefined ? [] : Array.isArray(h) ? h.map(String) : [String(h)]
 }
 
 /** Las cabeceras de identidad del proxy: el registro de un rechazo dice cuáles llegaron (nunca su valor). */

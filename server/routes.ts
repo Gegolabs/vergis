@@ -248,7 +248,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // 401 siempre, calce o no alguno: con dos, el borde y el nodo pueden estar leyendo cabeceras
     // distintas, y ninguna request legítima —ni la del proxy ni la de un agente— trae dos.
     let svc: ServicePrincipal | null = null
-    const auths = valoresDeAuthorization(req.rawHeaders)
+    const auths = valoresDeAuthorization(req)
     if (auths.length > 1) {
       deps.service?.record({
         type: 'rechazo-servicio',
