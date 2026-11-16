@@ -5,7 +5,7 @@
  *  · ver la página y la lista de compartido  → canOpen (cualquiera con acceso)
  *  · editar la demanda                        → canCollaborate (colaborador+)
  *  · visibilidad / compartir / ownership      → canGovern (solo dueño)
- *  · filtros fijados en la cabecera (CAP-230)  → canGovern (solo dueño): cambian lo que ven TODOS
+ *  · filtros fijados en la cabecera (CAP-234)  → canGovern (solo dueño): cambian lo que ven TODOS
  *
  * Es ortogonal a la RLS de datos (que sigue filtrando filas al renderizar el PI).
  */
@@ -43,10 +43,10 @@ export interface PiConfigDeps {
   /** #207 · Aviso de que un nombre visible cambió: el serving refresca su mapa de overrides SIN
    *  reiniciar. Sin esto, renombrar seguiría exigiendo un despliegue — que es el issue entero. */
   onDisplayNameChange?: () => void
-  /** CAP-230 · Aviso de que los fijados cambiaron: el serving refresca su mapa vivo. Se espera antes
+  /** CAP-234 · Aviso de que los fijados cambiaron: el serving refresca su mapa vivo. Se espera antes
    *  de redirigir, para que la vista a la que vuelve el dueño ya muestre (o deje de mostrar) el fijado. */
   onPinnedChange?: () => Promise<void> | void
-  /** CAP-230 · Los `filters:` de la spec VIGENTE del PI ({id, rótulo}). Valida un fijado nuevo y nombra
+  /** CAP-234 · Los `filters:` de la spec VIGENTE del PI ({id, rótulo}). Valida un fijado nuevo y nombra
    *  los huérfanos. Ausente ⇒ no se ofrece fijar desde la consola (no hay contra qué validar). */
   filtersOf?: (code: string) => { id: string; label: string }[]
   secret: string
@@ -90,7 +90,7 @@ export function createPiConfig(deps: PiConfigDeps): PiConfigHandler {
         const f = await readForm(req)
         requireCsrf(f, token)
         await handleWrite(deps, target.code, role, op, f, email)
-        // CAP-230 · El alfiler de la bandeja vuelve a la MISMA vista. `vuelta` es solo una query
+        // CAP-234 · El alfiler de la bandeja vuelve a la MISMA vista. `vuelta` es solo una query
         // (`?…`) que se cuelga de la ruta del propio PI: no puede llevar a otro sitio ni a otro PI.
         const slug = m[1].toLowerCase()
         const vuelta = op === 'fijados' ? safeVuelta(f['vuelta']) : null
@@ -169,7 +169,7 @@ async function handleWrite(
     deps.audit({ type: 'pi-governance-write', op: 'demanda', pi: code, value: maxAge.toUpperCase(), by })
     return
   }
-  // CAP-230 · Fijar o desfijar un filtro en la cabecera: solo el dueño (y el admin, dueño por override).
+  // CAP-234 · Fijar o desfijar un filtro en la cabecera: solo el dueño (y el admin, dueño por override).
   if (op === 'fijados') {
     if (!canGovern(role)) throw new Forbidden('Solo el dueño del PI fija filtros en la cabecera.')
     const ref = (f['ref'] ?? '').trim()
@@ -308,7 +308,7 @@ async function configPage(
     </form>
     <p class="sub">Cada cuánto el negocio necesita el dato fresco (duración ISO-8601). Techo: ≤ la oferta más fina de sus fuentes.</p>`
 
-  // CAP-230 · El estado completo de los fijados, aunque la vista que el dueño tiene abierta no muestre
+  // CAP-234 · El estado completo de los fijados, aunque la vista que el dueño tiene abierta no muestre
   // ese filtro: incluidos los HUÉRFANOS (fijados cuyo filtro ya no está en la spec vigente).
   const declarados = deps.filtersOf?.(target.code) ?? []
   const fijRows = fijados

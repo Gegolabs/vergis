@@ -92,7 +92,7 @@ hito H2 del diseño `work/004-cluster-disenos-backlog-2026-08-07/05-111-rubrica-
   no fijado: como estado, si está activo—; el estado se ve de un golpe, porque sellos, fijados y chips
   lo declaran sin abrir nada; la bandeja es el lugar donde está todo en todos los PI, y el fijado es un
   atajo, nunca el único lugar; y el filtro que se usa cada vez no debería costar un clic, y quien sabe
-  cuál es en cada PI es su dueño — fuente: `docs/superficie-de-estado.md` §1 y §3·ter (`CAP-230`).
+  cuál es en cada PI es su dueño — fuente: `docs/superficie-de-estado.md` §1 y §3·ter (`CAP-234`).
 - **Zona:** normal
 - **Cómo suena chocarla:** «incorporar en la cabecera del gráfico filtros de…» · «en el encabezado
   del dashboard debe permitir seleccionar…» · «los filtros deben ir en la parte superior» · «poner el

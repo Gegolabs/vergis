@@ -53,7 +53,7 @@ export const renderHtmlPiece: Capability = {
     // CONVENCIÓN (TX-11 «una cosa, un lugar»): el selector de alcance vive en la BANDA (el sello ES
     // el control), no en la bandeja. El tab «Controles» de la bandeja queda para la maquinaria
     // (facetas de dashboard / runtime de tabla). Los selectores de alcance NO viven aquí.
-    // CAP-230 · Filtros FIJADOS por el dueño: los mismos `FilterResolved` de la bandeja, repetidos en la
+    // CAP-234 · Filtros FIJADOS por el dueño: los mismos `FilterResolved` de la bandeja, repetidos en la
     // barra. Solo los que la vista resolvió (un filtro cuyo catálogo no participa de esta página tampoco
     // está en la bandeja: fijado y bandeja se comportan igual, por construcción). En papel no existen:
     // el fijado es comodidad de pantalla y el PDF tiene que ser idéntico con y sin fijados.
@@ -84,7 +84,7 @@ export const renderHtmlPiece: Capability = {
     // El tab «Controles» reúne los filtros SERVER-SIDE (#82, re-render por navegación) y las facetas
     // client-side de `interactions.filters` — en ese orden: los primeros re-anclan charts y KPIs de
     // una vez; las segundas son el camino barato para tablas/KPIs sin gráficos.
-    // CAP-230 · El alfiler de cada filtro, solo para el dueño (`pinOwner` lo manda el serving).
+    // CAP-234 · El alfiler de cada filtro, solo para el dueño (`pinOwner` lo manda el serving).
     const pinCtl = !print && pinOwner ? { action: pinOwner.action, csrf: pinOwner.csrf, pinned: new Set(pinOwner.refs) } : undefined
     const trayFilters = renderTrayFilters(filters ?? [], pages?.active, fnav, flt, pinCtl)
     // Grupo «Descargar» a nivel de DOCUMENTO (#65 · D9): el PDF congela el documento entero con la
@@ -124,7 +124,7 @@ export const renderHtmlPiece: Capability = {
     if (contextStrip) css += CONTEXT_BAR_CSS
     if (headerNav) css += HEADER_NAV_CSS
     if (chips) css += FILTER_CHIPS_CSS
-    // CAP-230 · La hoja del fijado viaja SOLO con fijados, y la del alfiler SOLO al dueño: sin ninguno de
+    // CAP-234 · La hoja del fijado viaja SOLO con fijados, y la del alfiler SOLO al dueño: sin ninguno de
     // los dos, el documento es el de siempre, byte a byte.
     if (pinnedFilters.length) css += PINNED_FILTERS_CSS
     if (pinCtl && trayFilters) css += PIN_OWNER_CSS
@@ -348,7 +348,7 @@ function renderContextStrip(
   const sellos = seals
     .map((s) => `<span class="vctx-item vctx-drill" data-ctx="${escapeHtml(s.key)}"><span class="vctx-k">${escapeHtml(s.label)}</span><span class="vctx-v">${escapeHtml(s.value)}</span></span>`)
     .join('')
-  // CAP-230 · Los fijados van al final, después de los sellos, separados por un borde: el alcance dice
+  // CAP-234 · Los fijados van al final, después de los sellos, separados por un borde: el alcance dice
   // QUÉ documento se mira; el fijado es un filtro dentro de él.
   if (!pins) return items || sellos ? `<div class="vctxbar">${items}${sellos}</div>` : ''
   const sep = items || sellos ? ' vctx-pinsep' : ''
@@ -367,7 +367,7 @@ function pinnedValueText(f: FilterResolved): string {
 }
 
 /**
- * CAP-230 · Los filtros fijados de la barra: rótulo con alfiler + un `<details>` cuyo popover trae la
+ * CAP-234 · Los filtros fijados de la barra: rótulo con alfiler + un `<details>` cuyo popover trae la
  * MISMA lista que la sección del filtro en la bandeja (mismos enlaces `fltHref`, mismo buscador local,
  * mismo plegado CSS). No hay nada que sincronizar: las dos vistas leen y escriben el mismo `flt.<id>`
  * de la URL. Funciona sin JavaScript, como la bandeja. Todo es `.vctx-screen`: en papel no se pinta, y
@@ -392,7 +392,7 @@ function renderPinnedFilters(pinned: FilterResolved[], activePage: string | unde
 }
 
 /**
- * CSS del fijado (CAP-230). Viaja SOLO cuando hay fijados. Todo sale de los tokens del theme: el
+ * CSS del fijado (CAP-234). Viaja SOLO cuando hay fijados. Todo sale de los tokens del theme: el
  * fijado no trae colores propios. Se distingue del sello por el peso del valor (normal, no negrita)
  * y el borde punteado: se lee como «filtro», no como «documento».
  *
@@ -418,7 +418,7 @@ const PINNED_FILTERS_CSS = `
 @media print{.vfltbar.vflt-solo-print{display:flex}}
 `
 
-/** CSS del alfiler del dueño en la bandeja (CAP-230). Viaja SOLO al dueño. */
+/** CSS del alfiler del dueño en la bandeja (CAP-234). Viaja SOLO al dueño. */
 const PIN_OWNER_CSS = `
 .faceta-title .vflt-pinform{display:inline-flex;margin:0 6px 0 auto}
 .vflt-pin{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;font:inherit;font-size:10px;line-height:1.4;text-transform:none;letter-spacing:0;color:var(--fg-dim,#64748b);background:transparent;border:1px dashed var(--border,#cbd5e1);border-radius:999px;cursor:pointer}
@@ -591,7 +591,7 @@ function renderFilterChips(
   pinned: Set<string> = new Set(),
 ): string {
   const all = filters.filter((f) => f.selected.length > 0)
-  // CAP-230 · Un filtro FIJADO no emite chip: su estado ya se ve en la barra, y repetirlo abajo
+  // CAP-234 · Un filtro FIJADO no emite chip: su estado ya se ve en la barra, y repetirlo abajo
   // violaría «una cosa, un lugar». Pero SÍ entra en la línea de papel: el estado del documento es el
   // mismo esté donde esté el control.
   const active = all.filter((f) => !pinned.has(f.id))
@@ -609,13 +609,13 @@ function renderFilterChips(
     // Solo facetas: contenedor vacío y oculto, listo para que `update()` lo pueble y lo muestre.
     const facetBar = `<div class="vfltbar"${barId} hidden><span class="vflt-k vflt-screen">Filtros</span>${live}`
     if (hasFacets) {
-      // CAP-230 · Si lo único activo es un fijado, su línea de papel no puede vivir en la franja de las
+      // CAP-234 · Si lo único activo es un fijado, su línea de papel no puede vivir en la franja de las
       // facetas: esa nace `hidden` y el script solo la muestra cuando hay un chip, así que imprimir
       // desde el navegador la perdería. Va en su propia franja de papel, y la de facetas queda como siempre.
       if (all.length) return `<div class="vfltbar vflt-solo-print">${printLine}</div>${facetBar}</div>`
       return `${facetBar}${printLine}</div>`
     }
-    // CAP-230 · Solo fijados activos: en pantalla no hay chip que mostrar (ni un rótulo «Filtros» suelto);
+    // CAP-234 · Solo fijados activos: en pantalla no hay chip que mostrar (ni un rótulo «Filtros» suelto);
     // la franja existe por su línea de papel.
     return `<div class="vfltbar vflt-solo-print">${printLine}</div>`
   }
@@ -675,7 +675,7 @@ function renderTrayFilters(
   flt: Record<string, string[]>,
   pin?: { action: string; csrf: string; pinned: Set<string> },
 ): string {
-  // CAP-230 · El alfiler vuelve a la MISMA vista (página, ctx, flt, from): es la query de esta vista.
+  // CAP-234 · El alfiler vuelve a la MISMA vista (página, ctx, flt, from): es la query de esta vista.
   const vuelta = pin ? fltHref(activePage, carry, flt) : ''
   const lleno = pin ? pin.pinned.size >= PI_PINNED_FILTERS_MAX : false
   return filters
@@ -688,7 +688,7 @@ function renderTrayFilters(
 }
 
 /**
- * CAP-230 · El alfiler del dueño: un formulario `POST` a `/<slug>/config/fijados` con el CSRF de
+ * CAP-234 · El alfiler del dueño: un formulario `POST` a `/<slug>/config/fijados` con el CSRF de
  * `/config`. Sin JavaScript. Con el tope lleno, el de un filtro no fijado se pinta deshabilitado y
  * dice por qué; el servidor igual rechaza un tercero (lo que no hace, lo dice).
  */
@@ -714,7 +714,7 @@ function renderPinForm(f: FilterResolved, pin: { action: string; csrf: string; p
 
 /**
  * Lo que la sección de un filtro de bandeja trae bajo su título: el «limpiar» y el cuerpo (buscador,
- * plegado, opciones). Lo comparten la bandeja y el fijado de la barra (CAP-230): las dos vistas del
+ * plegado, opciones). Lo comparten la bandeja y el fijado de la barra (CAP-234): las dos vistas del
  * mismo filtro emiten los mismos enlaces. `allPrefix` separa el id del plegado de cada copia.
  */
 function trayFilterBody(f: FilterResolved, activePage: string | undefined, carry: FltNav, flt: Record<string, string[]>, allPrefix: string): { clear: string; body: string } {

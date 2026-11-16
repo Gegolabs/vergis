@@ -100,7 +100,7 @@ export interface RunOptions {
    *  «Descargar». La puebla el serving cuando la feature está ON — jamás el spec. */
   pdfUrl?: string
   /**
-   * CAP-230 · Filtros fijados del PI, del store de gobierno (`flt:<id>`, en el orden de la barra), y
+   * CAP-234 · Filtros fijados del PI, del store de gobierno (`flt:<id>`, en el orden de la barra), y
    * —solo si quien mira es su dueño según ese store— el formulario del alfiler. Los pone el serving,
    * jamás la spec. Ausente ⇒ el render de siempre.
    */

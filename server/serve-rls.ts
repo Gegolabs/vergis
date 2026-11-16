@@ -475,7 +475,7 @@ const displayNameOverrides = new Map<string, string>()
 /** Re-siembra el mapa desde el gobierno. Se asigna donde el store existe; hasta entonces es un no-op
  *  y el catálogo sirve los nombres del spec — nunca falla el serving por un renombre. */
 let refreshDisplayNames: () => Promise<void> = async () => {}
-// CAP-230 · Mapa VIVO de filtros fijados (código de PI → `flt:<id>` en orden). Mismo patrón que el de
+// CAP-234 · Mapa VIVO de filtros fijados (código de PI → `flt:<id>` en orden). Mismo patrón que el de
 // nombres visibles: se siembra al abrir el gobierno y lo refresca `/config` al fijar o desfijar, así
 // que fijar se ve en el acto, sin desplegar. La verdad está en `pi_pinned_filter`; esto es su espejo.
 const pinnedFilters = new Map<string, string[]>()
@@ -1112,7 +1112,7 @@ async function runPi(
     // …y su contracara (#65 · D9): la URL de descarga que la bandeja ofrece. Sale del MISMO valor de
     // config que inyecta `renderPdf` en el router: sin sidecar no hay endpoint NI botón.
     pdfUrl: config.pdf.serviceUrl && !opts?.print ? `/${report.slug}/pdf` : undefined,
-    // CAP-230 · Solo la página viva del PI: ni el PDF ni una impresión congelada llevan fijados.
+    // CAP-234 · Solo la página viva del PI: ni el PDF ni una impresión congelada llevan fijados.
     pins: opts?.print ? undefined : opts?.pins,
   })
   if (!out.ok) throw new Error(out.fallback?.reason ?? 'render falló')
@@ -1120,7 +1120,7 @@ async function runPi(
 }
 
 /**
- * CAP-230 · Los fijados del PI y, si quien mira es su DUEÑO, el formulario del alfiler.
+ * CAP-234 · Los fijados del PI y, si quien mira es su DUEÑO, el formulario del alfiler.
  *
  * El dueño sale del store de gobierno y de nada más: sin store, `piManagementRole` devuelve `owner`
  * para todos («sin store → no se gatea»), y un alfiler a la vista de todos que no tiene dónde guardar
@@ -2662,7 +2662,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
       },
       onDisplayNameChange: () => void refreshDisplayNames(),
       onPinnedChange: () => refreshPinnedFilters(),
-      // CAP-230 · Los `filters:` de la spec VIGENTE: contra ellos se valida un fijado nuevo y se
+      // CAP-234 · Los `filters:` de la spec VIGENTE: contra ellos se valida un fijado nuevo y se
       // nombran los huérfanos. Se lee la spec en el acto (no hay caché que pueda estar rancia).
       filtersOf: (code) => {
         const r = discover().find((x) => x.code === code)

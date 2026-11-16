@@ -1,4 +1,4 @@
-// CAP-230 · Filtros fijados en la cabecera — el render (work/021 §7, pruebas a–g y k–l).
+// CAP-234 · Filtros fijados en la cabecera — el render (work/021 §7, pruebas a–g y k–l).
 //
 // El dueño de un PI fija hasta dos filtros de la bandeja, y esos aparecen además en la barra superior
 // con su valor. Es el MISMO filtro: un solo estado (`flt.<id>` de la URL), dos vistas que emiten los

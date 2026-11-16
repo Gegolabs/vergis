@@ -228,7 +228,7 @@ export class MiraBotlet implements Botlet {
     const print = ctx.params?.['print'] === true
     const pdfUrl = ctx.params?.['pdfUrl'] as string | undefined
 
-    // CAP-230 · FILTROS FIJADOS por el dueño del PI. Los guarda el gobierno, no la spec: el llamador
+    // CAP-234 · FILTROS FIJADOS por el dueño del PI. Los guarda el gobierno, no la spec: el llamador
     // (el serving) los trae como referencias `flt:<id>` y acá se cruzan con los `filters:` que la spec
     // VIGENTE declara. Un fijado sin filtro (la spec lo retiró o renombró) es HUÉRFANO: no se pinta, se
     // nombra al operador y NO se borra — si la spec vuelve a declararlo, reaparece.
@@ -457,7 +457,7 @@ export class MiraBotlet implements Botlet {
     return { filtersResolved, filterColumns }
   }
 
-  /** CAP-230 · Fijados guardados → ids de `filters:` de la spec vigente (en orden) + el bloque del dueño. */
+  /** CAP-234 · Fijados guardados → ids de `filters:` de la spec vigente (en orden) + el bloque del dueño. */
   private resolvePins(
     spec: MiraSpec,
     raw: unknown,
@@ -585,7 +585,7 @@ export class MiraBotlet implements Botlet {
         drillFrom: drill?.drillFrom,
         stateKey: drill?.stateKey,
         fltNav: drill?.fltNav,
-        // CAP-230 · Solo viajan si hay algo: sin fijados ni dueño, los params son los de siempre.
+        // CAP-234 · Solo viajan si hay algo: sin fijados ni dueño, los params son los de siempre.
         ...(pins?.pinned.length ? { pinned: pins.pinned } : {}),
         ...(pins?.pinOwner ? { pinOwner: pins.pinOwner } : {}),
       },

@@ -160,7 +160,7 @@ export interface PiGovStore {
   setDisplayName(piCode: string, displayName: string | null, updatedBy?: string): Promise<void>
   /** Todos los overrides vigentes, por código de PI. Lo consume el mapa vivo del serving. */
   listDisplayNames(): Promise<Record<string, string>>
-  /** CAP-230 · Filtros fijados en la cabecera del PI (`flt:<id>`), en el orden de la barra. */
+  /** CAP-234 · Filtros fijados en la cabecera del PI (`flt:<id>`), en el orden de la barra. */
   getPinnedFilters(piCode: string): Promise<string[]>
   /** Reemplaza la lista completa. Valida el tope ({@link PI_PINNED_FILTERS_MAX}), la forma de cada
    *  referencia y los duplicados; si algo falla, no guarda nada. `[]` desfija todo. */
@@ -828,7 +828,7 @@ const PI_DISPLAY_NAME_DDL = `CREATE TABLE IF NOT EXISTS pi_display_name (
   updated_by TEXT,
   updated_at TEXT
 );`
-/** CAP-230 · Filtros fijados de un PI. Tabla propia, como el nombre visible: es un acto deliberado del
+/** CAP-234 · Filtros fijados de un PI. Tabla propia, como el nombre visible: es un acto deliberado del
  *  dueño, no algo que el sistema bootstrapea. Un fijado cuyo filtro ya no está en la spec NO se borra
  *  solo: si la spec vuelve a declararlo, reaparece. */
 const PI_PINNED_FILTER_DDL = `CREATE TABLE IF NOT EXISTS pi_pinned_filter (

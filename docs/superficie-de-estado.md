@@ -45,7 +45,7 @@ sello **es** el control (una cosa, un lugar — no se duplica en la bandeja):
 Por cada ítem se emiten dos representaciones: `.vctx-screen` (el widget) y `.vctx-print` (el texto).
 El CSS `@media print` oculta el widget y deja el texto.
 
-## 3·ter · El filtro fijado (CAP-230)
+## 3·ter · El filtro fijado (CAP-234)
 
 El dueño de un PI puede fijar **hasta dos** filtros de servidor (`filters:`) en la barra superior. Es
 el **mismo** filtro de la bandeja, no una copia: su estado es uno solo, el `flt.<id>` de la URL, y el

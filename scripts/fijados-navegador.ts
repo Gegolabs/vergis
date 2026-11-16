@@ -1,5 +1,5 @@
 /**
- * CAP-230 · Prueba g (work/021 §7): la barra con filtros fijados en un navegador de verdad.
+ * CAP-234 · Prueba g (work/021 §7): la barra con filtros fijados en un navegador de verdad.
  *
  * Renderiza las specs de prueba A, B y C con sus fijados y las abre en Chromium headless a 375×812
  * (teléfono) y 1280×800 (escritorio). Pasa si, en cada caso:
@@ -161,7 +161,7 @@ try {
 } finally {
   await browser.close()
 }
-if (capturas) writeFileSync(join(capturas, 'LEEME.txt'), 'Capturas de scripts/fijados-navegador.ts (CAP-230).\n')
+if (capturas) writeFileSync(join(capturas, 'LEEME.txt'), 'Capturas de scripts/fijados-navegador.ts (CAP-234).\n')
 const ciegos = Object.entries(negativoFallo).filter(([, f]) => !f).map(([k]) => k)
 if (ciegos.length) {
   console.error(`CONTROL NEGATIVO SIN FALLAR (${ciegos.join(', ')}): el instrumento no ve lo que dice medir.`)
