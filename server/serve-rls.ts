@@ -922,7 +922,7 @@ const gateClaims = (contract.env('VERGIS_GATE_CLAIMS') ?? 'groups:x-forwarded-gr
 // (comportamiento vivo: la protección sigue siendo que el proxy esté delante).
 const GATE_SECRET = contract.env('VERGIS_GATE_SECRET') ?? ''
 
-// IDENTIDADES DE SERVICIO (diseño `work/022-acceso-de-agentes`, CAP-230). `VERGIS_SERVICE_IDENTITIES`
+// IDENTIDADES DE SERVICIO (diseño `work/022-acceso-de-agentes`, CAP-231). `VERGIS_SERVICE_IDENTITIES`
 // es el NOMBRE DE LA INSTANCIA que llevan sus tokens (`vgs_<instancia>_<id>_<secreto>`) y su presencia
 // enciende la capacidad. Sin definir, un `Bearer vgs_…` da 401 y el resto del nodo es el de antes.
 // Un valor mal formado TUMBA EL ARRANQUE con nombre (CA-3): encender a medias sería peor que no encender.

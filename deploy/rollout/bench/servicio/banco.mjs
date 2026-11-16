@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// BANCO DEL BORDE de las identidades de servicio (diseño 022 §6.4 · CAP-230).
+// BANCO DEL BORDE de las identidades de servicio (diseño 022 §6.4 · CAP-231).
 //
 // Levanta, en local y sin Docker ni VM, la cadena del borde de referencia con BINARIOS REALES:
 //
@@ -82,7 +82,7 @@ function caddyfile() {
   let bloque = ref.slice(ini, fin).replaceAll('localhost:8079', `127.0.0.1:${P.sw}`)
   const confianza = ref.match(/\tservers :8079 \{[\s\S]*?\n\t\}/)
   if (!confianza) throw new Error('deploy/Caddyfile.reference perdió el bloque `servers :8079` (trusted_proxies)')
-  if (control === 'sin-borrado') bloque = bloque.replace(/^\s*request_header -X-[A-Za-z-]+\s*$/gm, '')
+  if (control === 'sin-borrado') bloque = bloque.replace(/^\s*request_header -X-[A-Za-z*-]+\s*$/gm, '')
   if (control === 'sin-desvio') bloque = ''
   return `{
 	admin 127.0.0.1:${P.admin}
@@ -209,7 +209,7 @@ const caso = (id, desc, esperado, obtenido, ok) => casos.push({ id, desc, espera
 // C2 · token basura + cabecera de admin: 401, y el nodo NO VIO la cabecera (la borró el borde).
 {
   const antes = nodoVio()
-  const r = await pedir('/qw-04', { headers: { authorization: 'Bearer vgs_basura', 'x-forwarded-email': 'admin@ejemplo.test', 'x-gate-token': 'adivinado' } })
+  const r = await pedir('/qw-04', { headers: { authorization: 'Bearer vgs_basura', 'x-forwarded-email': 'admin@ejemplo.test', 'x-forwarded-area': 'norte', 'x-gate-token': 'adivinado' } })
   const vistas = lineas(join(RUN, 'nodo.jsonl')).slice(antes)
   const cabeceras = vistas.flatMap((v) => v.cabeceras)
   caso('C2', 'Bearer basura + X-Forwarded-Email admin → 401, y el nodo no vio la cabecera', '401 · el nodo vio []', `${r.status} · el nodo vio ${JSON.stringify(cabeceras)}`, r.status === 401 && vistas.length === 1 && cabeceras.length === 0)
@@ -245,6 +245,30 @@ for (const [nombre, auth] of [
   const r = await pedir('/qw-04', { headers: { authorization: auth, 'x-forwarded-email': 'admin@ejemplo.test' } })
   caso('C11', `variante «${nombre}»: el borde la desvía y el nodo da 401`, 'desviada · 401', `${nodoVio() > antes ? 'desviada' : 'no desviada'} · ${r.status}`, nodoVio() > antes && r.status === 401)
 }
+// C12 · DOS cabeceras `Authorization` (C-1 del juicio del PR): el `header_regexp` del borde calza si
+// CUALQUIER valor calza, y Node se queda con el PRIMERO. Con `Basic …` delante, la request se desvía
+// sin SSO y el nodo la veía como una del proxy. Tiene que dar 401 en toda ruta, en los dos órdenes,
+// también en las que no resuelven identidad (`/healthz`, que con el gate A10 era la que quedaba abierta).
+for (const [nombre, valores] of [
+  ['Basic + Bearer vgs_', ['Basic eDp5', 'Bearer vgs_x']],
+  ['Bearer vgs_ + Basic', ['Bearer vgs_x', 'Basic eDp5']],
+  ['Basic + Bearer válido', ['Basic eDp5', `Bearer ${tokens.lector.token}`]],
+]) {
+  for (const ruta of ['/healthz', '/qw-04', '/']) {
+    const antes = nodoVio()
+    const r = await pedir(ruta, { headers: { authorization: valores, 'x-forwarded-email': 'admin@ejemplo.test' } })
+    const desviada = nodoVio() > antes
+    caso('C12', `dos Authorization «${nombre}» a ${ruta}: el borde la desvía y el nodo da 401`, 'desviada · 401', `${desviada ? 'desviada' : 'no desviada'} · ${r.status}`, desviada && r.status === 401)
+  }
+}
+// C13 · una cabecera de claim (VERGIS_GATE_CLAIMS, p. ej. `X-Forwarded-Area`) escrita por el cliente
+// no llega al nodo por el camino de servicio: el borde la borra con el resto de `X-Forwarded-*`.
+{
+  const antes = nodoVio()
+  const r = await pedir('/qw-04', { headers: { ...B(tokens.lector.token), 'x-forwarded-area': 'sur', 'x-forwarded-groups': 'admin' } })
+  const cabeceras = lineas(join(RUN, 'nodo.jsonl')).slice(antes).flatMap((v) => v.cabeceras)
+  caso('C13', 'Bearer válido + X-Forwarded-Area/Groups del cliente → 200 y el nodo no vio esas cabeceras', '200 · el nodo vio []', `${r.status} · el nodo vio ${JSON.stringify(cabeceras)}`, r.status === 200 && cabeceras.length === 0)
+}
 // IP · el registro anota la IP del cliente, no la de Caddy, aunque el cliente mande otro X-Forwarded-For.
 {
   const r = await pedir('/qw-04', { headers: { ...B(tokens.lector.token), 'x-forwarded-for': '6.6.6.6' }, localAddress: '127.0.0.2' })
@@ -256,7 +280,7 @@ for (const [nombre, auth] of [
 // ─── Veredicto ────────────────────────────────────────────────────────────────────────────────────
 const rojos = casos.filter((c) => !c.ok).map((c) => c.id)
 for (const c of casos) console.log(`${c.ok ? 'VERDE' : 'ROJO '}  ${c.id.padEnd(4)} ${c.desc}\n        esperado: ${c.esperado}\n        obtenido: ${c.obtenido}`)
-const delata = { 'sin-borrado': ['C2'], 'sin-desvio': ['P1', 'C3', 'C9', 'C11'], 'sin-confianza': ['IP'] }[control] ?? []
+const delata = { 'sin-borrado': ['C2', 'C13'], 'sin-desvio': ['P1', 'C3', 'C9', 'C11'], 'sin-confianza': ['IP'] }[control] ?? []
 const veredicto = control
   ? { control, delata, rojos, ok: delata.every((id) => rojos.includes(id)) }
   : { control: null, rojos, ok: rojos.length === 0 }

@@ -8,7 +8,7 @@
  * exactamente lo que el borde le deja pasar, hace lo que el diseño dice.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
-import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, request as httpRequest, type Server, type IncomingMessage, type ServerResponse } from 'node:http'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -141,6 +141,44 @@ const pedir = async (m: Mundo, path: string, headers: Record<string, string> = {
   return { status: r.status, body: await r.text(), headers: r.headers }
 }
 const bearer = (t: string): Record<string, string> => ({ authorization: `Bearer ${t}` })
+/**
+ * Pide con cabeceras REPETIDAS tal cual por el cable (`fetch` las une en un solo valor con coma, que
+ * es otra request). `node:http` manda una línea por cada elemento del arreglo.
+ */
+const pedirCrudo = (m: Mundo, path: string, headers: Record<string, string | string[]>): Promise<{ status: number; body: string }> =>
+  new Promise((resolve, reject) => {
+    const req = httpRequest(m.base + path, { method: 'GET', headers }, (res) => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (c: string) => (body += c))
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+/**
+ * C12 · DOS cabeceras `Authorization` (el bypass del juicio del PR, C-1). El borde desvía al camino de
+ * servicio si CUALQUIER valor calza con `^Bearer\s+vgs_`; Node se queda con el PRIMERO. Con
+ * `Basic …` delante, el nodo veía una request del proxy sin identidad. Todas las combinaciones dan
+ * 401, en todas las rutas, incluso con un token VÁLIDO en uno de los dos valores.
+ */
+const AMBIGUAS: Array<[string, (m: Mundo) => string[]]> = [
+  ['Basic + Bearer vgs basura', () => ['Basic eDp5', 'Bearer vgs_x']],
+  ['Bearer vgs basura + Basic', () => ['Bearer vgs_x', 'Basic eDp5']],
+  ['Basic + Bearer vgs VÁLIDO', (m) => ['Basic eDp5', `Bearer ${m.tokens.todo.token}`]],
+  ['Bearer vgs VÁLIDO + Bearer vgs VÁLIDO', (m) => [`Bearer ${m.tokens.todo.token}`, `Bearer ${m.tokens.lector.token}`]],
+  ['Basic + Basic', () => ['Basic eDp5', 'Basic eDp5']],
+]
+const RUTAS_C12 = ['/novedades', '/ayuda/index.html', '/datadoc/index.html', '/healthz', '/qw-04', '/']
+async function casoC12(m: Mundo, extra: Record<string, string> = {}): Promise<void> {
+  for (const [nombre, valores] of AMBIGUAS) {
+    for (const p of RUTAS_C12) {
+      const r = await pedirCrudo(m, p, { authorization: valores(m), 'x-forwarded-email': ADMIN, 'x-forwarded-area': 'norte', ...extra })
+      expect(r.status, `${nombre} → ${p}`).toBe(401)
+      expect(r.body, `${nombre} → ${p}`).toContain('más de una cabecera Authorization')
+    }
+  }
+}
 /** El registro se escribe al CERRARSE la respuesta: se espera a que aparezca la fila. */
 async function filas(m: Mundo, pred: (e: Record<string, unknown>) => boolean, n = 1): Promise<Record<string, unknown>[]> {
   for (let i = 0; i < 50; i++) {
@@ -292,6 +330,31 @@ describe('banco del nodo · sin VERGIS_GATE_SECRET', () => {
     expect(r.body).toContain('servicio:lector')
   })
 
+  it('C12 · DOS cabeceras Authorization (Basic + Bearer vgs_, en cualquier orden, válido o no) → 401 en toda ruta; el registro lo anota', async () => {
+    const antes = m.vistos.render.length
+    await casoC12(m)
+    expect(m.vistos.render.slice(antes), 'ningún render').toEqual([])
+    const f = await filas(m, (e) => e.motivo === 'ambigua')
+    expect(f.length).toBeGreaterThan(0)
+    expect(JSON.stringify(f)).not.toContain('eDp5')
+  })
+
+  it('C12 · control: con UN solo valor, las mismas cabeceras siguen su camino (Basic → proxy: 200; vgs basura → 401 de credencial)', async () => {
+    expect((await pedirCrudo(m, '/novedades', { authorization: ['Basic eDp5'] })).status).toBe(200)
+    const r = await pedirCrudo(m, '/novedades', { authorization: ['Bearer vgs_x'] })
+    expect(r.status).toBe(401)
+    expect(r.body).not.toContain('más de una')
+  })
+
+  it('C13 · una cabecera de claim configurada (VERGIS_GATE_CLAIMS) escrita por el cliente no cuenta con un token válido', async () => {
+    const id = createIdentity({ groups: 'x-forwarded-groups', viewer_area: 'x-forwarded-area' }, null, null, m.proj).identityFor
+    const conToken = id({ authorization: `Bearer ${m.tokens.pelado.token}`, 'x-forwarded-area': 'norte', 'x-forwarded-email': ADMIN } as GateHeaders)
+    expect(conToken.user).toBe('servicio:pelado')
+    expect(conToken.claims).toBeUndefined()
+    // control: sin token, esa misma cabecera SÍ es un claim (por eso el camino de servicio no debe caer acá)
+    expect(id({ 'x-forwarded-area': 'norte' } as GateHeaders).claims).toEqual({ viewer_area: ['norte'] })
+  })
+
   it('/contrato: una identidad con la superficie lo lee aunque no sea admin; el humano sigue necesitando ser admin', async () => {
     const r = await pedir(m, '/contrato', bearer(m.tokens.todo.token))
     expect(r.status).toBe(200)
@@ -346,6 +409,10 @@ describe('banco del nodo · con VERGIS_GATE_SECRET (gate A10)', () => {
   it('control: sin token ni x-gate-token → 403 del gate; con x-gate-token → 200', async () => {
     expect((await pedir(m, '/qw-04', { 'x-forwarded-email': ADMIN })).status).toBe(403)
     expect((await pedir(m, '/qw-04', { 'x-forwarded-email': ADMIN, 'x-gate-token': 'secreto-del-proxy' })).status).toBe(200)
+  })
+  it('C12 · con el gate activo también: dos cabeceras Authorization → 401, aun con x-gate-token', async () => {
+    await casoC12(m, { 'x-gate-token': 'secreto-del-proxy' })
+    await casoC12(m)
   })
   it('C9 · con el gate activo también: Bearer basura → 401 en las cuatro rutas', async () => {
     for (const p of ['/novedades', '/ayuda/index.html', '/datadoc/index.html', '/healthz']) {

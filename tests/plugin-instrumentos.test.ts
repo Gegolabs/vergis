@@ -40,7 +40,7 @@ const estado: Estado = {
   artifactOverride: null,
 }
 let hostRoot = ''
-// Las identidades de servicio de la prueba (CAP-230): el nodo falso resuelve QUIÉN es por el Bearer,
+// Las identidades de servicio de la prueba (CAP-231): el nodo falso resuelve QUIÉN es por el Bearer,
 // como el nodo real; ninguna sonda declara ni forja su identidad.
 const QA = tokenDePrueba('qa')
 const SIN_CONTRATO = tokenDePrueba('sin-contrato')

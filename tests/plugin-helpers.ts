@@ -94,7 +94,7 @@ export async function lib(nombre: string): Promise<any> {
 }
 
 /**
- * Un token de servicio de PRUEBA (CAP-230) en un archivo modo 600, como lo recibe una corrida. La forma
+ * Un token de servicio de PRUEBA (CAP-231) en un archivo modo 600, como lo recibe una corrida. La forma
  * es la del Producto (`vgs_<instancia>_<tokenId>_<secreto>`); el valor no vale en ninguna instancia.
  */
 export function tokenDePrueba(semilla: string): { path: string; token: string } {

@@ -38,7 +38,7 @@ beforeAll(async () => {
     const url = new URL(req.url ?? '/', 'http://x')
     if (url.pathname === '/healthz') { res.writeHead(200); return res.end(JSON.stringify({ phase: 'serving', lets: { total: 1, serving: 1 } })) }
     if (url.pathname === '/contrato') {
-      // El contrato lo lee la identidad de servicio con la superficie `contrato` (CAP-230): el nodo falso
+      // El contrato lo lee la identidad de servicio con la superficie `contrato` (CAP-231): el nodo falso
       // la reconoce por su Bearer, como el real.
       if (req.headers.authorization !== `Bearer ${CONTRATO.token}`) { res.writeHead(req.headers.authorization ? 403 : 401); return res.end('{}') }
       const arts = readdirSync(join(host, 'specs')).filter((f) => !f.includes('.bak-')).map((f) => {

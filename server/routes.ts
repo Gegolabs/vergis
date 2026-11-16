@@ -23,6 +23,7 @@ import {
   esBearerDeServicio,
   marcarPrincipal,
   mensajeRechazo,
+  valoresDeAuthorization,
   cabecerasDeIdentidad,
   principalPermitePi,
   principalTieneSuperficie,
@@ -241,11 +242,28 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // es «el proxy está delante»: si el token se verificara solo donde se resuelve la identidad, esas
     // rutas quedarían abiertas a cualquiera que mande `Bearer vgs_basura`. Por eso acá, con el mismo
     // patrón que el borde (ni más ni menos), esté o no `VERGIS_GATE_SECRET`.
+    //
+    // Se decide con TODOS los valores de `Authorization` que llegaron (`rawHeaders`), no con el que
+    // Node deja en `req.headers` (el primero): el borde desvía si CUALQUIERA calza. Más de un valor es
+    // 401 siempre, calce o no alguno: con dos, el borde y el nodo pueden estar leyendo cabeceras
+    // distintas, y ninguna request legítima —ni la del proxy ni la de un agente— trae dos.
     let svc: ServicePrincipal | null = null
-    const auth = req.headers['authorization']
+    const auths = valoresDeAuthorization(req.rawHeaders)
+    if (auths.length > 1) {
+      deps.service?.record({
+        type: 'rechazo-servicio',
+        motivo: 'ambigua',
+        method: (req.method ?? 'GET').toUpperCase(),
+        path: url,
+        ip: ipDe(req),
+        cabeceras: cabecerasDeIdentidad(req.headers),
+      })
+      return rechazarServicio(res, mensajeRechazo('ambigua'))
+    }
+    const auth = auths[0]
     if (esBearerDeServicio(auth)) {
       const method = (req.method ?? 'GET').toUpperCase()
-      const v: ServiceVerification = deps.service ? deps.service.verify(Array.isArray(auth) ? auth[0] : (auth as string)) : { ok: false, motivo: 'apagada' }
+      const v: ServiceVerification = deps.service ? deps.service.verify(auth) : { ok: false, motivo: 'apagada' }
       if (!v.ok) {
         deps.service?.record({
           type: 'rechazo-servicio',

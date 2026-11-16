@@ -250,7 +250,7 @@ quedarse sin administradores: quitar al último se rechaza con `AdminLockout` �
 advierte el **drift** cuando la identidad revocada sigue en el env — la baja no depende de editar la
 config, pero el operador tiene que enterarse de que estado y config dicen cosas distintas.
 
-## 5·bis · Identidades de servicio — una máquina que lee, con su propio token (CAP-230)
+## 5·bis · Identidades de servicio — una máquina que lee, con su propio token (CAP-231)
 
 Una **identidad de servicio** es un sujeto de Mira que no es una persona: un agente que mide, el smoke
 de una instalación. Se presenta con un token propio (`Authorization: Bearer vgs_…`) por el **borde
@@ -285,6 +285,10 @@ valida acá.
    nunca la caída a las cabeceras ni a la identidad de desarrollo. Va antes de toda ruta porque hay
    rutas que no resuelven identidad (`/healthz`, `/novedades`, el estático, el Datadoc), cuya
    autorización es «el proxy está delante» — y el desvío del borde saca al proxy de delante.
+   **Más de una cabecera `Authorization` = 401**, calce o no alguna: el matcher del borde desvía si
+   calza cualquiera de los valores y Node deja en `req.headers` solo el primero, así que el nodo
+   decide con todos los que llegaron (`req.rawHeaders`). Sin esto, `Basic …` + `Bearer vgs_…` se
+   saltaba el SSO y llegaba al camino de cabeceras.
 2. Con un token válido, **ninguna `x-forwarded-*` cuenta**: la identidad es `servicio:<nombre>` con sus
    claims declarados. El espacio `servicio:` no se alcanza por cabecera (el resolver la descarta).
 3. **Solo lectura**: todo método que no sea GET o HEAD da 403 antes de llegar a un handler.
@@ -311,7 +315,7 @@ y en otro nodo que lea el mismo archivo a lo más en 5 s. Un nodo **en espera** 
 del store que tomó al arrancar hasta que toma el control; el borde no lo alcanza, solo un operador
 dentro de la VM (el contrato lo declara como `caveat`).
 
-**G3 · cabeceras de agente por el gate (CAP-231).** Con `VERGIS_AGENT_EMAILS` (direcciones de agentes
+**G3 · cabeceras de agente por el gate (CAP-232).** Con `VERGIS_AGENT_EMAILS` (direcciones de agentes
 que **no** son usuarios del IdP de la instancia), el nodo cuenta las requests que llegan por el camino
 del proxy con una de ellas en `X-Forwarded-Email` —una cabecera escrita a mano por detrás del borde—,
 deja un evento `cabecera-de-agente` en el mismo registro y publica el conteo en
@@ -562,7 +566,7 @@ columna. Un install parcial y silencioso es lo que produjo el defecto que esto c
 | Pieza | Estado |
 |-------|--------|
 | `GovernanceStore` (admins + grupos + ACL/ownership + demanda + fuentes) | ✅ construido |
-| Identidades de servicio + registro de accesos + G3 (§5·bis, CAP-230/231) | ✅ banco local; sin corroborar en una instancia |
+| Identidades de servicio + registro de accesos + G3 (§5·bis, CAP-231/231) | ✅ banco local; sin corroborar en una instancia |
 | `pi-authz` (roles, `effectiveRole` componiendo visibilidad+grants) | ✅ |
 | Gate de artefacto en el server (flag `VERGIS_PI_ACL`, bootstrap lazy) | ✅ (lógica unit-tested) |
 | UI Administración (data maestra, roles, grupos) + config por-PI | ✅ |

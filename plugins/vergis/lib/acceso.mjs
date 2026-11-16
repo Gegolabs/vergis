@@ -1,4 +1,4 @@
-// acceso.mjs — CÓMO entra una sonda al nodo: con la IDENTIDAD DE SERVICIO de la corrida (CAP-230 del
+// acceso.mjs — CÓMO entra una sonda al nodo: con la IDENTIDAD DE SERVICIO de la corrida (CAP-231 del
 // Producto), nunca firmando como otro.
 //
 // Dos transportes, y por qué (diseño `work/022-acceso-de-agentes` §3.3):

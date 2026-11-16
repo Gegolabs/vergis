@@ -1,4 +1,4 @@
-# Banco de las identidades de servicio (CAP-230)
+# Banco de las identidades de servicio (CAP-231)
 
 > **Qué es.** La cadena del borde de referencia levantada en local, **sin Docker, sin VM y sin gasto**, con los binarios reales de Caddy 2.10.2 y oauth2-proxy 7.12.0 (descargados y verificados contra su sha256), un emisor OIDC falso y el router de producción de Vergis con el gate A10 activo. Mide el diseño `work/022-acceso-de-agentes` §6.4 **por el borde**, no contra el nodo.
 
@@ -33,6 +33,8 @@ Un **control** sale 0 si el banco **ve** el defecto que se le inyectó (los caso
 | C4 | Token revocado | 401 en la request siguiente (se anota la latencia) |
 | C9 | `Bearer vgs_basura` a `/healthz` | 401 |
 | C11 | `Bearer` + dos espacios / tabulador + `vgs_…` | el borde la desvía y el nodo da 401 |
+| C12 | Dos `Authorization` (`Basic` + `Bearer vgs_…`, los dos órdenes, token válido o no) a `/healthz`, un PI y `/` | el borde la desvía y el nodo da 401 |
+| C13 | Token válido + `X-Forwarded-Area` / `X-Forwarded-Groups` del cliente | 200, y el nodo **no vio** esas cabeceras |
 | IP | Cliente en `127.0.0.2` que manda `X-Forwarded-For: 6.6.6.6` | el registro anota `127.0.0.2` |
 
 Lo que el banco del **nodo** mide con más detalle (todas las superficies, C5, C7, C10, el gate A10 con y sin secreto, la capacidad apagada) vive en `tests/servicio-banco.test.ts`, que corre en `npm test`.
