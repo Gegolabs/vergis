@@ -198,7 +198,7 @@ import { slotProcessedDir } from '../packages/capabilities/src/intake'
 import { createBackgroundLoops } from './control-loops'
 import { createContractJournal } from './contract-delta'
 import { avatarMenu, csrfFactory } from './ui'
-import { resolvePins, type PinsParam } from './pinned-filters'
+import { readOnlyRoleOf, resolvePins, type PinsParam } from './pinned-filters'
 import { indexHtml as renderCatalog } from './catalog'
 import { createNovedadesHandler } from './novedades'
 import { createPiConfig, type PiConfigHandler } from './pi-config'
@@ -1126,13 +1126,15 @@ async function runPi(
  * para todos («sin store → no se gatea»), y un alfiler a la vista de todos que no tiene dónde guardar
  * sería una afordancia que falla (work/021 §2.6). Por eso sin `governance` (o sin la consola `/config`
  * que recibe el POST) no hay alfiler. El admin de plataforma es dueño por override, como en `/config`.
+ * El rol se lee sin escribir: renderizar no crea el gobierno de un PI que no lo tiene.
  */
 async function pinsFor(report: Report, headers: GateHeaders): Promise<PinsParam | undefined> {
   return resolvePins({
     governed: !!governance && !!piConfig,
     refs: pinnedFilters.get(report.code) ?? [],
     email: identityFor(headers).user ?? '',
-    roleOf: (email) => piManagementRole(report.code, email),
+    // Solo lectura: un render no bootstrapea el gobierno del PI (ver `readOnlyRoleOf`).
+    roleOf: governance ? readOnlyRoleOf(governance, report.code) : async () => null,
     csrfOf: (email) => csrfFactory(CSRF_SECRET)(email),
     action: `/${report.slug}/config/fijados`,
   })
