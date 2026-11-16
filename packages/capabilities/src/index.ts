@@ -291,6 +291,20 @@ export {
   RESOLUCION_PREFIJO,
 } from './job-publication'
 export type { PublishAction, PublishOutcome, PublishParams, PublicationRow, PublicationInput, PublishPlanInput, PublishPlan } from './job-publication'
+export {
+  SERVICE_ID_PREFIX,
+  SERVICE_BEARER_RE,
+  SUPERFICIES_FIJAS,
+  INSTANCIA_RE,
+  MAX_VIGENCIA_DIAS,
+  ServiceIdentityError,
+  esServicio,
+  esBearerDeServicio,
+  parseServiceBearer,
+  hashSecreto,
+  normalizarSuperficie,
+} from './service-identity'
+export type { ServiceIdentity, ServiceIdentityInput, ServiceToken, IssuedToken, TokenPartes, ServiceMode } from './service-identity'
 export { parseGroupsConfig, parsePiOwnersConfig, parseSourcesConfig } from './governance-config'
 export type { SourcesConfig } from './governance-config'
 export { requireRootKey } from './config-root'

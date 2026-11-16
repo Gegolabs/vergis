@@ -20,6 +20,16 @@
  */
 import { identityFromHeaders, DEFAULT_GATE_MAPPING, type ClaimSet, type GateHeaders, type IdentityContext } from '@vergis/botler'
 import type { DevIdentity } from './config'
+import { esServicio } from '@vergis/capabilities'
+import { esBearerDeServicio, type ServiceVerification } from './service-identity'
+
+/**
+ * Verificador de tokens de servicio que el resolver consulta (diseño 022 §3.2). Es la
+ * `ServiceProjection` del server; acá basta su `verify`.
+ */
+export interface ServiceVerifier {
+  verify(authorization: string): ServiceVerification
+}
 
 /** `{ email → { claim: valor(es) } }` — trust-base producido por un proceso admin (reconciliación AAD↔directorio). */
 export type IdentityMap = Record<string, Record<string, string | string[]>>
@@ -154,12 +164,29 @@ export function createIdentity(
   gateClaims: Record<string, string>,
   directory: IdentityDirectory | null,
   devIdentity: DevIdentity | null = null,
+  service: ServiceVerifier | null = null,
 ): IdentityResolver {
   // Las cabeceras del gate vienen latin1 → re-decodificar para acentos ("Producción").
   const mapping = { ...DEFAULT_GATE_MAPPING, claims: gateClaims, decodeUtf8: true }
 
   function identityFor(headers: GateHeaders): IdentityContext {
+    // IDENTIDAD DE SERVICIO (diseño 022 §3.2, punto 1): si llega `Authorization: Bearer vgs_…`, el
+    // token MANDA y ninguna `x-forwarded-*` cuenta, venga de donde venga — esa request no pasó por el
+    // proxy (el borde la desvía antes), así que sus cabeceras de identidad las escribió quien la mandó.
+    // Un token que no valida da la identidad VACÍA, nunca la caída a las cabeceras ni a la de dev: el
+    // router ya respondió 401 antes de llegar acá, y esto es la segunda línea.
+    const auth = headers['authorization']
+    if (esBearerDeServicio(auth)) {
+      const v = service ? service.verify(Array.isArray(auth) ? auth[0] : (auth as string)) : null
+      if (!v?.ok) return { agent: mapping.agent ?? 'vergis' }
+      const identity: IdentityContext = { agent: mapping.agent ?? 'vergis', user: v.principal.id }
+      if (Object.keys(v.principal.claims).length) identity.claims = { ...v.principal.claims }
+      return identity
+    }
     const identity = identityFromHeaders(headers, mapping)
+    // El espacio `servicio:` solo se alcanza con un token: una cabecera que lo traiga es una forja (el
+    // IdP de la instancia no emite usuarios con ese nombre) y se descarta junto con sus claims.
+    if (esServicio(identity.user)) return { agent: identity.agent }
     // DEV IDENTITY (fail-safe — `decideDevIdentity` en ./config garantiza que `devIdentity` es null
     // ante gate real): si NO llegó ningún header de gate (browser local sin oauth2-proxy → sin user
     // ni claims) y hay identidad de dev, se inyecta. Con CUALQUIER header de gate presente, el header

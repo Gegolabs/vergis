@@ -166,6 +166,7 @@ import {
   singleFlight,
   abrirSesionConsola,
   createConsolaSql,
+  INSTANCIA_RE,
 } from '@vergis/capabilities'
 import { createAdmin, dupLabel, type AdminHandler, type IntakeRunner, type JobsPublishOps, type JobTemplateBundle, type RunLogsOps } from './admin'
 import { createFreshnessLoop } from './freshness-loop'
@@ -183,6 +184,8 @@ import { createDiscovery, type Report } from './discovery'
 import { avisoEnvDeFamilia, catalogoSinDatosGobernados, createProtoRegistry } from './proto-registry'
 import { createDaftarProto, crearInstrumentos, type Instrumentos } from '@vergis/daftar'
 import { createIdentity, clavesNoNormalizadas, IdentityProjection, type IdentityMap } from './identity'
+import { ServiceProjection, createServiceAccessLog, createAgentHeaderWatch, type ServiceAccessLog, type AgentHeaderWatch } from './service-identity'
+import type { ServicioContract } from './contract'
 import { configFromEnv, configEnvKeys, decideDevIdentity, decideFreshStore, deprecatedEnvWarnings, parsePreviewIdentities, type PreviewIdentity } from './config'
 import { createContractRegistry, createContractHandler, type ControlContract } from './contract'
 import { createDatadoc, type Datadoc } from './datadoc'
@@ -260,6 +263,9 @@ const contract = createContractRegistry({
   // cada store—, no una copia. `controlContract` está declarada abajo (hoisting) y solo se invoca en el
   // GET, cuando el plano ya existe.
   control: () => controlContract(),
+  // Bloque `servicio` (diseño 022): CLOSURE sobre la proyección y el contador G3 vivos. La función está
+  // declarada abajo (hoisting) y solo se invoca en el GET.
+  servicio: () => servicioContract(),
   // Bloque `miranda` (#266 · #265): una superficie opcional ahora puede quedar APAGADA sin tumbar el
   // nodo — si el contrato no lo dijera, la degradación sería silenciosa. Closure sobre la config viva.
   miranda: () => mirandaContractView(config.miranda, mirandaBootFailure),
@@ -916,6 +922,42 @@ const gateClaims = (contract.env('VERGIS_GATE_CLAIMS') ?? 'groups:x-forwarded-gr
 // (comportamiento vivo: la protección sigue siendo que el proxy esté delante).
 const GATE_SECRET = contract.env('VERGIS_GATE_SECRET') ?? ''
 
+// IDENTIDADES DE SERVICIO (diseño `work/022-acceso-de-agentes`, CAP-230). `VERGIS_SERVICE_IDENTITIES`
+// es el NOMBRE DE LA INSTANCIA que llevan sus tokens (`vgs_<instancia>_<id>_<secreto>`) y su presencia
+// enciende la capacidad. Sin definir, un `Bearer vgs_…` da 401 y el resto del nodo es el de antes.
+// Un valor mal formado TUMBA EL ARRANQUE con nombre (CA-3): encender a medias sería peor que no encender.
+const SERVICE_INSTANCIA = (contract.env('VERGIS_SERVICE_IDENTITIES') ?? '').trim() || null
+if (SERVICE_INSTANCIA && !INSTANCIA_RE.test(SERVICE_INSTANCIA)) {
+  throw new Error(`VERGIS_SERVICE_IDENTITIES='${SERVICE_INSTANCIA}' no es un nombre de instancia válido (minúsculas, dígitos y guiones; hasta 40).`)
+}
+const serviceProjection = new ServiceProjection(SERVICE_INSTANCIA)
+// G3 (diseño 022 §6.3): emails de agentes que NO son usuarios del IdP de la instancia. Uno de ellos en
+// `x-forwarded-email` es una cabecera escrita a mano por detrás del borde. Se cuenta y se publica.
+const AGENT_EMAILS = (contract.env('VERGIS_AGENT_EMAILS') ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+// Un archivo POR ANILLO: una cadena con dos escritores se corrompe (diseño 022 §3.2 «Registro»).
+const SERVICE_LOG_PATH = `${(process.env['VERGIS_OUT'] ?? tmpdir()).replace(/\/$/, '')}/servicio-accesos.${RING_NAME ?? 'nodo'}.log`
+const serviceLog: ServiceAccessLog | null = SERVICE_INSTANCIA || AGENT_EMAILS.length ? createServiceAccessLog(SERVICE_LOG_PATH) : null
+const agentWatch: AgentHeaderWatch | null = AGENT_EMAILS.length ? createAgentHeaderWatch(AGENT_EMAILS, serviceLog) : null
+if (SERVICE_INSTANCIA) {
+  console.log(`[vergis-rls] identidades de servicio ACTIVAS · instancia '${SERVICE_INSTANCIA}' · registro ${SERVICE_LOG_PATH}`)
+  contract.caveat(
+    'identidades de servicio: un nodo en espera verifica los tokens contra la copia del store de gobierno que tomó al arrancar; ' +
+      'una revocación hecha en el activo no le llega hasta que tome el control o se reinicie. El borde solo alcanza al activo.',
+  )
+}
+if (AGENT_EMAILS.length) console.log(`[vergis-rls] G3 · vigilando ${AGENT_EMAILS.length} email(s) de agente en x-forwarded-email (VERGIS_AGENT_EMAILS)`)
+/** Re-lee identidades y tokens del store de gobierno. Nunca lanza; un fallo conserva la proyección. */
+let refreshServicio = async (_reason: string): Promise<void> => {}
+function servicioContract(): ServicioContract {
+  return {
+    activa: SERVICE_INSTANCIA !== null,
+    instancia: SERVICE_INSTANCIA,
+    proyeccion: SERVICE_INSTANCIA ? serviceProjection.state : null,
+    registro: serviceLog?.path ?? null,
+    cabecerasDeAgente: agentWatch?.estado() ?? null,
+  }
+}
+
 // RESOLVER DE IDENTIDAD desde un DIRECTORIO (charter §4–§5): cuando el claim del criterio no viaja
 // en la cabecera del gate sino que se deriva de la identidad autenticada (p.ej. el ÁREA del viewer
 // a partir de su email corporativo), se resuelve contra un mapa de referencia { email → claims } —
@@ -957,7 +999,7 @@ let identityTrustBroken = false
 
 // Identidad del gate + claims enriquecidos desde el directorio: extraído y testeado en ./identity.
 // El 3er argumento (dev identity) es null salvo en dev sin gate real — imposible de activar en prod.
-const identityFor = createIdentity(gateClaims, identityProjection, config.devIdentity).identityFor
+const identityFor = createIdentity(gateClaims, identityProjection, config.devIdentity, serviceProjection).identityFor
 
 // CAPA DE NOTAS (vergis#84): impresiones + anotaciones + comentarios + compartición. Store embebido
 // propio (`VERGIS_NOTES_DB`), abierto no-fatal: si falla, la capa queda deshabilitada con log y el
@@ -1386,6 +1428,12 @@ const server = createServer(
     getNotas: () => notasHandler,
     discover,
     identityFor,
+    // Identidades de servicio (diseño 022 §3.2). Sin la capacidad, la dep no se inyecta y el router
+    // responde 401 a todo `Bearer vgs_…` igual.
+    ...(SERVICE_INSTANCIA && serviceLog
+      ? { service: { verify: (a: string) => serviceProjection.verify(a), record: (e: Parameters<ServiceAccessLog['record']>[0]) => serviceLog.record(e) } }
+      : {}),
+    ...(agentWatch ? { agentHeaderWatch: (req: IncomingMessage) => void agentWatch.observe(req) } : {}),
     renderReport,
     invokeLet,
     renderPdf,
@@ -1664,6 +1712,19 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
     // acto de abrirlo cierra la ventana: si el `open` falla no hay handle que publicar, y si falla
     // cualquier cosa después, Miranda reusa este.
     governance = govStore
+    // Identidades de servicio (diseño 022): la proyección nace con el store y se refresca sola cada
+    // 5 s (un nodo que comparte el store ve una revocación a lo más con ese retraso) y en el acto tras
+    // cada escritura de la Administración de ESTE nodo.
+    if (SERVICE_INSTANCIA) {
+      refreshServicio = async (reason: string): Promise<void> => {
+        const g = governance
+        if (!g) return
+        const r = await serviceProjection.refresh(g)
+        if (!r.ok) console.error(`[vergis-rls] identidades de servicio: no se pudo reproyectar (${reason}): ${r.error}`)
+      }
+      await refreshServicio('arranque')
+      setInterval(() => void refreshServicio('intervalo'), 5000).unref()
+    }
     // #207 · Ahora que el store existe, el refresco del mapa de nombres visibles es real. Se siembra
     // de inmediato para que el catálogo nazca con los renombres ya aplicados, sin esperar al primer
     // POST de la consola.
@@ -2355,6 +2416,10 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
       // SIGHUP, o sea el acto que interrumpe el servicio, que es justo lo que el issue vino a matar.
       identityClaims: govStore,
       onIdentityChange: (reason) => void reloadIdentityClaims(reason),
+      serviceIdentities:
+        SERVICE_INSTANCIA && serviceLog
+          ? { store: govStore, instancia: SERVICE_INSTANCIA, registro: serviceLog, onChange: (reason) => void refreshServicio(reason) }
+          : undefined,
       // El universo para «cuántas no resuelven»: lo observado por el gate desde este arranque. No es
       // el padrón de la organización, y por eso la pantalla lo rotula así en vez de dar un número
       // con más autoridad de la que tiene.
