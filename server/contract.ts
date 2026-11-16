@@ -21,6 +21,7 @@ import { watchPaths } from './hot-reload'
 import type { ContractJournal } from './contract-delta'
 import type { StaticCollectionState } from './static-config'
 import { VERGIS_VERSION } from '../packages/capabilities/src/version'
+import { principalDe, type AgentHeaderState, type ServiceProjectionState } from './service-identity'
 
 /** Un watch instalado: qué envs lo configuran, qué rutas vigila y qué recarga cuando dispara. */
 export interface WatchEntry {
@@ -191,6 +192,25 @@ export interface ContractSnapshot {
    * el proceso no cableó el proveedor.
    */
   avisos?: { flujo: string; destinos: number }[]
+  /**
+   * IDENTIDADES DE SERVICIO y G3 (diseño 022 §3, §6.3). DERIVADO del estado vivo: si la capacidad está
+   * encendida, cuántas identidades y tokens vigentes ve la proyección, y el conteo de cabeceras de
+   * agente que llegaron por el gate. Ausente = el proceso no cableó el proveedor (tests, utilitarios).
+   */
+  servicio?: ServicioContract | null
+}
+
+/** Lo que `/contrato` publica de las identidades de servicio. Conteos y rutas, nunca un token ni un email. */
+export interface ServicioContract {
+  /** `true` = `VERGIS_SERVICE_IDENTITIES` definido: el nodo acepta tokens de servicio. */
+  activa: boolean
+  /** El nombre de instancia que llevan los tokens de este nodo. */
+  instancia: string | null
+  proyeccion: ServiceProjectionState | null
+  /** El archivo del registro de accesos de este nodo (uno por anillo). */
+  registro: string | null
+  /** G3: cabeceras de agente por el gate. `null` = `VERGIS_AGENT_EMAILS` sin definir (no se mide). */
+  cabecerasDeAgente: AgentHeaderState | null
 }
 
 /** Lo que `/contrato` publica del Datadoc. Ni más ni menos que lo que un operador necesita mirar. */
@@ -290,6 +310,8 @@ export function createContractRegistry(opts: {
   /** Proveedor de los flujos de aviso y su conteo de destinos (#269·V12). CLOSURE sobre los arreglos
    *  vivos de destinos, igual que los otros: lo que el contrato dice es lo que el nodo haría ahora. */
   avisos?: () => { flujo: string; destinos: number }[]
+  /** Proveedor del bloque `servicio` (diseño 022). CLOSURE sobre la proyección y el contador vivos. */
+  servicio?: () => ServicioContract | null
 }): ContractRegistry {
   const envSource = opts.envSource ?? process.env
   const clock = opts.now ?? ((): Date => new Date())
@@ -343,6 +365,17 @@ export function createContractRegistry(opts: {
       return opts.datadoc()
     } catch (e) {
       console.error(`[contrato] no se pudo derivar el estado del Datadoc: ${errMsg(e)}`)
+      return null
+    }
+  }
+
+  /** Igual que `control`: observabilidad, jamás un 500 en `/contrato`. */
+  const servicio = (): ServicioContract | null => {
+    if (!opts.servicio) return null
+    try {
+      return opts.servicio()
+    } catch (e) {
+      console.error(`[contrato] no se pudo derivar el estado de las identidades de servicio: ${errMsg(e)}`)
       return null
     }
   }
@@ -464,6 +497,7 @@ export function createContractRegistry(opts: {
         static: estaticos(),
         datadoc: datadoc(),
         avisos: avisos(),
+        servicio: servicio(),
       }
     },
   }
@@ -499,11 +533,19 @@ export function createContractHandler(deps: {
     }
     const email = (deps.identityOf(req.headers).user ?? '').toLowerCase() || undefined
     let allowed = false
-    try {
-      allowed = await deps.isAdmin(email)
-    } catch (e) {
-      console.error(`[contrato] fallo al resolver el rol: ${errMsg(e)}`)
-      allowed = false
+    // Una IDENTIDAD DE SERVICIO (diseño 022 §3.2) lee el contrato si declara la superficie `contrato`:
+    // el router ya verificó su token y la dejó marcada en la request. No es admin y nunca lo será
+    // (el store lo impide), así que sin esta vía el smoke tendría que firmar como un admin humano.
+    const svc = principalDe(req)
+    if (svc) {
+      allowed = svc.superficies.includes('contrato')
+    } else {
+      try {
+        allowed = await deps.isAdmin(email)
+      } catch (e) {
+        console.error(`[contrato] fallo al resolver el rol: ${errMsg(e)}`)
+        allowed = false
+      }
     }
     if (!allowed) {
       return deny(res, 403, 'El contrato operativo es superficie de administración: se requiere rol de administrador.')

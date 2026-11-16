@@ -17,6 +17,11 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  ServiceIdentityError,
+  type IssuedToken,
+  type ServiceIdentity,
+  type ServiceIdentityInput,
+  type ServiceToken,
   coerceRow,
   escapeHtml,
   pkColumn,
@@ -398,6 +403,29 @@ export interface AdminDeps {
   hasMiranda?: (email: string, isAdmin: boolean) => Promise<boolean>
   /** Ídem para la Consola SQL (#306): misma dep, mismo motivo — el menú de identidad es del MARCO. */
   hasConsola?: (email: string, isAdmin: boolean) => Promise<boolean>
+  /**
+   * IDENTIDADES DE SERVICIO (diseño 022 §3.2 «La administración»). Sin la dep —capacidad apagada,
+   * `VERGIS_SERVICE_IDENTITIES` sin definir— la sección no existe (404) y el menú no la muestra.
+   */
+  serviceIdentities?: ServiceIdentitiesAdmin
+}
+
+/** Lo que la sección de identidades de servicio necesita del store y del nodo. */
+export interface ServiceIdentitiesAdmin {
+  store: {
+    listServiceIdentities(): Promise<ServiceIdentity[]>
+    listServiceTokens(identityId?: string): Promise<ServiceToken[]>
+    upsertServiceIdentity(input: ServiceIdentityInput, by: string): Promise<ServiceIdentity>
+    revokeServiceIdentity(id: string, by: string): Promise<boolean>
+    issueServiceToken(opts: { identityId: string; by: string; instancia: string; tarea?: string; vence?: string }): Promise<IssuedToken>
+    revokeServiceToken(tokenId: string, by: string): Promise<boolean>
+  }
+  /** El nombre de instancia que van a llevar los tokens. */
+  instancia: string
+  /** El registro de accesos de este nodo (para verlo filtrado). */
+  registro: { recientes(n: number, filtro?: (e: Record<string, unknown>) => boolean): Record<string, unknown>[] }
+  /** Reproyecta tras escribir: una revocación surte efecto en el request siguiente de este nodo. */
+  onChange?: (reason: string) => void
 }
 
 export interface AdminHandler {
@@ -478,6 +506,7 @@ export function createAdmin(deps: AdminDeps): AdminHandler {
     else if (path.startsWith('/admin/groups')) { scope = 'config'; active = 'groups' }
     else if (path.startsWith('/admin/sources')) { scope = 'config'; active = 'sources' }
     else if (path.startsWith('/admin/identidades')) { scope = 'config'; active = 'identidades' }
+    else if (path.startsWith('/admin/servicio')) { scope = 'config'; active = 'servicio' }
     else if (path.startsWith('/admin/datadoc')) { scope = 'config'; active = 'datadoc' }
     else if (dmActive) active = dmActive[2] ? `dom:${dmActive[1]}/${dmActive[2]}` : `dom:${dmActive[1]}`
     else {
@@ -833,6 +862,31 @@ export function createAdmin(deps: AdminDeps): AdminHandler {
         return true
       }
 
+      // ── Identidades de servicio (diseño 022 §3.2) ─────────────────────────
+      // Gestión de PLATAFORMA, admin-only, CSRF por identidad y auditoría por escritura, igual que el
+      // mapa de identidad: lo que acá se emite es una credencial que lee datos de la instancia.
+      if (deps.serviceIdentities && path === '/admin/servicio' && req.method === 'GET') {
+        if (!isAdmin) return denyPlatform()
+        send(res, 200, await servicioPage(deps, nav, token, { msg: url.searchParams.get('msg') ?? undefined, edit: url.searchParams.get('edit') ?? undefined, registro: url.searchParams.get('registro') ?? undefined }))
+        return true
+      }
+      if (deps.serviceIdentities && path.startsWith('/admin/servicio/') && req.method === 'POST') {
+        if (!isAdmin) return denyPlatform()
+        const f = await readForm(req)
+        requireCsrf(f, token)
+        try {
+          const out = await handleServicioWrite(deps, deps.serviceIdentities, path.slice('/admin/servicio/'.length), f, email)
+          deps.serviceIdentities.onChange?.(`admin:servicio:${path.slice('/admin/servicio/'.length)}`)
+          // La emisión NO redirige: el token se muestra UNA vez en esta respuesta, y un redirect lo
+          // pondría en una URL (historial, logs del borde). El resto sigue el POST-redirect-GET.
+          if (out.emitido) send(res, 200, await servicioPage(deps, nav, token, { msg: out.msg, emitido: out.emitido }))
+          else redirect(res, `/admin/servicio?msg=${encodeURIComponent(out.msg)}`)
+        } catch (e) {
+          send(res, statusForError(e), await servicioPage(deps, nav, token, { msg: `Error: ${errMsg(e)}` }))
+        }
+        return true
+      }
+
       // ── Data maestra: /admin/e/<id>[/insert|update|delete] ───────────────
       const m = path.match(/^\/admin\/e\/([a-z][a-z0-9_]*)(?:\/(insert|update|delete|republicar))?$/)
       if (m) {
@@ -1036,6 +1090,7 @@ function buildSidebar(deps: AdminDeps, manageable: DomainDecl[], scope: string, 
     if (deps.groupStore) s += lvl('/admin/groups', 'Grupos de Mira', active === 'groups')
     if (deps.sourceRegistry) s += lvl('/admin/sources', 'Fuentes', active === 'sources')
     if (deps.identityClaims) s += lvl('/admin/identidades', 'Mapa de identidad', active === 'identidades')
+    if (deps.serviceIdentities) s += lvl('/admin/servicio', 'Identidades de servicio', active === 'servicio')
     if (deps.datadoc) s += lvl('/admin/datadoc', 'Datadoc', active === 'datadoc')
   } else {
     s += lvl('/admin', 'Inicio', active === 'home')
@@ -1363,6 +1418,8 @@ async function platformPage(deps: AdminDeps, nav: Chrome, token: string, msg?: s
        deps.groupStore ? `<li><a href="/admin/groups">Grupos de Mira</a><div class="sub">Grupos para compartir PIs (no grupos AAD).</div></li>` : ''
      }${
        deps.identityClaims ? `<li><a href="/admin/identidades">Mapa de identidad</a><div class="sub">Qué claims tiene cada identidad — el trust-base de la política de datos.</div></li>` : ''
+     }${
+       deps.serviceIdentities ? `<li><a href="/admin/servicio">Identidades de servicio</a><div class="sub">Las máquinas que leen la plataforma: alcance, tokens y registro de accesos.</div></li>` : ''
      }</ul>
      ${msg ? `<p class="msg err">${escapeHtml(msg)}</p>` : ''}
      ${settings}
@@ -2793,18 +2850,163 @@ async function handleIdentityWrite(deps: AdminDeps, store: IdentityClaimsAdmin, 
   }
 }
 
+// ─── Identidades de servicio (diseño 022 §3.1–§3.2) ─────────────────────────
+/** Lista separada por coma o por línea → valores limpios. */
+const lista = (v: string | undefined): string[] => (v ?? '').split(/[,\n]/).map((x) => x.trim()).filter(Boolean)
+
+/**
+ * Las escrituras de la sección. El token emitido vuelve en `emitido` y NO pasa por la auditoría: la
+ * auditoría guarda el `tokenId`, que permite revocar sin haber visto nunca el secreto.
+ */
+async function handleServicioWrite(
+  deps: AdminDeps,
+  svc: ServiceIdentitiesAdmin,
+  op: string,
+  f: Record<string, string>,
+  by: string,
+): Promise<{ msg: string; emitido?: IssuedToken & { identityId: string } }> {
+  const audit = (o: string, target: string, detalle: Record<string, unknown> = {}): void => deps.audit({ type: 'servicio-write', op: o, target, by, ...detalle })
+  switch (op) {
+    case 'identidad': {
+      const ident = await svc.store.upsertServiceIdentity(
+        {
+          id: f['id'] ?? '',
+          patrocinador: (f['patrocinador'] ?? '').trim() || by,
+          modo: f['modo'] || 'lectura',
+          pis: lista(f['pis']),
+          superficies: lista(f['superficies']),
+          claims: parseClaimLines(f['claims'] ?? ''),
+          vence: f['vence'] ?? '',
+        },
+        by,
+      )
+      audit('identidad-upsert', ident.id, { pis: ident.pis.join(','), superficies: ident.superficies.join(','), claims: Object.keys(ident.claims).join(','), vence: ident.vence })
+      return { msg: `Identidad ${ident.id} guardada.` }
+    }
+    case 'revocar': {
+      const id = (f['id'] ?? '').trim()
+      const cambio = await svc.store.revokeServiceIdentity(id, by)
+      audit('identidad-revocar', id, { cambio })
+      return { msg: cambio ? `Identidad ${id} revocada: todos sus tokens dejan de valer.` : `La identidad ${id} ya estaba revocada.` }
+    }
+    case 'emitir': {
+      const identityId = (f['id'] ?? '').trim()
+      const t = await svc.store.issueServiceToken({ identityId, by, instancia: svc.instancia, tarea: f['tarea'], vence: f['vence'] })
+      audit('token-emitir', identityId, { tokenId: t.tokenId, vence: t.vence, ...(f['tarea']?.trim() ? { tarea: f['tarea'].trim() } : {}) })
+      return { msg: `Token ${t.tokenId} emitido para ${identityId}.`, emitido: { ...t, identityId } }
+    }
+    case 'revocar-token': {
+      const tokenId = (f['tokenId'] ?? '').trim()
+      const cambio = await svc.store.revokeServiceToken(tokenId, by)
+      audit('token-revocar', tokenId, { cambio })
+      return { msg: cambio ? `Token ${tokenId} revocado.` : `El token ${tokenId} ya estaba revocado.` }
+    }
+    default:
+      throw new ValidationError(`Operación desconocida: '${op}'.`)
+  }
+}
+
+async function servicioPage(
+  deps: AdminDeps,
+  nav: Chrome,
+  token: string,
+  o: { msg?: string; edit?: string; registro?: string; emitido?: IssuedToken & { identityId: string } },
+): Promise<string> {
+  const svc = deps.serviceIdentities!
+  const [idents, tokens] = await Promise.all([svc.store.listServiceIdentities(), svc.store.listServiceTokens()])
+  const csrfIn = `<input type="hidden" name="_csrf" value="${token}">`
+  const ahora = Date.now()
+  const estado = (vence: string, revocado?: string): string =>
+    revocado ? '<b style="color:var(--err)">revocada</b>' : Date.parse(vence) <= ahora ? '<span class="sub">vencida</span>' : '<span class="tag">vigente</span>'
+  const filas = idents
+    .map((i) => {
+      const suyos = tokens.filter((t) => t.identityId === i.id)
+      const tks = suyos.length
+        ? suyos
+            .map(
+              (t) =>
+                `<div><code>${escapeHtml(t.tokenId)}</code> ${estado(t.vence, t.revocadoEn)} <span class="sub">vence ${escapeHtml(fmtWhen(t.vence))}${t.tarea ? ` · ${escapeHtml(t.tarea)}` : ''}</span>${
+                  t.revocadoEn
+                    ? ''
+                    : ` <form method="post" action="/admin/servicio/revocar-token" style="display:inline" onsubmit="return confirm('¿Revocar el token ${escapeHtml(t.tokenId)}?')">${csrfIn}<input type="hidden" name="tokenId" value="${escapeHtml(t.tokenId)}"><button class="del">Revocar</button></form>`
+                }</div>`,
+            )
+            .join('')
+        : '<span class="sub">sin tokens</span>'
+      const vigente = !i.revocadaEn && Date.parse(i.vence) > ahora
+      return `<tr>
+        <td><code>${escapeHtml(i.id)}</code><div class="sub">${escapeHtml(i.patrocinador)}</div></td>
+        <td>${estado(i.vence, i.revocadaEn)}<div class="sub">vence ${escapeHtml(fmtWhen(i.vence))}</div></td>
+        <td>${i.pis.length ? i.pis.map((p) => `<code>${escapeHtml(p)}</code>`).join(' ') : '<span class="sub">ninguno</span>'}</td>
+        <td>${i.superficies.length ? i.superficies.map((p) => `<code>${escapeHtml(p)}</code>`).join(' ') : '<span class="sub">ninguna</span>'}</td>
+        <td>${Object.keys(i.claims).length ? Object.entries(i.claims).map(([k, v]) => `<div><span class="c">${escapeHtml(k)}</span> ${v.map((x) => `<code>${escapeHtml(x)}</code>`).join(' ')}</div>`).join('') : '<span class="sub">sin claims · cero filas gobernadas</span>'}</td>
+        <td>${tks}</td>
+        <td class="r">${
+          vigente
+            ? `<a class="edit" href="/admin/servicio?edit=${encodeURIComponent(i.id)}">Editar</a>
+               <form method="post" action="/admin/servicio/emitir" class="row" style="display:inline">${csrfIn}<input type="hidden" name="id" value="${escapeHtml(i.id)}"><input name="tarea" placeholder="tarea (opcional)" size="14"><button class="add">Emitir token</button></form>
+               <form method="post" action="/admin/servicio/revocar" style="display:inline" onsubmit="return confirm('¿Revocar ${escapeHtml(i.id)}? Es definitivo: todos sus tokens dejan de valer.')">${csrfIn}<input type="hidden" name="id" value="${escapeHtml(i.id)}"><button class="del">Revocar</button></form>`
+            : ''
+        } <a href="/admin/servicio?registro=${encodeURIComponent(i.id)}">Registro</a></td></tr>`
+    })
+    .join('')
+  const eE = o.edit ? idents.find((x) => x.id === o.edit!.trim().toLowerCase()) : undefined
+  const feedback = o.msg ? `<p class="msg ${o.msg.startsWith('Error') ? 'err' : 'ok'}">${escapeHtml(o.msg)}</p>` : ''
+  const emitido = o.emitido
+    ? `<div class="msg ok"><p><b>Token de <code>${escapeHtml(o.emitido.identityId)}</code></b> (vence ${escapeHtml(fmtWhen(o.emitido.vence))}). Se muestra <b>esta única vez</b>: cópialo ahora a la bóveda de secretos. El Producto guarda solo su hash; para revocarlo basta su id, <code>${escapeHtml(o.emitido.tokenId)}</code>.</p>
+       <p><input readonly value="${escapeHtml(o.emitido.token)}" style="width:100%;font-family:monospace" onclick="this.select()"></p></div>`
+    : ''
+  let registro = ''
+  if (o.registro) {
+    const id = o.registro.trim().toLowerCase()
+    const evs = svc.registro.recientes(200, (e) => e['id'] === id)
+    registro = `<h2>Registro de accesos de <code>${escapeHtml(id)}</code> (últimos ${evs.length}, en este nodo)</h2>
+      <table><thead><tr><th>Cuándo</th><th>Tipo</th><th>Token</th><th>Tarea</th><th>Request</th><th>Status</th><th>Bytes</th><th>ms</th><th>IP</th></tr></thead><tbody>${
+        evs
+          .map(
+            (e) =>
+              `<tr><td>${escapeHtml(fmtWhen(String(e['ts'] ?? '')))}</td><td>${escapeHtml(String(e['type'] ?? ''))}${e['motivo'] ? ` · ${escapeHtml(String(e['motivo']))}` : ''}</td><td><code>${escapeHtml(String(e['tokenId'] ?? ''))}</code></td><td>${escapeHtml(String(e['tarea'] ?? ''))}</td><td>${escapeHtml(String(e['method'] ?? ''))} ${escapeHtml(String(e['path'] ?? ''))}</td><td>${escapeHtml(String(e['status'] ?? ''))}</td><td>${escapeHtml(String(e['bytes'] ?? ''))}</td><td>${escapeHtml(String(e['ms'] ?? ''))}</td><td>${escapeHtml(String(e['ip'] ?? ''))}</td></tr>`,
+          )
+          .join('') || '<tr><td colspan="9" class="sub">Sin eventos de esta identidad en el registro de este nodo.</td></tr>'
+      }</tbody></table>`
+  }
+  const venceDefault = new Date(ahora + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  return adminPage(
+    deps,
+    nav,
+    'Identidades de servicio',
+    `<p class="sub"><a href="/admin/plataforma">← Plataforma</a></p>
+     ${feedback}${emitido}
+     <p class="sub">Una identidad de servicio es una máquina que lee la plataforma —un agente que mide, el smoke de una instalación— con un token propio (<code>Authorization: Bearer vgs_…</code>) y no con la cuenta de una persona. Solo lee; abre los PI de su lista, con los claims declarados acá (sin claims, cero filas en todo dato gobernado); nunca entra a la gestión. Todo lo que lee queda en su registro de accesos.</p>
+     <table><thead><tr><th>Identidad · patrocinador</th><th>Estado</th><th>PIs</th><th>Superficies</th><th>Claims</th><th>Tokens</th><th></th></tr></thead>
+     <tbody>${filas || '<tr><td colspan="7" class="sub">No hay identidades de servicio.</td></tr>'}</tbody></table>
+     <h2>${eE ? `Redefinir <code>${escapeHtml(eE.id)}</code>` : 'Declarar una identidad'}</h2>
+     <form method="post" action="/admin/servicio/identidad" class="grid">${csrfIn}
+       <label class="fld"><span>Id * (<code>servicio:&lt;nombre&gt;</code>)</span><input name="id" value="${escapeHtml(eE?.id ?? '')}" placeholder="servicio:agente-a" required ${eE ? 'readonly' : ''}></label>
+       <label class="fld"><span>Patrocinador (admin que responde por ella; vacío = tú)</span><input type="email" name="patrocinador" value="${escapeHtml(eE?.patrocinador ?? '')}"></label>
+       <label class="fld"><span>PIs que abre (códigos separados por coma, o <code>*</code>)</span><input name="pis" value="${escapeHtml(eE?.pis.join(', ') ?? '')}"></label>
+       <label class="fld"><span>Superficies (<code>healthz</code>, <code>novedades</code>, <code>contrato</code>, <code>estatico:&lt;prefijo&gt;</code>)</span><input name="superficies" value="${escapeHtml(eE?.superficies.join(', ') ?? '')}"></label>
+       <label class="fld"><span>Claims (una línea por claim: <code>clave: valor1, valor2</code>)</span><textarea name="claims" rows="3">${escapeHtml(eE ? claimLines(eE.claims) : '')}</textarea></label>
+       <label class="fld"><span>Vence * (máximo 90 días)</span><input type="date" name="vence" value="${escapeHtml(eE ? eE.vence.slice(0, 10) : venceDefault)}" required></label>
+       <div class="actions"><button class="add">${eE ? 'Guardar' : 'Declarar'}</button>${eE ? '<a class="cancel" href="/admin/servicio">Cancelar</a>' : ''}</div>
+     </form>
+     <p class="sub">Redefinir cambia el alcance de <b>todos</b> sus tokens desde el request siguiente: el alcance vive en la identidad, no en el token. Revocar es definitivo.</p>
+     ${registro}`,
+  )
+}
+
 // ─── Errores tipados (códigos accionables; HTTP helpers viven en ./ui) ───────
 class ValidationError extends Error {}
 
 function errMsg(e: unknown): string {
-  if (e instanceof MasterDataConflict || e instanceof AdminLockout || e instanceof ValidationError || e instanceof CsrfError) return e.message
+  if (e instanceof MasterDataConflict || e instanceof AdminLockout || e instanceof ValidationError || e instanceof CsrfError || e instanceof ServiceIdentityError) return e.message
   return e instanceof Error ? e.message : String(e)
 }
 
 /** Códigos accionables: CSRF→403, validación→400 (cliente corrige), conflicto/lockout→409, resto→500. */
 function statusForError(e: unknown): number {
   if (e instanceof CsrfError) return 403
-  if (e instanceof ValidationError) return 400
+  if (e instanceof ValidationError || e instanceof ServiceIdentityError) return 400
   if (e instanceof MasterDataConflict || e instanceof AdminLockout || e instanceof GovernanceConflict) return 409
   return 500
 }

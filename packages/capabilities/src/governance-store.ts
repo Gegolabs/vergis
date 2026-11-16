@@ -36,6 +36,19 @@ import {
   type PublicationRow,
   type PublishOutcome,
 } from './job-publication'
+import {
+  ensureServiceIdentityTables,
+  issueServiceToken,
+  listServiceIdentities,
+  listServiceTokens,
+  revokeServiceIdentity,
+  revokeServiceToken,
+  upsertServiceIdentity,
+  type IssuedToken,
+  type ServiceIdentity,
+  type ServiceIdentityInput,
+  type ServiceToken,
+} from './service-identity'
 import type { RunRecord, RunStatus } from './ingestion-observability'
 import type { ClaveAccion } from './intake-revert'
 import type { OneLakeEntry } from './intake-onelake'
@@ -1393,6 +1406,9 @@ export class SqliteGovernanceStore implements GovernanceStore {
     // #107 fase 2: ledger append-only de publicaciones de jobs. Sus ops viven en `job-publication.ts`
     // (puras sobre SqlDb, patrón admin-roles); acá solo nace la tabla, en el mismo db de gobierno.
     ensureJobPublicationTable(db)
+    // Identidades de servicio (diseño 022 §3.1): tablas propias y aditivas; sus ops viven en
+    // `service-identity.ts` (puras sobre SqlDb, el mismo patrón que el ledger de arriba).
+    ensureServiceIdentityTables(db)
     // Semilla de la secuencia de códigos PI (idempotente: OR IGNORE no re-siembra si ya existe).
     db.run(`INSERT OR IGNORE INTO miranda_seq (id, next_code) VALUES (1, ?)`, [MIRANDA_SEQ_SEED])
     applySeed(db, seed)
@@ -2402,6 +2418,35 @@ export class SqliteGovernanceStore implements GovernanceStore {
   // ── JobPublicationStore (ledger de publicaciones de jobs, #107 fase 2) ──
   // Las ops son las puras de `job-publication.ts` sobre ESTE db; acá se les agrega lo único que no
   // pueden saber: cuándo volcar el archivo. Las lecturas no persisten (no escriben).
+  // ── Identidades de servicio (diseño 022 §3.1) ──
+  // Los invariantes viven en `service-identity.ts`; acá solo se persiste lo que pasó por ellos.
+  async listServiceIdentities(): Promise<ServiceIdentity[]> {
+    return listServiceIdentities(this.db)
+  }
+  async listServiceTokens(identityId?: string): Promise<ServiceToken[]> {
+    return listServiceTokens(this.db, identityId)
+  }
+  async upsertServiceIdentity(input: ServiceIdentityInput, by: string): Promise<ServiceIdentity> {
+    const out = upsertServiceIdentity(this.db, input, by)
+    this.persist()
+    return out
+  }
+  async revokeServiceIdentity(id: string, by: string): Promise<boolean> {
+    const changed = revokeServiceIdentity(this.db, id, by)
+    if (changed) this.persist()
+    return changed
+  }
+  async issueServiceToken(opts: { identityId: string; by: string; instancia: string; tarea?: string; vence?: string }): Promise<IssuedToken> {
+    const out = issueServiceToken(this.db, opts)
+    this.persist()
+    return out
+  }
+  async revokeServiceToken(tokenId: string, by: string): Promise<boolean> {
+    const changed = revokeServiceToken(this.db, tokenId, by)
+    if (changed) this.persist()
+    return changed
+  }
+
   async recordPublication(row: PublicationInput): Promise<number> {
     const id = recordPublication(this.db, row)
     this.persist()

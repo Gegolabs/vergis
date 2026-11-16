@@ -7,6 +7,7 @@ import {
   type SqliteControlOptions,
   type SqliteControlStatus,
 } from './sqlite'
+import { assertNoEsServicio } from './service-identity-ns'
 
 /**
  * Quién administra la plataforma — el rol de aplicación «admin». Es autorización de ACCIÓN (puede
@@ -69,6 +70,8 @@ export function ensureAdminTable(db: SqlDb, seedEmails: string[] = []): void {
   for (const raw of seedEmails) {
     const email = normEmail(raw)
     if (!email) continue
+    // Una identidad de servicio jamás es admin (diseño 022 §3.1): la semilla tampoco la alcanza.
+    assertNoEsServicio(email, 'admin de plataforma')
     // El `SELECT … WHERE NOT EXISTS` salta a los que un admin dio de baja en runtime: la semilla ya
     // no gana sobre el estado. El `ON CONFLICT` sigue marcando seed=1 al que sí sobrevive.
     db.run(
@@ -102,6 +105,7 @@ export function adminList(db: SqlDb): AdminEntry[] {
 export function adminAdd(db: SqlDb, email: string, addedBy?: string): boolean {
   const e = normEmail(email)
   if (!e) throw new Error('Correo vacío.')
+  assertNoEsServicio(e, 'admin de plataforma')
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new Error(`Correo inválido: '${email}'.`)
   if (adminIsAdmin(db, e)) return false
   // Re-otorgar levanta el tombstone: si el email vuelve a estar declarado en la semilla, el arranque

@@ -19,6 +19,18 @@ import type { NotasHandler } from './notas'
 import { omitirPorLets, omitirPorNodo, type StaticCollection } from './static-config'
 import { resolveStatic } from './static-serve'
 import { createReadStream, existsSync } from 'node:fs'
+import {
+  esBearerDeServicio,
+  marcarPrincipal,
+  mensajeRechazo,
+  cabecerasDeIdentidad,
+  principalPermitePi,
+  principalTieneSuperficie,
+  ipDe,
+  type ServicePrincipal,
+  type ServiceVerification,
+  type ServiceAccessEvent,
+} from './service-identity'
 
 export interface RouteDeps {
   engine: string
@@ -123,12 +135,73 @@ export interface RouteDeps {
     /** Quién es el activo, para el mensaje del 409 (titular observado + época). */
     activeHolder: () => string
   }
+  /**
+   * IDENTIDADES DE SERVICIO (diseño 022 §3.2): verificación del token `Bearer vgs_…` y registro de lo
+   * que cada una leyó. AUSENTE (capacidad apagada, `VERGIS_SERVICE_IDENTITIES` sin definir) ⇒ toda
+   * request que calce con el patrón del borde responde 401 igual: el borde ya la sacó de delante del
+   * proxy, y servirla por el camino de siempre sería servir a quien no pasó por ningún login.
+   */
+  service?: {
+    verify: (authorization: string) => ServiceVerification
+    record: (e: ServiceAccessEvent) => void
+  }
+  /** G3 (diseño 022 §6.3): observa las requests SIN token de servicio. Ausente ⇒ no se cuenta nada. */
+  agentHeaderWatch?: (req: IncomingMessage) => void
 }
 
 /** Métodos que no mutan: los únicos que un nodo sin control puede atender en superficie de gestión. */
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** Métodos que una identidad de servicio en modo `lectura` puede usar (§3.2 «Autorización»). */
+const LECTURA = new Set(['GET', 'HEAD'])
+
+/** 401 del camino de servicio. Propio y no `fail`: lleva `www-authenticate` y nunca hace eco de nada. */
+function rechazarServicio(res: ServerResponse, msg: string): void {
+  res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'www-authenticate': 'Bearer realm="vergis-servicio"' })
+  res.end(msg + '\n')
+}
+
+/**
+ * Mide lo que la request devolvió (status, bytes, ms) y lo registra al cerrarse. Envuelve `write`/`end`
+ * para contar los bytes del CUERPO; `close` dispara siempre, también si el cliente cortó (entonces
+ * `completa: false`).
+ */
+function instrumentarAcceso(req: IncomingMessage, res: ServerResponse, p: ServicePrincipal, record: (e: ServiceAccessEvent) => void, url: string): void {
+  const t0 = Date.now()
+  let bytes = 0
+  const contar = (chunk: unknown, encoding?: unknown): void => {
+    if (chunk == null || typeof chunk === 'function') return
+    if (typeof chunk === 'string') bytes += Buffer.byteLength(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8')
+    else if (chunk instanceof Uint8Array) bytes += chunk.byteLength
+  }
+  const write = res.write.bind(res) as (...a: unknown[]) => boolean
+  const end = res.end.bind(res) as (...a: unknown[]) => ServerResponse
+  ;(res as unknown as { write: (...a: unknown[]) => boolean }).write = (...a: unknown[]) => {
+    contar(a[0], a[1])
+    return write(...a)
+  }
+  ;(res as unknown as { end: (...a: unknown[]) => ServerResponse }).end = (...a: unknown[]) => {
+    contar(a[0], a[1])
+    return end(...a)
+  }
+  res.once('close', () => {
+    record({
+      type: 'acceso-servicio',
+      id: p.id,
+      tokenId: p.tokenId,
+      ...(p.tarea ? { tarea: p.tarea } : {}),
+      method: (req.method ?? 'GET').toUpperCase(),
+      path: url,
+      status: res.statusCode,
+      bytes,
+      ms: Date.now() - t0,
+      ip: ipDe(req),
+      completa: res.writableFinished,
+    })
+  })
+}
 
 export function createRequestHandler(deps: RouteDeps): RequestListener {
   /** ¿Este nodo tiene el plano de control? Sin la dep, sí — la superficie de un nodo suelto no cambia. */
@@ -161,7 +234,52 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
   }
   return (req, res) => {
     const url = (req.url ?? '/').split('?')[0]
+    // IDENTIDAD DE SERVICIO — AL PRINCIPIO DEL DESPACHO, ANTES DE TODA RUTA (diseño 022 §3.2, punto 4).
+    // El borde desvía al camino de servicio toda request cuyo `Authorization` calce con
+    // `^Bearer\s+vgs_`, y ese camino NO pasa por el proxy. Hay rutas que se sirven sin resolver
+    // identidad —`/healthz`, `/novedades`, el contenido estático, el Datadoc— porque su autorización
+    // es «el proxy está delante»: si el token se verificara solo donde se resuelve la identidad, esas
+    // rutas quedarían abiertas a cualquiera que mande `Bearer vgs_basura`. Por eso acá, con el mismo
+    // patrón que el borde (ni más ni menos), esté o no `VERGIS_GATE_SECRET`.
+    let svc: ServicePrincipal | null = null
+    const auth = req.headers['authorization']
+    if (esBearerDeServicio(auth)) {
+      const method = (req.method ?? 'GET').toUpperCase()
+      const v: ServiceVerification = deps.service ? deps.service.verify(Array.isArray(auth) ? auth[0] : (auth as string)) : { ok: false, motivo: 'apagada' }
+      if (!v.ok) {
+        deps.service?.record({
+          type: 'rechazo-servicio',
+          motivo: v.motivo,
+          ...(v.tokenId ? { tokenId: v.tokenId } : {}),
+          method,
+          path: url,
+          ip: ipDe(req),
+          cabeceras: cabecerasDeIdentidad(req.headers),
+        })
+        return rechazarServicio(res, mensajeRechazo(v.motivo))
+      }
+      svc = v.principal
+      marcarPrincipal(req, svc)
+      // Una identidad de LECTURA no muta: 403 ANTES de que ningún handler vea la request.
+      if (!LECTURA.has(method)) {
+        deps.service?.record({ type: 'rechazo-servicio', motivo: 'escritura', tokenId: svc.tokenId, id: svc.id, method, path: url, ip: ipDe(req), cabeceras: [] })
+        return fail(res, 403, `La identidad ${svc.id} es de solo lectura: ${method} no está permitido.`)
+      }
+      if (deps.service) instrumentarAcceso(req, res, svc, deps.service.record, url)
+    } else {
+      deps.agentHeaderWatch?.(req)
+    }
+    /** 403 de alcance de una identidad de servicio: distinto del 401 de credencial (CA-3). */
+    const fueraDeAlcance = (que: string): void =>
+      fail(res, 403, `La identidad ${svc?.id ?? ''} no tiene ${que} en su alcance.`)
+    /** Superficies de GESTIÓN: ninguna identidad de servicio entra (§3.2 «Autorización»). */
+    const gestionVedada = (): boolean => {
+      if (!svc) return false
+      fail(res, 403, `La identidad ${svc.id} es de servicio: las superficies de gestión no están a su alcance.`)
+      return true
+    }
     if (url === '/healthz') {
+      if (svc && !principalTieneSuperficie(svc, 'healthz')) return fueraDeAlcance('la superficie healthz')
       // Distingue ARRANCANDO (nada evaluado aún → 503) de N-de-M DEGRADADOS (el proceso está sano y
       // sirve el resto → 200, ok:false) de EN ESPERA (standby: sano, sirve lecturas, no controla).
       // Solo CONTEOS: healthz corre sin gate y se mantiene reducido (sin slugs ni mensajes de error).
@@ -197,7 +315,11 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // distinto y filtra por temporización cuántos caracteres del token acertó quien prueba.
     // El CSRF de `ui.ts` ya usaba `constantTimeEqual`; este gate era la asimetría que quedaba.
     // `?? ''` porque el header puede venir ausente o repetido (array): ambos casos son «no acertó».
-    if (deps.gateSecret && !constantTimeEqual(headerValue(req.headers['x-gate-token']), deps.gateSecret)) {
+    //
+    // Un token de servicio VÁLIDO es la otra vía del gate (diseño 022 §3.2 «Gate A10»): las dos son un
+    // secreto que el cliente no puede adivinar, y así el camino del agente no necesita conocer el del
+    // proxy. Uno inválido nunca llega acá (401 arriba).
+    if (deps.gateSecret && !svc && !constantTimeEqual(headerValue(req.headers['x-gate-token']), deps.gateSecret)) {
       return fail(res, 403, 'Acceso denegado: falta el token del gate (el request no pasó por el proxy).')
     }
     // CONTRATO OPERATIVO (`/contrato`, issue #139) — gateado por rol DENTRO del handler. Va DESPUÉS
@@ -205,6 +327,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // haya verificado — «¿por qué no arranca?» es justo la pregunta que se le hace a un nodo no-listo.
     const contract = deps.getContract?.() ?? null
     if (contract && url === '/contrato') {
+      if (svc && !principalTieneSuperficie(svc, 'contrato')) return fueraDeAlcance('la superficie contrato')
       contract(req, res).catch((e) => fail(res, 500, `Error en el contrato operativo: ${errMsg(e)}`))
       return
     }
@@ -215,6 +338,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // nuevo — el changelog de la imagen que uno usa no es superficie de administración.
     const novedades = deps.getNovedades?.() ?? null
     if (novedades && url === '/novedades') {
+      if (svc && !principalTieneSuperficie(svc, 'novedades')) return fueraDeAlcance('la superficie novedades')
       novedades(req, res).catch((e) => fail(res, 500, `Error en las novedades: ${errMsg(e)}`))
       return
     }
@@ -223,6 +347,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // #269·P2 · la puerta `/cargar` es superficie de gestión (sube archivos) con el MISMO gate de rol
     // que la administración; la atiende el mismo handler.
     if (admin && (url === '/admin' || url.startsWith('/admin/') || url === '/cargar' || url.startsWith('/cargar/'))) {
+      if (gestionVedada()) return
       // La administración es la superficie de escritura gobernada (incluida la ingesta de archivos):
       // sin control, su mutación se rechaza ANTES de que el handler toque el store.
       if (mutacionSinControl(req, res)) return
@@ -233,6 +358,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     const piConfig = deps.getPiConfig()
     const configMatch = url.match(/^\/([^/]+)\/config(?:\/|$)/)
     if (piConfig && configMatch && !esDeOtraFamilia(configMatch[1])) {
+      if (gestionVedada()) return
       if (mutacionSinControl(req, res)) return
       piConfig
         .tryHandle(req, res)
@@ -247,6 +373,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // flag apagado `getMiranda` es undefined/null → `/miranda*` cae al slug-lookup normal → 404 de hoy.
     const miranda = deps.getMiranda?.() ?? null
     if (miranda && (url === '/miranda' || url.startsWith('/miranda/'))) {
+      if (gestionVedada()) return
       if (mutacionSinControl(req, res)) return
       miranda
         .tryHandle(req, res)
@@ -262,6 +389,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // apagado `getConsola` es null → `/consola*` cae al slug-lookup → 404 de siempre.
     const consola = deps.getConsola?.() ?? null
     if (consola && (url === '/consola' || url.startsWith('/consola/'))) {
+      if (gestionVedada()) return
       // Ejecutar ESCRIBE el log de auditoría en el volumen compartido: dos nodos escribiendo
       // `consola-audit.log` es W-01. Un nodo en standby no ejecuta.
       if (mutacionSinControl(req, res)) return
@@ -279,6 +407,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // del handler (que aplica su propio gate de artefacto).
     const notas = deps.getNotas?.() ?? null
     if (notas && (url === '/impresiones' || url.startsWith('/impresiones/'))) {
+      if (gestionVedada()) return
       if (mutacionSinControl(req, res)) return
       notas
         .tryHandle(req, res)
@@ -316,6 +445,12 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
       const servibles = [...propias, ...omitirPorNodo(deInstancia, reservados).collections]
       const hit = resolveStatic(servibles, url, req.method ?? 'GET')
       if (hit) {
+        // Una identidad de servicio lee una colección solo si la declara (`estatico:<prefijo>`): el
+        // contenido estático no tiene RLS, así que su único alcance es éste (§3.2, punto 4).
+        // El prefijo se toma de la URL y no de `hit.collection`: un 404/405 de la colección tampoco se
+        // le contesta a quien no la tiene en su alcance (diría qué existe).
+        const prefijo = url.replace(/^\/+/, '').split('/')[0].toLowerCase()
+        if (svc && !principalTieneSuperficie(svc, `estatico:${prefijo}`)) return fueraDeAlcance(`la colección estática '${prefijo}'`)
         // Sin un solo build, `current` no existe y `resolveStatic` responde 404. Un 404 pelado en la
         // ÚNICA URL que el menú de la instancia enlaza le diría al usuario «esto no existe» cuando lo
         // cierto es «esto todavía no se generó» — dos cosas distintas, con remediaciones distintas.
@@ -341,6 +476,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     // Rutas de notas ATADAS A UN PI: necesitan el PI descubierto (por eso van tras el gate `ready`).
     const notasPiMatch = url.match(/^\/([^/]+)\/(?:imprimir|notas|comentarios)$/)
     if (notas && notasPiMatch && !esDeOtraFamilia(notasPiMatch[1])) {
+      if (gestionVedada()) return
       if (mutacionSinControl(req, res)) return
       notas
         .tryHandle(req, res)
@@ -351,6 +487,9 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
       return
     }
     const identity = deps.identityFor(req.headers as GateHeaders)
+    /** Gate de artefacto + el alcance por PI de una identidad de servicio (`pis`). */
+    const puedeAbrir = (r: Report, ident: IdentityContext): Promise<boolean> =>
+      svc && !principalPermitePi(svc, r.code) ? Promise.resolve(false) : deps.canOpenPi(r, ident)
     const sendHtml = (html: string): void => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(html)
@@ -359,6 +498,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     if (url === '/' || url === '') {
       deps
         .indexReports(all, identity)
+        .then((v) => (svc ? v.filter((r) => principalPermitePi(svc!, r.code)) : v))
         .then(async (visible) => {
           if (visible.length === 1) {
             // Un solo visible: se sirve EN LA RAÍZ, como siempre… mientras sea Mira. Un Let de otra
@@ -388,8 +528,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
       if (!pdfReport) return fail(res, 404, `Producto de Información no encontrado. <a href="/">Ver disponibles</a>`)
       const pdfBlocked = blockedReason(pdfReport)
       if (pdfBlocked) return fail(res, 503, `Producto de Información no disponible: ${pdfBlocked}`)
-      deps
-        .canOpenPi(pdfReport, identity)
+      puedeAbrir(pdfReport, identity)
         .then(async (allowed) => {
           if (!allowed) return fail(res, 403, `No tienes acceso a este Producto de Información. <a href="/">Ver disponibles</a>`)
           const { pdf, filename } = await renderPdf(pdfReport, req.headers as GateHeaders, navFromUrl(req.url ?? '/'))
@@ -426,8 +565,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     const blocked = blockedReason(report)
     if (blocked) return fail(res, 503, `Producto de Información no disponible: ${blocked}`)
     // Gate de ARTEFACTO (si ACL encendida). La RLS de datos aplica igual al render.
-    deps
-      .canOpenPi(report, identity)
+    puedeAbrir(report, identity)
       .then(async (allowed) => {
         if (!allowed) return fail(res, 403, `No tienes acceso a este Producto de Información. <a href="/">Ver disponibles</a>`)
         if (deps.invokeLet) {
