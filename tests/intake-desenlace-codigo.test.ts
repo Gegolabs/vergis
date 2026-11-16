@@ -26,7 +26,7 @@ import { resolverEstadoDeCarga, type CorridaConLog } from '../server/intake-loop
  */
 const FIXTURE = readFileSync(join(__dirname, 'fixtures/run-logs/run-20260922T171554Z.txt'), 'utf8')
 const lineaDe = (archivo: string): string => FIXTURE.split('\n').find((l) => l.startsWith(`[intake] ✖ fallido: ${archivo} — `))!
-const MAESTRO = 'Tiendas por zona Minorista.xlsx'
+const MAESTRO = 'Tiendas por zona Ferretería Ejemplo.xlsx'
 const OC = 'oc-17525983-distributions-details-22-09-2026.xlsx'
 
 /**

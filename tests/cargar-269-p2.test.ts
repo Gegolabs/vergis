@@ -276,8 +276,8 @@ describe('#269·§6.2.2 · recorrido local de `/cargar` (identidad forjada, sin 
 
   it('nombre que ya se recibió y hoy no calza: el mensaje de la carga 27', async () => {
     const h = await arnes(SLOTS_DISJUNTOS)
-    await h.store.recordUpload({ slotId: 'maestro', filename: 'Tiendas Minorista viejo.xlsx', sha256: 'a'.repeat(64), bytes: 1, uploadedBy: 'x@ejemplo.cl', uploadedAt: iso(-100), ok: true, triggered: false, origen: 'upload' })
-    const [a] = await revisar(h.admin, '', [{ nombre: 'Tiendas Minorista viejo.xlsx' }])
+    await h.store.recordUpload({ slotId: 'maestro', filename: 'Tiendas Ferretería Ejemplo viejo.xlsx', sha256: 'a'.repeat(64), bytes: 1, uploadedBy: 'x@ejemplo.cl', uploadedAt: iso(-100), ok: true, triggered: false, origen: 'upload' })
+    const [a] = await revisar(h.admin, '', [{ nombre: 'Tiendas Ferretería Ejemplo viejo.xlsx' }])
     expect(a!['texto']).toBe('Este archivo se recibió antes como «Maestro de tiendas», pero ese archivo ahora tiene que llamarse así: El nombre tiene que contener «Tiendas por zona» y ser un Excel (.xlsx). No importan las mayúsculas. Si es la planilla nueva, cámbiale el nombre; si es la antigua, ya no se carga.')
   })
 

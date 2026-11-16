@@ -66,7 +66,7 @@ const mock = (sinNombre = false): Capability => ({
     if (/dbo\.periodos/.test(p.sql)) return { rows: [{ periodo: '2026-08' }, { periodo: '2026-09' }] }
     if (/dbo\.pyl/.test(p.sql)) return { rows: [{ empresa: 'ZQ', linea: 'Frutales', venta: 100 }, { empresa: 'EQA', linea: 'Plantas', venta: 40 }] }
     if (/dbo\.clientes/.test(p.sql))
-      return { rows: [{ empresa: p.params?.['ctx_empresa'], empresa_nombre: sinNombre ? '' : 'Viveros Cliente', cliente: 'C7', venta: 60 }] }
+      return { rows: [{ empresa: p.params?.['ctx_empresa'], empresa_nombre: sinNombre ? '' : 'Vivero Demo', cliente: 'C7', venta: 60 }] }
     return { rows: [{ doc: 'F-1' }] }
   },
 })
@@ -93,7 +93,7 @@ describe('pieza 1 · la vista de detalle dice qué está filtrando', () => {
   it('un sello por clave de context, con el nombre resuelto del dato (display) y el rótulo declarado', async () => {
     const h = await render({ page: 'detalle-cliente', ctx: { empresa: 'ZQ', linea: 'Frutales' } })
     expect(sellos(h)).toEqual([
-      ['empresa', 'Empresa', 'Viveros Cliente'],
+      ['empresa', 'Empresa', 'Vivero Demo'],
       ['linea', 'Línea', 'Frutales'],
     ])
   })

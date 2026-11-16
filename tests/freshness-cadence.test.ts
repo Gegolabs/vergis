@@ -146,7 +146,7 @@ describe('SourceRegistryStore · fuentes, mapeos y ofertas-por-tabla', () => {
   })
 })
 
-// oferta: evento — fuentes EVENT-DRIVEN (cada llegada es un evento, sin cadencia; caso B2B Minorista).
+// oferta: evento — fuentes EVENT-DRIVEN (cada llegada es un evento, sin cadencia; caso B2B Ferretería Ejemplo).
 describe('oferta: evento (fuentes event-driven)', () => {
   const SRC = [{ id: 'b2b', oferta: 'evento' }, { id: 'sap', oferta: 'P1W' }]
   const PROCS = [

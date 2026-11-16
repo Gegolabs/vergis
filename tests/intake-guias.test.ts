@@ -105,7 +105,7 @@ describe('#346·H2 · las 14 familias del Producto', () => {
 
   it('las genéricas del Producto no hablan el vocabulario de ninguna instancia', () => {
     const todo = JSON.stringify(FAMILIAS_PRODUCTO).toLowerCase()
-    for (const palabra of ['tienda', 'maestro de', 'oc ', 'minorista', 'plantación', 'dbo.']) expect(todo).not.toContain(palabra)
+    for (const palabra of ['tienda', 'maestro de', 'oc ', 'ferretería ejemplo', 'plantación', 'dbo.']) expect(todo).not.toContain(palabra)
   })
 })
 
