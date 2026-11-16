@@ -5,6 +5,7 @@
  *  · ver la página y la lista de compartido  → canOpen (cualquiera con acceso)
  *  · editar la demanda                        → canCollaborate (colaborador+)
  *  · visibilidad / compartir / ownership      → canGovern (solo dueño)
+ *  · filtros fijados en la cabecera (CAP-230)  → canGovern (solo dueño): cambian lo que ven TODOS
  *
  * Es ortogonal a la RLS de datos (que sigue filtrando filas al renderizar el PI).
  */
@@ -15,6 +16,8 @@ import {
   canCollaborate,
   canGovern,
   GovernanceConflict,
+  PI_PINNED_FILTERS_MAX,
+  PIN_REF_RE,
   isDemandaWithinCeiling,
   demandaCeilingSeconds,
   secondsToDuration,
@@ -40,6 +43,12 @@ export interface PiConfigDeps {
   /** #207 · Aviso de que un nombre visible cambió: el serving refresca su mapa de overrides SIN
    *  reiniciar. Sin esto, renombrar seguiría exigiendo un despliegue — que es el issue entero. */
   onDisplayNameChange?: () => void
+  /** CAP-230 · Aviso de que los fijados cambiaron: el serving refresca su mapa vivo. Se espera antes
+   *  de redirigir, para que la vista a la que vuelve el dueño ya muestre (o deje de mostrar) el fijado. */
+  onPinnedChange?: () => Promise<void> | void
+  /** CAP-230 · Los `filters:` de la spec VIGENTE del PI ({id, rótulo}). Valida un fijado nuevo y nombra
+   *  los huérfanos. Ausente ⇒ no se ofrece fijar desde la consola (no hay contra qué validar). */
+  filtersOf?: (code: string) => { id: string; label: string }[]
   secret: string
   brandTitle?: string
 }
@@ -56,7 +65,7 @@ export function createPiConfig(deps: PiConfigDeps): PiConfigHandler {
 
   async function tryHandle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const path = (req.url ?? '/').split('?')[0].replace(/\/+$/, '')
-    const m = path.match(/^\/([^/]+)\/config(?:\/(visibility|grant|grant\/remove|demanda|nombre))?$/)
+    const m = path.match(/^\/([^/]+)\/config(?:\/(visibility|grant|grant\/remove|demanda|nombre|fijados))?$/)
     if (!m) return false
     const target = deps.resolve(m[1].toLowerCase())
     if (!target) {
@@ -81,7 +90,11 @@ export function createPiConfig(deps: PiConfigDeps): PiConfigHandler {
         const f = await readForm(req)
         requireCsrf(f, token)
         await handleWrite(deps, target.code, role, op, f, email)
-        redirect(res, `/${m[1].toLowerCase()}/config`)
+        // CAP-230 · El alfiler de la bandeja vuelve a la MISMA vista. `vuelta` es solo una query
+        // (`?…`) que se cuelga de la ruta del propio PI: no puede llevar a otro sitio ni a otro PI.
+        const slug = m[1].toLowerCase()
+        const vuelta = op === 'fijados' ? safeVuelta(f['vuelta']) : null
+        redirect(res, vuelta !== null ? `/${slug}${vuelta}` : `/${slug}/config`)
         return true
       }
       send(res, 404, pg('No encontrado', `<p class="msg err">Ruta no encontrada.</p>`))
@@ -98,6 +111,14 @@ export function createPiConfig(deps: PiConfigDeps): PiConfigHandler {
 
 class Forbidden extends Error {}
 class ValidationError extends Error {}
+
+/** Una query de vuelta aceptable: empieza con `?`, sin espacios ni controles, de largo razonable.
+ *  Cualquier otra cosa (una URL, `//otro`, un salto de línea) se descarta y se vuelve a `/config`. */
+export function safeVuelta(raw: string | undefined): string | null {
+  const v = raw ?? ''
+  if (v === '' || v.length > 4096) return null
+  return /^\?[^\s\\]*$/.test(v) ? v : null
+}
 
 /** Reenvía errores de validación del store (correo/duración inválidos) como ValidationError → 400. */
 async function asValidation<T>(p: Promise<T>): Promise<T> {
@@ -148,6 +169,34 @@ async function handleWrite(
     deps.audit({ type: 'pi-governance-write', op: 'demanda', pi: code, value: maxAge.toUpperCase(), by })
     return
   }
+  // CAP-230 · Fijar o desfijar un filtro en la cabecera: solo el dueño (y el admin, dueño por override).
+  if (op === 'fijados') {
+    if (!canGovern(role)) throw new Forbidden('Solo el dueño del PI fija filtros en la cabecera.')
+    const ref = (f['ref'] ?? '').trim()
+    const accion = f['accion'] ?? ''
+    if (!PIN_REF_RE.test(ref)) throw new ValidationError(`Referencia de filtro inválida: '${ref}'.`)
+    if (accion !== 'fijar' && accion !== 'quitar') throw new ValidationError(`Acción inválida: '${accion}' (fijar o quitar).`)
+    const antes = await deps.gov.getPinnedFilters(code)
+    let despues = antes
+    if (accion === 'quitar') {
+      despues = antes.filter((r) => r !== ref)
+    } else if (!antes.includes(ref)) {
+      const id = ref.slice(4)
+      const declarados = deps.filtersOf?.(code)
+      if (!declarados) throw new ValidationError('No se puede verificar la spec vigente de este PI; no se fijó nada.')
+      if (!declarados.some((x) => x.id === id)) throw new ValidationError(`El filtro '${id}' no existe en la spec vigente de este PI; no se fijó nada.`)
+      if (antes.length >= PI_PINNED_FILTERS_MAX) {
+        throw new GovernanceConflict(`Ya hay ${PI_PINNED_FILTERS_MAX} filtros fijados; quita uno para fijar este.`)
+      }
+      despues = [...antes, ref]
+    }
+    if (despues !== antes) {
+      await asValidation(deps.gov.setPinnedFilters(code, despues, by))
+      await deps.onPinnedChange?.()
+    }
+    deps.audit({ type: 'pi-config-pin', pi: code, accion, ref, before: antes, after: despues, by })
+    return
+  }
   // visibility / grant / grant-remove → solo dueño
   if (!canGovern(role)) throw new Forbidden('Solo el dueño puede cambiar visibilidad o compartir.')
   if (op === 'visibility') {
@@ -184,6 +233,7 @@ async function configPage(
   const grants = await deps.gov.listGrants(target.code)
   const demanda = await deps.gov.getDemanda(target.code)
   const nombre = await deps.gov.getDisplayName(target.code)
+  const fijados = await deps.gov.getPinnedFilters(target.code)
   const groups = await deps.gov.listGroups()
   const owner = canGovern(role)
   const collab = canCollaborate(role)
@@ -258,6 +308,27 @@ async function configPage(
     </form>
     <p class="sub">Cada cuánto el negocio necesita el dato fresco (duración ISO-8601). Techo: ≤ la oferta más fina de sus fuentes.</p>`
 
+  // CAP-230 · El estado completo de los fijados, aunque la vista que el dueño tiene abierta no muestre
+  // ese filtro: incluidos los HUÉRFANOS (fijados cuyo filtro ya no está en la spec vigente).
+  const declarados = deps.filtersOf?.(target.code) ?? []
+  const fijRows = fijados
+    .map((ref) => {
+      const dec = declarados.find((x) => `flt:${x.id}` === ref)
+      const quitar = owner
+        ? `<form method="post" action="/${target.code.toLowerCase()}/config/fijados"><input type="hidden" name="_csrf" value="${token}"><input type="hidden" name="accion" value="quitar"><input type="hidden" name="ref" value="${escapeHtml(ref)}"><button class="del">Quitar</button></form>`
+        : '<span class="sub">—</span>'
+      const nom = dec
+        ? `${escapeHtml(dec.label)} <span class="sub"><code>${escapeHtml(ref)}</code></span>`
+        : `<code>${escapeHtml(ref)}</code> <span class="sub">· fijado sin filtro en la spec vigente</span>`
+      return `<tr><td>${nom}</td><td class="r">${quitar}</td></tr>`
+    })
+    .join('')
+  const fijForm = `<h2>Filtros fijados en la cabecera</h2>
+    <table><thead><tr><th>Filtro</th><th></th></tr></thead><tbody>${fijRows || `<tr><td colspan="2" class="sub">Ninguno.</td></tr>`}</tbody></table>
+    <p class="sub">Hasta ${PI_PINNED_FILTERS_MAX} filtros de la bandeja se ven además en la barra superior del PI, con su valor, para todos sus lectores. ${
+      owner ? 'Se fijan desde la propia bandeja: el alfiler junto al título de cada filtro.' : 'Los fija el dueño del PI.'
+    } Un fijado cuyo filtro la spec retiró no se pinta ni se borra solo: si la spec vuelve a declararlo, reaparece.</p>`
+
   return pgOf(deps)(
     `${target.name}`,
     `<p><a href="/${target.code.toLowerCase()}">← Volver al PI</a> · <span class="tag">${escapeHtml(ROLE_LABEL[role!] ?? '—')}</span></p>
@@ -267,6 +338,7 @@ async function configPage(
      <h2>Compartido con</h2>
      <table><thead><tr><th>Principal</th><th>Rol</th><th></th></tr></thead><tbody>${grantRows || `<tr><td colspan="3" class="sub">Sin compartir.</td></tr>`}</tbody></table>
      ${shareForm}
+     ${fijForm}
      ${demForm}`,
   )
 }

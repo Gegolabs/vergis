@@ -198,6 +198,7 @@ import { slotProcessedDir } from '../packages/capabilities/src/intake'
 import { createBackgroundLoops } from './control-loops'
 import { createContractJournal } from './contract-delta'
 import { avatarMenu, csrfFactory } from './ui'
+import { resolvePins, type PinsParam } from './pinned-filters'
 import { indexHtml as renderCatalog } from './catalog'
 import { createNovedadesHandler } from './novedades'
 import { createPiConfig, type PiConfigHandler } from './pi-config'
@@ -474,6 +475,11 @@ const displayNameOverrides = new Map<string, string>()
 /** Re-siembra el mapa desde el gobierno. Se asigna donde el store existe; hasta entonces es un no-op
  *  y el catálogo sirve los nombres del spec — nunca falla el serving por un renombre. */
 let refreshDisplayNames: () => Promise<void> = async () => {}
+// CAP-230 · Mapa VIVO de filtros fijados (código de PI → `flt:<id>` en orden). Mismo patrón que el de
+// nombres visibles: se siembra al abrir el gobierno y lo refresca `/config` al fijar o desfijar, así
+// que fijar se ve en el acto, sin desplegar. La verdad está en `pi_pinned_filter`; esto es su espejo.
+const pinnedFilters = new Map<string, string[]>()
+let refreshPinnedFilters: () => Promise<void> = async () => {}
 
 // INSTRUMENTOS DE DAFTAR (H3 · #295 · D-75) — el catálogo del evaluador vive en ARCHIVOS, como las
 // specs de Mira: `<dir>/guides/*.json`, `<dir>/recursos/**`, `<dir>/reports/*.json`. Publicar es
@@ -1080,7 +1086,7 @@ async function runPi(
   headers: GateHeaders,
   nav: NavQuery = {},
   notas?: { render?: NotasRenderContext; resolver?: ResolverComentarios },
-  opts?: { print?: boolean },
+  opts?: { print?: boolean; pins?: PinsParam },
 ): Promise<Awaited<ReturnType<typeof runSpec>>> {
   const identity = identityFor(headers)
   // Corte as-of por INGESTA: lo derivan la topología de procesos + el run-history del motor, con caché
@@ -1106,13 +1112,34 @@ async function runPi(
     // …y su contracara (#65 · D9): la URL de descarga que la bandeja ofrece. Sale del MISMO valor de
     // config que inyecta `renderPdf` en el router: sin sidecar no hay endpoint NI botón.
     pdfUrl: config.pdf.serviceUrl && !opts?.print ? `/${report.slug}/pdf` : undefined,
+    // CAP-230 · Solo la página viva del PI: ni el PDF ni una impresión congelada llevan fijados.
+    pins: opts?.print ? undefined : opts?.pins,
   })
   if (!out.ok) throw new Error(out.fallback?.reason ?? 'render falló')
   return out
 }
 
+/**
+ * CAP-230 · Los fijados del PI y, si quien mira es su DUEÑO, el formulario del alfiler.
+ *
+ * El dueño sale del store de gobierno y de nada más: sin store, `piManagementRole` devuelve `owner`
+ * para todos («sin store → no se gatea»), y un alfiler a la vista de todos que no tiene dónde guardar
+ * sería una afordancia que falla (work/021 §2.6). Por eso sin `governance` (o sin la consola `/config`
+ * que recibe el POST) no hay alfiler. El admin de plataforma es dueño por override, como en `/config`.
+ */
+async function pinsFor(report: Report, headers: GateHeaders): Promise<PinsParam | undefined> {
+  return resolvePins({
+    governed: !!governance && !!piConfig,
+    refs: pinnedFilters.get(report.code) ?? [],
+    email: identityFor(headers).user ?? '',
+    roleOf: (email) => piManagementRole(report.code, email),
+    csrfOf: (email) => csrfFactory(CSRF_SECRET)(email),
+    action: `/${report.slug}/config/fijados`,
+  })
+}
+
 async function renderReport(report: Report, headers: GateHeaders, nav: NavQuery = {}): Promise<string> {
-  const out = await runPi(report, headers, nav, notasWiring(report, headers, nav))
+  const out = await runPi(report, headers, nav, notasWiring(report, headers, nav), { pins: await pinsFor(report, headers) })
   return out.html ?? ''
 }
 
@@ -1740,6 +1767,18 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
       }
     }
     await refreshDisplayNames()
+    refreshPinnedFilters = async (): Promise<void> => {
+      try {
+        const rows = await govStore.listPinnedFilters()
+        pinnedFilters.clear()
+        for (const [code, refs] of Object.entries(rows)) pinnedFilters.set(code, refs)
+      } catch (e) {
+        // Fail-safe (work/021 §2.6): sin fijados, todo sigue en la bandeja. Nunca se cae el render por esto.
+        pinnedFilters.clear()
+        console.warn(`[vergis-rls] mira-pin-store-error: no se pudieron leer los filtros fijados: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    await refreshPinnedFilters()
     const adminStore = govStore
     // Gobierno de PI (frente A): el store ya quedó publicado en `governance` al abrirlo (ver P-238 arriba).
     piAclEnabled = ['1', 'true', 'on'].includes((process.env['VERGIS_PI_ACL'] ?? '').toLowerCase())
@@ -2620,6 +2659,15 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
         return r ? { code: r.code, name: r.name, specName: r.specName } : undefined
       },
       onDisplayNameChange: () => void refreshDisplayNames(),
+      onPinnedChange: () => refreshPinnedFilters(),
+      // CAP-230 · Los `filters:` de la spec VIGENTE: contra ellos se valida un fijado nuevo y se
+      // nombran los huérfanos. Se lee la spec en el acto (no hay caché que pueda estar rancia).
+      filtersOf: (code) => {
+        const r = discover().find((x) => x.code === code)
+        if (!r || r.proto !== 'mira') return []
+        const spec = parseMiraSpec(readFileSync(r.specPath, 'utf8')) as MiraSpec
+        return (spec.filters ?? []).map((f) => ({ id: f.id, label: f.label ?? f.id }))
+      },
       identityOf: (h) => identityFor(h as GateHeaders),
       roleOf: piManagementRole,
       ceilingFor: async (code) => {

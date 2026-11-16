@@ -99,6 +99,12 @@ export interface RunOptions {
   /** URL de descarga del PDF de este documento (issue #65 · D9). Presente ⇒ la bandeja emite el grupo
    *  «Descargar». La puebla el serving cuando la feature está ON — jamás el spec. */
   pdfUrl?: string
+  /**
+   * CAP-230 · Filtros fijados del PI, del store de gobierno (`flt:<id>`, en el orden de la barra), y
+   * —solo si quien mira es su dueño según ese store— el formulario del alfiler. Los pone el serving,
+   * jamás la spec. Ausente ⇒ el render de siempre.
+   */
+  pins?: { refs: string[]; owner?: { action: string; csrf: string } }
 }
 
 export interface RunOutcome {
@@ -179,6 +185,7 @@ export async function runSpec(options: RunOptions): Promise<RunOutcome> {
       asOf: options.asOf,
       print: options.print,
       pdfUrl: options.pdfUrl,
+      pins: options.pins,
     },
   })
   botler.stop()

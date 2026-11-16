@@ -239,6 +239,7 @@ export type { ItemAuthoringClient, ItemDeclaration, ItemDefinition, DefinitionPa
 export { SqliteAdminStore, AdminLockout, ADMIN_SCHEMA_VERSION } from './admin-roles'
 export type { AdminStore, AdminEntry } from './admin-roles'
 export { SqliteGovernanceStore, GovernanceConflict, SCHEMA_VERSION, INGESTION_RUN_RETENTION, INTAKE_WATCH_RUN_RETENTION, PI_DISPLAY_NAME_MAX, emparejarSustituidas } from './governance-store'
+export { PI_PINNED_FILTERS_MAX, PIN_REF_RE } from './pinned-filters'
 export type { FilaDeCorridaProyectada } from './governance-store'
 export type { PiDisplayName } from './governance-store'
 export type {
