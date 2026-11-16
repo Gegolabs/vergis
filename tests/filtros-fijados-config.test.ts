@@ -4,11 +4,12 @@
 // clausura de refresco del mapa vivo que publica `serve-rls.ts` (`refreshPinnedFilters`).
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { Readable } from 'node:stream'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createPiConfig, safeVuelta, type PiConfigHandler } from '../server/pi-config'
+import { readOnlyRoleOf, resolvePins } from '../server/pinned-filters'
 import { SqliteGovernanceStore, PI_PINNED_FILTERS_MAX, type PiRole } from '@vergis/capabilities'
 
 const SECRET = 'fijados-secret'
@@ -214,5 +215,53 @@ describe('/config/fijados: quién fija, el tope, la vuelta y los huérfanos', ()
     const visor = (await go(mockReq('GET', '/pi-x/config', VISOR))).body
     expect(visor).toContain('· fijado sin filtro en la spec vigente')
     expect(visor).not.toContain('/pi-x/config/fijados')
+  })
+})
+
+describe('mirar no es gestionar: un render no escribe en el gobierno del PI', () => {
+  // `pinsFor` (serve-rls.ts) decide el alfiler en cada render de un usuario identificado, también con
+  // la ACL apagada. Si ese camino creara el gobierno que falta, un PI sin dueño declarado quedaría
+  // privado y sin dueño por el solo hecho de que alguien lo abrió, y la semilla posterior ya no aplicaría.
+  const PI = 'PI-SIN-GOB'
+  const pinsDe = (g: SqliteGovernanceStore, email: string, roleOf = readOnlyRoleOf(g, PI)) =>
+    resolvePins({ governed: true, refs: [], email, roleOf, csrfOf: (e) => `csrf:${e}`, action: '/pi-sin-gob/config/fijados' })
+
+  it('PI sin gobierno, usuario identificado: tras el render el gobierno sigue sin existir y no hay alfiler', async () => {
+    const g = await SqliteGovernanceStore.open(null)
+    expect(await g.getPiGovernance(PI)).toBeNull()
+    expect(await pinsDe(g, VISOR)).toBeUndefined()
+    expect(await g.getPiGovernance(PI)).toBeNull()
+  })
+
+  it('el admin de plataforma ve el alfiler por override, sin que el gobierno nazca', async () => {
+    const g = await SqliteGovernanceStore.open(null)
+    await g.add(ADMIN)
+    expect((await pinsDe(g, ADMIN))?.owner).toEqual({ action: '/pi-sin-gob/config/fijados', csrf: `csrf:${ADMIN}` })
+    expect(await g.getPiGovernance(PI)).toBeNull()
+  })
+
+  it('con gobierno, el dueño ve el alfiler y el colaborador no (la lectura no pierde el rol)', async () => {
+    const g = await SqliteGovernanceStore.open(null)
+    await g.bootstrapPi(PI, DUENO)
+    expect((await pinsDe(g, DUENO))?.owner).toBeDefined()
+    expect(await pinsDe(g, VISOR)).toBeUndefined()
+  })
+
+  it('control negativo: un rol que bootstrapea (el de gestión) sí deja el gobierno escrito — el detector lo ve', async () => {
+    const g = await SqliteGovernanceStore.open(null)
+    const deGestion = async (email: string): Promise<PiRole | null> => {
+      if (!(await g.getPiGovernance(PI))) await g.bootstrapPi(PI, '')
+      return (await g.isAdmin(email)) ? 'owner' : g.roleFor(PI, email)
+    }
+    await pinsDe(g, VISOR, deGestion)
+    expect(await g.getPiGovernance(PI)).not.toBeNull()
+  })
+
+  it('el cableado: `pinsFor` de serve-rls.ts decide con el rol de solo lectura, no con `piManagementRole`', () => {
+    const src = readFileSync(join(__dirname, '..', 'server', 'serve-rls.ts'), 'utf8')
+    const cuerpo = /async function pinsFor\([\s\S]*?\n\}\n/.exec(src)?.[0] ?? ''
+    expect(cuerpo).not.toBe('')
+    expect(cuerpo).toContain('readOnlyRoleOf(')
+    expect(cuerpo).not.toContain('piManagementRole(')
   })
 })

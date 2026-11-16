@@ -607,7 +607,14 @@ function renderFilterChips(
   const printLine = all.length ? `<span class="vflt-print">Filtros — ${escapeHtml(printSummary)}</span>` : ''
   if (active.length === 0) {
     // Solo facetas: contenedor vacío y oculto, listo para que `update()` lo pueble y lo muestre.
-    if (hasFacets) return `<div class="vfltbar"${barId} hidden><span class="vflt-k vflt-screen">Filtros</span>${live}${printLine}</div>`
+    const facetBar = `<div class="vfltbar"${barId} hidden><span class="vflt-k vflt-screen">Filtros</span>${live}`
+    if (hasFacets) {
+      // CAP-230 · Si lo único activo es un fijado, su línea de papel no puede vivir en la franja de las
+      // facetas: esa nace `hidden` y el script solo la muestra cuando hay un chip, así que imprimir
+      // desde el navegador la perdería. Va en su propia franja de papel, y la de facetas queda como siempre.
+      if (all.length) return `<div class="vfltbar vflt-solo-print">${printLine}</div>${facetBar}</div>`
+      return `${facetBar}${printLine}</div>`
+    }
     // CAP-230 · Solo fijados activos: en pantalla no hay chip que mostrar (ni un rótulo «Filtros» suelto);
     // la franja existe por su línea de papel.
     return `<div class="vfltbar vflt-solo-print">${printLine}</div>`

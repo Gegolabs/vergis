@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { resolvePins } from '../server/pinned-filters'
-import { renderFijado, SPEC_A, type SpecId } from './fijados-fixtures'
+import { renderFijado, SPEC_A, SPEC_C, type SpecId } from './fijados-fixtures'
 
 const OWNER = { action: '/pi-x/config/fijados', csrf: 'tok123' }
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -115,6 +115,19 @@ describe('d · un fijado no emite chip, y su estado sigue en el papel', () => {
     // Control negativo: desfijado, el chip vuelve.
     const desfijado = (await renderFijado('C', { query: '?flt.umbral=Alto' })).html
     expect(desfijado).toContain('<b>Umbral:</b> Alto')
+  })
+
+  it('con facetas client-side y solo el fijado activo, la línea de papel queda fuera de la franja oculta de las facetas', async () => {
+    const conFacetas = SPEC_C.replace('piece:', 'interactions:\n  filters:\n    - { dataset: alertas, field: item, label: "Ítem" }\npiece:')
+    const { html } = await renderFijado({ yaml: conFacetas }, { query: '?flt.umbral=Alto', pins: { refs: ['flt:umbral'] } })
+    const oculta = /<div class="vfltbar" id="vergis-fltbar" hidden>[\s\S]*?<\/div>/.exec(html)?.[0] ?? ''
+    expect(oculta).not.toBe('') // control: la franja de facetas existe y nace oculta
+    expect(oculta).not.toContain('Filtros — Umbral: Alto')
+    expect(html).toContain('<div class="vfltbar vflt-solo-print"><span class="vflt-print">Filtros — Umbral: Alto</span></div>')
+    // Sin fijados, la franja de facetas es la de siempre (el chip del filtro de servidor la muestra).
+    const sinFijar = (await renderFijado({ yaml: conFacetas }, { query: '?flt.umbral=Alto' })).html
+    expect(sinFijar).toContain('<b>Umbral:</b> Alto')
+    expect(sinFijar).not.toContain('vflt-solo-print"><span')
   })
 
   it('con otro filtro activo no fijado, ese sí tiene chip y la línea de papel nombra a los dos', async () => {

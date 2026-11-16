@@ -59,7 +59,9 @@ fijado y la sección de la bandeja emiten los mismos enlaces. No hay nada que si
 - **Desde dónde:** desde la **bandeja** del propio PI. El título de cada filtro de servidor lleva un
   alfiler («fijar» / «fijado») que solo ve el dueño, y que solo existe si el nodo tiene store de
   gobierno: sin store, todos «son dueños» y un alfiler sin dónde guardar sería una afordancia que
-  falla. Es un formulario `POST /<slug>/config/fijados` con el CSRF de `/config` que vuelve a la misma
+  falla. Quién es dueño se **lee** del gobierno del PI sin escribirlo: mirar un PI no crea su
+  gobierno, así que en un PI que nadie gestionó todavía el alfiler solo lo ve el admin de plataforma
+  hasta que el gobierno exista. Es un formulario `POST /<slug>/config/fijados` con el CSRF de `/config` que vuelve a la misma
   vista. En `/<slug>/config`, la sección «Filtros fijados en la cabecera» muestra el estado completo,
   incluidos los **huérfanos**, y permite quitarlos. Cada cambio deja el evento `pi-config-pin`.
 - **Cómo se ve:** después de los sellos, separados por un borde. Rótulo en versalitas con el alfiler y
