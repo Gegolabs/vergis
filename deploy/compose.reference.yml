@@ -102,6 +102,12 @@ services:
                                                   #   en CADA request. El proxy (abajo) debe inyectarlo. Sin
                                                   #   esto el gate confía en X-Forwarded-* a ciegas — seguro
                                                   #   SOLO si vergis:8080 jamás se publica al host (ver abajo).
+      # VERGIS_SERVICE_IDENTITIES: <instancia>    # CAP-230 · identidades de servicio: el NOMBRE de la instancia
+                                                  #   que llevan sus tokens (`vgs_<instancia>_…`; minúsculas,
+                                                  #   dígitos y guiones). Sin definir: apagada (un `Bearer vgs_`
+                                                  #   da 401). Exige el bloque `>>> servicio` del Caddyfile.
+      # VERGIS_AGENT_EMAILS: <a@x,b@x>            # CAP-231 · G3: emails de agentes que NO son usuarios del IdP;
+                                                  #   se cuentan si llegan como X-Forwarded-Email (/contrato).
 
       # --- Gobierno / Administración (todo esto junto enciende el avatar) ---------------------------
       VERGIS_OUT: /governance                     # ⚠ GovernanceStore PERSISTENTE (admins/dueños/auditoría).

@@ -250,6 +250,78 @@ quedarse sin administradores: quitar al último se rechaza con `AdminLockout` �
 advierte el **drift** cuando la identidad revocada sigue en el env — la baja no depende de editar la
 config, pero el operador tiene que enterarse de que estado y config dicen cosas distintas.
 
+## 5·bis · Identidades de servicio — una máquina que lee, con su propio token (CAP-230)
+
+Una **identidad de servicio** es un sujeto de Mira que no es una persona: un agente que mide, el smoke
+de una instalación. Se presenta con un token propio (`Authorization: Bearer vgs_…`) por el **borde
+público**, el mismo que usa la gente, y no con las cabeceras del proxy. Diseño: `work/022-acceso-de-agentes`.
+
+**Lo que es.** `servicio:<nombre>`, declarada por un admin en `/admin/servicio`, con:
+
+| Campo | Qué es | Por omisión |
+|---|---|---|
+| patrocinador | el admin que responde por ella | quien la declara |
+| modo | `lectura` (la escritura no está habilitada en esta versión) | `lectura` |
+| pis | códigos de PI que abre, o `*` | ninguno |
+| superficies | `healthz`, `novedades`, `contrato`, `estatico:<prefijo>` (vocabulario cerrado) | ninguna |
+| claims | los claims de RLS con que lee, **declarados** | ninguno ⇒ cero filas en todo dato gobernado |
+| vence | obligatorio, a lo más 90 días | — |
+
+**Lo que el store hace cumplir** (no la pantalla): el patrocinador y quien declara son admins; una
+identidad de servicio **jamás** es admin (el alta de admin y la semilla `VERGIS_ADMIN_SEED` la rechazan)
+ni principal de un grant de PI; una superficie desconocida se rechaza al escribirla; revocar es
+definitivo; un token no vence después que su identidad, y acortar la identidad acorta sus tokens.
+
+**El token.** `vgs_<instancia>_<tokenId>_<secreto>`: 32 bytes aleatorios en base64url. El secreto se
+muestra **una vez**, al emitirlo; el store guarda `sha256(secreto)`. El `tokenId` no es secreto y basta
+para revocar. `<instancia>` es el valor de `VERGIS_SERVICE_IDENTITIES`: un token de otra instancia no
+valida acá.
+
+**Cómo lo resuelve el nodo.**
+
+1. **Antes de toda ruta**, `/healthz` incluido y esté o no `VERGIS_GATE_SECRET`: toda request cuyo
+   `Authorization` calce con `^Bearer\s+vgs_` (el mismo patrón del borde, `\s` de RE2) se verifica.
+   Inválido, vencido, revocado, de otra instancia o con la capacidad apagada: **401** con su motivo,
+   nunca la caída a las cabeceras ni a la identidad de desarrollo. Va antes de toda ruta porque hay
+   rutas que no resuelven identidad (`/healthz`, `/novedades`, el estático, el Datadoc), cuya
+   autorización es «el proxy está delante» — y el desvío del borde saca al proxy de delante.
+2. Con un token válido, **ninguna `x-forwarded-*` cuenta**: la identidad es `servicio:<nombre>` con sus
+   claims declarados. El espacio `servicio:` no se alcanza por cabecera (el resolver la descarta).
+3. **Solo lectura**: todo método que no sea GET o HEAD da 403 antes de llegar a un handler.
+4. **Nunca gestión**: `/admin`, `/cargar`, `/<slug>/config`, Miranda, la Consola y las notas dan 403.
+5. **Alcance**: un PI fuera de `pis` da 403 (y el índice no lo lista); `/healthz`, `/novedades`,
+   `/contrato` y cada colección estática exigen su superficie, o 403.
+6. **Gate A10**: un token válido es la otra vía del gate; el camino del agente no necesita el secreto
+   del proxy.
+
+**El registro de accesos.** Cada request con token (servida, rechazada o fuera de alcance) deja un
+evento en `servicio-accesos.<anillo>.log` bajo `VERGIS_OUT` —un archivo por anillo, encadenado con el
+formato de `AppendOnlyLog` (lo verifica `verifyChainLines`) y que retoma su cadena al reiniciar—:
+`{ type, id, tokenId, tarea, method, path, status, bytes, ms, ip, completa }`, o el motivo del rechazo
+con los **nombres** de las cabeceras de identidad que traía. El secreto no entra nunca: ni al registro,
+ni a un error, ni a una respuesta. La Administración lo muestra filtrado por identidad.
+
+**El borde** (bloque `>>> servicio` de `deploy/Caddyfile.reference`): Caddy desvía la request al
+conmutador **antes** de oauth2-proxy y borra `X-Forwarded-Email`, `-User`, `-Groups`,
+`-Preferred-Username`, `-Access-Token` y `X-Gate-Token`. El conmutador confía en el `X-Forwarded-For`
+de la red interna (`trusted_proxies`), para que el registro anote la IP del cliente y no la de Caddy.
+
+**Lo que se declara como límite.** Una revocación surte efecto en el acto en el nodo donde se escribió,
+y en otro nodo que lea el mismo archivo a lo más en 5 s. Un nodo **en espera** verifica contra la copia
+del store que tomó al arrancar hasta que toma el control; el borde no lo alcanza, solo un operador
+dentro de la VM (el contrato lo declara como `caveat`).
+
+**G3 · cabeceras de agente por el gate (CAP-231).** Con `VERGIS_AGENT_EMAILS` (direcciones de agentes
+que **no** son usuarios del IdP de la instancia), el nodo cuenta las requests que llegan por el camino
+del proxy con una de ellas en `X-Forwarded-Email` —una cabecera escrita a mano por detrás del borde—,
+deja un evento `cabecera-de-agente` en el mismo registro y publica el conteo en
+`/contrato.servicio.cabecerasDeAgente`. Mide, no bloquea. Supuesto: si una de esas direcciones fuera
+usuaria o invitada del tenant, su entrada legítima por el SSO también contaría.
+
+**Cómo se prueba.** `tests/servicio-banco.test.ts` (el nodo, con un servidor HTTP real) y
+`deploy/rollout/bench/servicio/banco.mjs` (el borde, con Caddy y oauth2-proxy reales y tres controles
+negativos).
+
 ## 6 · Aplicación de la RLS (cómo se gobierna una tabla servida)
 
 El **gate fail-closed**: un PI **no se sirve** a menos que **cada tabla que toca** tenga su artefacto de
@@ -490,6 +562,7 @@ columna. Un install parcial y silencioso es lo que produjo el defecto que esto c
 | Pieza | Estado |
 |-------|--------|
 | `GovernanceStore` (admins + grupos + ACL/ownership + demanda + fuentes) | ✅ construido |
+| Identidades de servicio + registro de accesos + G3 (§5·bis, CAP-230/231) | ✅ banco local; sin corroborar en una instancia |
 | `pi-authz` (roles, `effectiveRole` componiendo visibilidad+grants) | ✅ |
 | Gate de artefacto en el server (flag `VERGIS_PI_ACL`, bootstrap lazy) | ✅ (lógica unit-tested) |
 | UI Administración (data maestra, roles, grupos) + config por-PI | ✅ |

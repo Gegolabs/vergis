@@ -265,3 +265,27 @@ describe('G3 · cabeceras de agente por el gate', () => {
     ])
   })
 })
+
+describe('P5 · /contrato publica el estado de la capacidad y el conteo G3', () => {
+  it('la sección `servicio` es la del estado vivo; sin proveedor, null', async () => {
+    const { createContractRegistry } = await import('../server/contract')
+    const w = createAgentHeaderWatch(['agente@ejemplo.test'], null)
+    const p = new ServiceProjection('banco')
+    const reg = createContractRegistry({
+      engine: 'clickhouse',
+      hotReload: false,
+      envSource: {},
+      servicio: () => ({ activa: true, instancia: 'banco', proyeccion: p.state, registro: '/out/servicio-accesos.azul.log', cabecerasDeAgente: w.estado() }),
+    })
+    expect(reg.snapshot().servicio).toMatchObject({ activa: true, instancia: 'banco', proyeccion: { cargada: false }, cabecerasDeAgente: { vigilados: 1, conteo: 0 } })
+    w.observe({ url: '/', method: 'GET', headers: { 'x-forwarded-email': 'agente@ejemplo.test' }, socket: {} } as unknown as IncomingMessage)
+    expect(reg.snapshot().servicio?.cabecerasDeAgente?.conteo).toBe(1)
+    expect(JSON.stringify(reg.snapshot().servicio)).not.toContain('agente@ejemplo.test') // conteos, no direcciones
+    expect(createContractRegistry({ engine: 'clickhouse', hotReload: false, envSource: {} }).snapshot().servicio).toBeNull()
+  })
+  it('VERGIS_SERVICE_IDENTITIES y VERGIS_AGENT_EMAILS no son «unknown» en el contrato (se consumen con contract.env)', async () => {
+    const src = readFileSync(join(__dirname, '..', 'server', 'serve-rls.ts'), 'utf8')
+    expect(src).toContain("contract.env('VERGIS_SERVICE_IDENTITIES')")
+    expect(src).toContain("contract.env('VERGIS_AGENT_EMAILS')")
+  })
+})
