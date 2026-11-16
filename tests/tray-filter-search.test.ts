@@ -47,7 +47,7 @@ describe('#209 · un catálogo chico no paga nada', () => {
 
 describe('#209 · un catálogo grande se pliega y se busca', () => {
   it('emite el tope visible y pliega el resto, sin perder ninguna opción', async () => {
-    const html = await render(47) // el caso real: Local Minorista de PI-07
+    const html = await render(47) // el caso real: Local Ferretería Ejemplo de PI-07
     const opts = opciones(html)
     expect(opts).toHaveLength(47) // el criterio duro: NINGUNA opción desaparece del documento
     expect(opts.filter((c) => c.includes('vflt-extra'))).toHaveLength(47 - FILTER_VISIBLE_MAX)

@@ -166,7 +166,7 @@ export interface IntakeMetaField {
  * validó).
  */
 export interface IntakeFicha {
-  /** De dónde se saca el archivo («Portal B2B de Minorista»). */
+  /** De dónde se saca el archivo («Portal B2B de Ferretería Ejemplo»). */
   origen?: string
   /** Cómo tiene que llamarse, en palabras. Ausente = `describirPatron(accept)`. */
   nombre?: string

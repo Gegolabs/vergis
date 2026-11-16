@@ -206,12 +206,12 @@ describe('run-logs · redactSecrets (D9)', () => {
   it('control negativo: motivos con la forma de los reales (archivos, OC, RUT, locales, semanas) pasan idénticos', () => {
     const motivos = [
       "OC 17525983: locales del despacho AUSENTES del maestro dbo.dim_local: ['58', '88'] — ROLLBACK. Sin zona no se puede construir la vista por Local; subir el maestro de tiendas actualizado y reintentar.",
-      'desplazado por «Tiendas por zona Minorista (2).xlsx» (rige el maestro más reciente)',
+      'desplazado por «Tiendas por zona Ferretería Ejemplo (2).xlsx» (rige el maestro más reciente)',
       'esperando products-details de la OC 17400358',
       'RUTRECEPTOR trae 99000000-K y la subcarpeta declara 96000006-4',
       'la corrida se detuvo por otro archivo («oc-17502693-distributions-details-24-08-2026.xlsx»)',
       'SKUs repetidos en la OC 17400358: sk-17400358, SKU-A123 y B9',
-      'desk-top-minorista-ask-2026.xlsx: falta la columna «Año entrega a cliente»',
+      'desk-top-ejemplo-ask-2026.xlsx: falta la columna «Año entrega a cliente»',
       'hoja «compromisos venta 2025» no encontrada; hojas: Resumen, token, Bearer',
       'Antigüedad de saldos de clientes COZQ WK37.xlsx: 3 de 5 empresas bajan (piso 50 %)',
       'la versión 2 trae 0 filas y la vigente 1.240: snapshot-vacío (AKIA no es una llave)',

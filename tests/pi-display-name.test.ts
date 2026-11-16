@@ -48,8 +48,8 @@ describe('#207 · dónde queda la verdad', () => {
   })
 
   it('con override, el del gobierno GANA — y el del spec sigue disponible', () => {
-    const r = mk({ displayNameOverride: (c) => (c === 'PI-07' ? 'Entregas Minorista' : undefined) }).discover()[0]!
-    expect(r.name).toBe('Entregas Minorista')
+    const r = mk({ displayNameOverride: (c) => (c === 'PI-07' ? 'Entregas Ferretería Ejemplo' : undefined) }).discover()[0]!
+    expect(r.name).toBe('Entregas Ferretería Ejemplo')
     // El criterio del issue: el override tiene que ser visible como override, no un misterio para el
     // que lea el spec. Sin conservar el nombre del YAML, la consola no podría decir contra qué.
     expect(r.specName).toBe('Entregas por Local')
@@ -116,9 +116,9 @@ describe('#207 · el override en el gobierno', () => {
 
   it('guarda el nombre con su rastro de quién y cuándo', async () => {
     const g = await abrir()
-    await g.setDisplayName('PI-07', 'Entregas Minorista', 'Admin@ua.test')
+    await g.setDisplayName('PI-07', 'Entregas Ferretería Ejemplo', 'Admin@ua.test')
     const n = await g.getDisplayName('PI-07')
-    expect(n?.displayName).toBe('Entregas Minorista')
+    expect(n?.displayName).toBe('Entregas Ferretería Ejemplo')
     expect(n?.updatedBy).toBe('admin@ua.test')
     expect(n?.updatedAt).toBeTruthy()
     await g.close()
@@ -128,7 +128,7 @@ describe('#207 · el override en el gobierno', () => {
     // La distinción importa: guardar el nombre del YAML congelaría el de hoy, y una edición
     // posterior del spec no se vería nunca más — el override sobreviviría disfrazado de «sin override».
     const g = await abrir()
-    await g.setDisplayName('PI-07', 'Entregas Minorista', 'admin@ua.test')
+    await g.setDisplayName('PI-07', 'Entregas Ferretería Ejemplo', 'admin@ua.test')
     await g.setDisplayName('PI-07', null, 'admin@ua.test')
     expect(await g.getDisplayName('PI-07')).toBeNull()
     await g.close()
@@ -153,11 +153,11 @@ describe('#207 · el override en el gobierno', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'vergis-gov-')), 'gov.sqlite')
     const seed = { admins: ['admin@ua.test'] }
     const g1 = await SqliteGovernanceStore.open(file, seed)
-    await g1.setDisplayName('PI-07', 'Entregas Minorista', 'admin@ua.test')
+    await g1.setDisplayName('PI-07', 'Entregas Ferretería Ejemplo', 'admin@ua.test')
     await g1.close()
     const g2 = await SqliteGovernanceStore.open(file, seed)
-    expect((await g2.getDisplayName('PI-07'))?.displayName).toBe('Entregas Minorista')
-    expect(await g2.listDisplayNames()).toEqual({ 'PI-07': 'Entregas Minorista' })
+    expect((await g2.getDisplayName('PI-07'))?.displayName).toBe('Entregas Ferretería Ejemplo')
+    expect(await g2.listDisplayNames()).toEqual({ 'PI-07': 'Entregas Ferretería Ejemplo' })
     await g2.close()
   })
 
