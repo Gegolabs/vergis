@@ -2,10 +2,12 @@
 // sondeo? Núcleo portado del smoke del primer adoptante (la sonda que cerró P-187, P-206 y el cruce de
 // P-144), con sus lecciones con nombre intactas:
 //
-//   · La sonda FORJA `X-Forwarded-Email`/`X-Forwarded-Groups` y pide al nodo desde DENTRO del anillo
-//     (`:8080` no está publicado). Mide el tramo del nodo —imagen, spec, gobierno/RLS, dato—, NO el
-//     login real del borde: un verde acá es compatible con un SSO roto, y la salida lo dice.
-//   · Las vistas se DERIVAN de los specs montados (`pages[].id`), jamás se cablean. La 1ª en `/<slug>`,
+//   · La sonda entra con la IDENTIDAD DE SERVICIO de la corrida (`acceso.mjs`): por el BORDE público
+//     (por omisión) o, con `--anillo <contenedor>`, dentro de ese anillo. Nunca firma como otro. Por el
+//     borde mide la cadena entera —TLS, borde, nodo, spec, gobierno/RLS, dato— salvo el login humano del
+//     SSO, que una máquina no hace.
+//   · Las vistas se DERIVAN de los specs (`pages[].id`), jamás se cablean: por el borde, de los specs del
+//     ESPEJO (que `parity` garantiza iguales a los montados); dentro del anillo, de los montados. La 1ª en `/<slug>`,
 //     las demás en `/<slug>?page=<id>`. Un `?page=` desconocido NO da 404: cae en silencio a la 1ª vista
 //     con 200 (P-206) ⇒ se coteja QUÉ vista sirvieron, leyendo la nav.
 //   · Las vistas de drill (las que declaran `context:`) exigen `?ctx.*`: se LISTAN como no medidas.
@@ -18,24 +20,19 @@
 // Inyector `PROBE_FAULT` (solo controles negativos; cada valor solo puede DAÑAR la medición):
 //   mute → 5 · nonce → 3 · count → 7 · page → 1
 
-import { EXIT, fail, out, err, b64, worst } from './util.mjs'
-import { resolveInstallation, requireKey } from './declaration.mjs'
-import { runRemote } from './transport.mjs'
+import { readdirSync, readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { EXIT, fail, out, err, worst } from './util.mjs'
+import { resolveInstallation, requireKey, localPath, mirrorRoot } from './declaration.mjs'
+import { identidadDe, correrSonda } from './acceso.mjs'
 
 const SMOKE_JS = String.raw`
 const cfg = JSON.parse(Buffer.from(process.env.VO_CFG || '', 'base64').toString('utf8'))
 const { readdirSync, readFileSync } = await import('node:fs')
-// VO_NODE_BASE solo existe en el banco de pruebas del Producto (docker falso): en un anillo real no se pasa.
-const BASE = process.env.VO_NODE_BASE || 'http://127.0.0.1:8080'
-const headers = (id) => {
-  const H = { 'x-forwarded-email': id.email, 'x-forwarded-groups': (id.groups || []).join(',') }
-  if (process.env.VERGIS_OPS_GATE_TOKEN) H['x-gate-token'] = process.env.VERGIS_OPS_GATE_TOKEN
-  return H
-}
 const servedPage = (t) => { const am = t.match(/<a href="\?page=([^"&]*)[^"]*" class="active"/); return am ? decodeURIComponent(am[1]) : '' }
-async function pedir(url, id) {
+async function pedir(url) {
   try {
-    const r = await fetch(BASE + url, { headers: headers(id), signal: AbortSignal.timeout(120000) })
+    const r = await fetch(BASE + url, { headers: cabeceras(), signal: AbortSignal.timeout(120000) })
     return { status: r.status, text: await r.text() }
   } catch (e) { return { status: null, error: String(e && e.message).slice(0, 100) } }
 }
@@ -56,8 +53,9 @@ if (cfg.mode === 'all') {
   }
   let pis = []
   try {
-    for (const f of readdirSync(DIR).filter((f) => /\.ya?ml$/.test(f) && !f.startsWith('._')).sort()) {
-      const txt = readFileSync(DIR + '/' + f, 'utf8')
+    // Por el borde, los specs vienen del ESPEJO en la config; dentro del anillo, de los montados.
+    const fuentes = cfg.specs ? cfg.specs : readdirSync(DIR).filter((f) => /\.ya?ml$/.test(f) && !f.startsWith('._')).sort().map((f) => ({ f, txt: readFileSync(DIR + '/' + f, 'utf8') }))
+    for (const { txt } of fuentes) {
       const m = txt.match(/^identity:\s*$([\s\S]*?)(?=^\S)/m)
       const c = (m ? m[1] : txt).match(/^\s+code:\s*["']?([^"'\r\n]+)/m)
       if (!c) continue
@@ -67,7 +65,11 @@ if (cfg.mode === 'all') {
   } catch (e) { console.log('SPECS-ERROR ' + String(e).slice(0, 120)) }
   { const seen = new Set(); pis = pis.filter((p) => seen.has(p.slug) ? false : (seen.add(p.slug), true)) }
   let hz = {}; let hzerr = ''
-  try { const r = await fetch(BASE + '/healthz', { signal: AbortSignal.timeout(10000) }); hz = JSON.parse(await r.text()) } catch (e) { hzerr = String(e) }
+  try {
+    const r = await fetch(BASE + '/healthz', { headers: cabeceras(), signal: AbortSignal.timeout(10000) })
+    if (r.status === 401 || r.status === 403) throw new Error('/healthz respondió ' + r.status + (r.status === 403 ? ': la identidad no declara la superficie healthz' : ': credencial rechazada'))
+    hz = JSON.parse(await r.text())
+  } catch (e) { hzerr = String(e && e.message || e) }
   let ok = 0, bad = 0, errs = 0, vistas = 0, drill = 0
   for (const p of pis) {
     const nav = p.nav.length ? p.nav : [null]
@@ -78,7 +80,7 @@ if (cfg.mode === 'all') {
       if (cfg.faultPage && i > 0) url = '/' + p.slug + '?page=NO-EXISTE-' + i
       const etiq = p.slug + (i === 0 ? '' : '?page=' + id)
       vistas++
-      const r = await pedir(url, cfg.identity)
+      const r = await pedir(url)
       if (r.status === null) { console.log('ERR ' + etiq + ' no se pudo pedir: ' + r.error); errs++; continue }
       const served = servedPage(r.text)
       const pedida = id != null ? (cfg.faultPage && i > 0 ? 'NO-EXISTE-' + i : id) : (p.nav.length ? p.nav[0] : '')
@@ -98,14 +100,14 @@ if (cfg.mode === 'all') {
   const serving = (hzb && hzb.serving != null ? hzb.serving : -1)
   console.log('SMOKE pis=' + pis.length + ' vistas=' + vistas + ' ok=' + ok + ' mal=' + bad + ' err=' + errs + ' drill=' + drill + ' hz_total=' + total + ' hz_serving=' + serving + ' hz_block=' + (hz.lets ? 'lets' : hz.pis ? 'pis' : '-'))
 } else if (cfg.mode === 'route') {
-  const r = await pedir('/' + cfg.route, cfg.identity)
+  const r = await pedir('/' + cfg.route)
   if (r.status === null) { console.log('ROUTE-ERR ' + r.error); process.exit(0) }
   const served = cfg.page ? servedPage(r.text) : ''
   console.log('ROUTE status=' + r.status + ' bytes=' + r.text.length + (cfg.page ? ' served=' + (served || '-') : ''))
   for (const n of cfg.needles || []) console.log('NEEDLE ' + Buffer.from(n).toString('base64') + ' ' + (r.text.split(n).length - 1))
 } else if (cfg.mode === 'rls') {
   for (const c of cfg.checks) {
-    const r = await pedir('/' + c.route, c.id)
+    const r = await pedir('/' + c.route)
     if (r.status === null) { console.log('RLS-ERR ' + c.route + ' ' + c.identity + ' ' + r.error); continue }
     const faltan = (c.present || []).filter((n) => !r.text.includes(n))
     const sobran = (c.absent || []).filter((n) => r.text.includes(n))
@@ -115,25 +117,22 @@ if (cfg.mode === 'all') {
 }
 `
 
-export function nodeInActive(cfg, js = SMOKE_JS) {
-  return String.raw`VO_ACTIVE=$(vo_active_ring || true)
-if [ -z "$VO_ACTIVE" ]; then echo NOACTIVE; exit 0; fi
-printf 'ACTIVE %s\n' "$VO_ACTIVE"
-VO_CFG=${b64(JSON.stringify(cfg))}; export VO_CFG
-$DOCKER exec -i -e VERGIS_OPS_GATE_TOKEN -e VO_CFG "$VO_ACTIVE" node --input-type=module - <<'VO_JS'
-${js}
-VO_JS
-`
-}
-
-function identity(ins, o) {
-  const ids = requireKey(ins, 'probe_identities', 'smoke')
-  if (o.identity) {
-    const x = ids.find((i) => i.id === o.identity)
-    if (!x) fail(EXIT.NOT_RUN, `--identity «${o.identity}» no está en probe_identities (${ids.map((i) => i.id).join(' · ')})`)
-    return x
+/**
+ * Los specs para derivar las vistas cuando la sonda va por el BORDE: los del espejo. `probe_specs` si
+ * la instalación lo declara; si no, la familia `specs` del espejo. Dentro del anillo no hacen falta.
+ */
+function specsDelEspejo(decl, ins) {
+  let dir = ins.probe_specs ? localPath(decl, ins.probe_specs) : null
+  if (!dir) {
+    const fam = (ins.mirror?.families ?? []).find((f) => f.id === 'specs' && f.kind === 'sweep')
+    if (fam) dir = join(mirrorRoot(decl, ins), fam.local)
   }
-  return ids[0]
+  if (!dir) fail(EXIT.NOT_RUN, `smoke por el borde: la instalación «${ins.id}» no declara «probe_specs» ni una familia «specs» en el espejo, y las vistas se derivan de los specs (sin specs no hay inventario que medir)`)
+  if (!existsSync(dir)) fail(EXIT.NOT_RUN, `smoke por el borde: el directorio de specs ${dir} no existe`)
+  return readdirSync(dir)
+    .filter((f) => /\.ya?ml$/.test(f) && !f.startsWith('._'))
+    .sort()
+    .map((f) => ({ f, txt: readFileSync(join(dir, f), 'utf8') }))
 }
 
 function normalizeRoute(raw) {
@@ -154,29 +153,29 @@ function normalizeRoute(raw) {
 
 const FAULT = () => process.env.PROBE_FAULT || ''
 
-async function remote(decl, ins, cfg) {
+async function remote(decl, ins, cfg, ident, o, verb) {
   const f = FAULT()
   if (f && !['mute', 'nonce', 'count', 'page'].includes(f)) fail(EXIT.NOT_RUN, `PROBE_FAULT=«${f}» no existe (mute · nonce · count · page)`)
   if (f) err(`!! PROBE_FAULT=${f} — INYECTOR DE FALLAS ACTIVO (solo controles negativos) !!`)
-  const r = await runRemote(decl, ins, nodeInActive(cfg), { mute: f === 'mute', crossed: f === 'nonce' })
-  if (r.lines.includes('NOACTIVE')) fail(EXIT.NOT_RUN, 'el borde no declara anillo activo (rings/active.caddy): no hay nodo que sondear')
-  return r
+  // `mute` y `nonce` son fallas del TRANSPORTE de la instalación: solo existen dentro del anillo.
+  if ((f === 'mute' || f === 'nonce') && !o.anillo) fail(EXIT.NOT_RUN, `PROBE_FAULT=${f} es una falla del transporte de la instalación: va con --anillo <contenedor>`)
+  return correrSonda(decl, ins, { js: SMOKE_JS, cfg, ident, anillo: o.anillo, verb, inyectar: { mute: f === 'mute', crossed: f === 'nonce' } })
 }
 
 /** Smoke total: todas las vistas de todos los Lets, reconciliado con /healthz. Devuelve el código. */
 export async function smokeAll(decl, ins, o, { quiet = false } = {}) {
-  const id = identity(ins, o)
+  const id = identidadDe(ins, o.identity, 'smoke')
   const f = FAULT()
-  const r = await remote(decl, ins, { mode: 'all', identity: id, faultCount: f === 'count', faultPage: f === 'page' })
+  const r = await remote(decl, ins, { mode: 'all', faultCount: f === 'count', faultPage: f === 'page', ...(o.anillo ? {} : { specs: specsDelEspejo(decl, ins) }) }, id, o, 'smoke')
   const say = quiet ? () => {} : out
   const s = r.lines.find((l) => l.startsWith('SMOKE '))
   if (!s) fail(EXIT.MUTE, `smoke: el anillo no devolvió el resumen (¿node reventó dentro del contenedor?)\n${r.lines.slice(-5).map((l) => `   | ${l}`).join('\n')}`)
   const kv = Object.fromEntries(s.slice(6).split(' ').map((p) => p.split('=')))
   const N = Number(kv.pis), V = Number(kv.vistas), OK = Number(kv.ok), MAL = Number(kv.mal), ERR = Number(kv.err), DRILL = Number(kv.drill), HZT = Number(kv.hz_total)
-  say(`== vergis-ops smoke · ${ins.id} · anillo ${r.lines.find((l) => l.startsWith('ACTIVE '))?.slice(7)} · identidad ${id.id} <${id.email}> ==`)
+  say(`== vergis-ops smoke · ${ins.id} · ${r.via} · identidad ${id.id} (${id.servicio}) ==`)
   for (const l of r.lines) if (/^(LET|MAL|ERR|NOTA|SPECS-ERROR) /.test(l)) say(`   ${l}`)
   say(`   -- ${N} Let(s) · ${V} vista(s) · ok ${OK} · mal ${MAL} · err ${ERR} · drill no medidas ${DRILL} · /healthz total=${HZT} serving=${kv.hz_serving} (${kv.hz_block}) --`)
-  say('   (mide el tramo del NODO con identidad forjada por detrás del borde: el login real del borde queda fuera)')
+  say(o.anillo ? '   (mide el anillo nombrado desde dentro, con la identidad de servicio: el borde queda fuera)' : '   (mide por el borde público con la identidad de servicio: el login humano del SSO queda fuera)')
   // Un motor sin servibilidad por Let publica /healthz SIN bloque de conteos (el predicado de anillos lo
   // admite: queda en la fase). Ahí no hay contra qué reconciliar: se dice, y el inventario es el de los
   // specs montados. Un /healthz ilegible, en cambio, sigue siendo medición a medias.
@@ -195,18 +194,20 @@ export async function smokeAll(decl, ins, o, { quiet = false } = {}) {
 }
 
 /** Las comprobaciones de RLS declaradas. `null` si la instalación no declara ninguna. */
-export async function smokeRls(decl, ins, { quiet = false } = {}) {
+export async function smokeRls(decl, ins, { quiet = false, anillo } = {}) {
   const checks = ins.rls_checks ?? []
   if (!checks.length) return null
   const ids = requireKey(ins, 'probe_identities', 'smoke --rls')
-  const full = checks.map((c) => {
-    const id = ids.find((i) => i.id === c.identity)
-    if (!id) fail(EXIT.NOT_RUN, `rls_checks: la identidad «${c.identity}» no está en probe_identities`)
-    return { ...c, id }
-  })
-  const r = await remote(decl, ins, { mode: 'rls', checks: full })
+  for (const c of checks) if (!ids.some((i) => i.id === c.identity)) fail(EXIT.NOT_RUN, `rls_checks: la identidad «${c.identity}» no está en probe_identities`)
+  // Una corrida de sonda POR IDENTIDAD: cada una entra con su propio token, y es el nodo quien la
+  // resuelve — la sonda no declara ni forja quién es.
+  const lines = []
+  for (const id of ids.filter((i) => checks.some((c) => c.identity === i.id))) {
+    const suyas = checks.filter((c) => c.identity === id.id)
+    const r = await remote(decl, ins, { mode: 'rls', checks: suyas }, id, { anillo }, 'smoke --rls')
+    lines.push(...r.lines.filter((l) => l.startsWith('RLS')))
+  }
   const say = quiet ? () => {} : out
-  const lines = r.lines.filter((l) => l.startsWith('RLS'))
   let code = EXIT.OK
   for (const l of lines) {
     const dec = l.replace(/(faltan|sobran)=(\S+)/g, (_, k, v) => `${k}=${Buffer.from(v, 'base64').toString('utf8')}`)
@@ -225,7 +226,7 @@ export async function runSmoke(common, o) {
     let code = await smokeAll(decl, ins, o)
     if (o.rls) {
       out('   -- RLS por identidad (rls_checks) --')
-      const c = await smokeRls(decl, ins)
+      const c = await smokeRls(decl, ins, { anillo: o.anillo })
       if (c === null) out('   RLS no verificada: la instalación no declara rls_checks.')
       else code = worst([code, c])
     }
@@ -234,14 +235,14 @@ export async function runSmoke(common, o) {
   const { route, page } = normalizeRoute(raw)
   const needles = [o.needle ?? []].flat()
   for (const n of needles) if (/['`$\\]/.test(n)) fail(EXIT.NOT_RUN, `needle con carácter no admitido (' \` $ \\): «${n}»`)
-  const id = identity(ins, o)
-  const r = await remote(decl, ins, { mode: 'route', route, page, needles, identity: id })
+  const id = identidadDe(ins, o.identity, 'smoke')
+  const r = await remote(decl, ins, { mode: 'route', route, page, needles }, id, o, 'smoke')
   const e = r.lines.find((l) => l.startsWith('ROUTE-ERR '))
-  if (e) { out(`✗ NO PUDE MEDIR (exit 5): el fetch a :8080 falló — ${e.slice(10)}`); return EXIT.MUTE }
+  if (e) { out(`✗ NO PUDE MEDIR (exit 5): el fetch al nodo falló (${r.via}) — ${e.slice(10)}`); return EXIT.MUTE }
   const st = r.lines.find((l) => l.startsWith('ROUTE '))
   if (!st) fail(EXIT.MUTE, 'el anillo no devolvió el status de la ruta')
   const kv = Object.fromEntries(st.slice(6).split(' ').map((p) => p.split('=')))
-  out(`== vergis-ops smoke ${route} · ${ins.id} · identidad ${id.id} ==`)
+  out(`== vergis-ops smoke ${route} · ${ins.id} · ${r.via} · identidad ${id.id} (${id.servicio}) ==`)
   out(`   status ${kv.status} · ${kv.bytes} B${page ? ` · vista servida ${kv.served}` : ''}`)
   let code = EXIT.OK
   for (const l of r.lines.filter((x) => x.startsWith('NEEDLE '))) {
@@ -250,7 +251,8 @@ export async function runSmoke(common, o) {
     out(`   «${txt}»: ${c}`)
     if (Number(c) === 0) code = EXIT.FINDING
   }
-  if (kv.status !== '200') { out(`⚠ HALLAZGO (exit 1): ${route} respondió ${kv.status}, no 200.`); return EXIT.FINDING }
+  if (kv.status === '401') { out(`✗ NO PUDE ENTRAR (exit 5): la credencial de ${id.servicio} fue rechazada (401: vencida, revocada o de otra instancia).`); return EXIT.MUTE }
+  if (kv.status !== '200') { out(`⚠ HALLAZGO (exit 1): ${route} respondió ${kv.status}, no 200${kv.status === '403' ? ' (403: fuera del alcance de la identidad)' : ''}.`); return EXIT.FINDING }
   if (page && kv.served !== '-' && kv.served !== page) { out(`⚠ HALLAZGO (exit 1): pedí ?page=${page} y sirvieron ?page=${kv.served} (un id inexistente cae en silencio a la 1ª vista).`); return EXIT.FINDING }
   if (page && kv.served === '-') out('   ℹ el HTML no trae nav: QUÉ vista sirvieron no está medido.')
   out(code === EXIT.OK ? '✓ MEDÍ (exit 0).' : '⚠ HALLAZGO (exit 1): alguna needle no aparece.')

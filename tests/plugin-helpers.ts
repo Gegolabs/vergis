@@ -92,3 +92,17 @@ export async function lib(nombre: string): Promise<any> {
   const { pathToFileURL } = await import('node:url')
   return import(pathToFileURL(join(PLUGIN, 'lib', nombre)).href)
 }
+
+/**
+ * Un token de servicio de PRUEBA (CAP-230) en un archivo modo 600, como lo recibe una corrida. La forma
+ * es la del Producto (`vgs_<instancia>_<tokenId>_<secreto>`); el valor no vale en ninguna instancia.
+ */
+export function tokenDePrueba(semilla: string): { path: string; token: string } {
+  const { createHash } = require('node:crypto') as typeof import('node:crypto')
+  const h = createHash('sha256').update(semilla).digest()
+  const token = `vgs_banco_${h.subarray(0, 8).toString('hex')}_${createHash('sha256').update(`s:${semilla}`).digest().toString('base64url').slice(0, 43)}`
+  const dir = tmp('vergis-token-')
+  const path = join(dir, 'mira.token')
+  writeFileSync(path, token + '\n', { mode: 0o600 })
+  return { path, token }
+}

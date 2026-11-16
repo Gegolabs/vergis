@@ -141,24 +141,20 @@ function vigencia(o) {
 }
 
 async function ruta(common, o) {
-  const { resolveInstallation, requireKey } = await import('./declaration.mjs')
-  const { runRemote } = await import('./transport.mjs')
-  const { nodeInActive } = await import('./smoke.mjs')
+  const { resolveInstallation } = await import('./declaration.mjs')
+  const { identidadDe, correrSonda } = await import('./acceso.mjs')
   const { decl, ins } = resolveInstallation(common)
   const raw = o._[1]
   if (!raw) fail(EXIT.NOT_RUN, 'marks ruta <slug>[?page=<id>]')
   const [path, q] = raw.split('?')
   const route = path.replace(/^\/+|\/+$/g, '').toLowerCase()
   if (!/^[a-z0-9][a-z0-9/_-]*$/.test(route) || (q !== undefined && !/^page=[A-Za-z0-9_-]+$/.test(q))) fail(EXIT.NOT_RUN, `ruta inválida «${raw}»`)
-  const ids = requireKey(ins, 'probe_identities', 'marks ruta')
-  const id = o.identity ? ids.find((i) => i.id === o.identity) : ids[0]
-  if (!id) fail(EXIT.NOT_RUN, `--identity «${o.identity}» no está en probe_identities`)
+  // La identidad de servicio de la corrida (`acceso.mjs`): por el borde, o dentro de `--anillo`.
+  const id = identidadDe(ins, o.identity, 'marks ruta')
   const js = `${await nucleoTexto()}
 const cfg = JSON.parse(Buffer.from(process.env.VO_CFG || '', 'base64').toString('utf8'))
-const H = { 'x-forwarded-email': cfg.email, 'x-forwarded-groups': cfg.groups.join(',') }
-if (process.env.VERGIS_OPS_GATE_TOKEN) H['x-gate-token'] = process.env.VERGIS_OPS_GATE_TOKEN
 try {
-  const r = await fetch((process.env.VO_NODE_BASE || 'http://127.0.0.1:8080') + '/' + cfg.route, { headers: H, signal: AbortSignal.timeout(120000) })
+  const r = await fetch(BASE + '/' + cfg.route, { headers: cabeceras(), signal: AbortSignal.timeout(120000) })
   const t = await r.text()
   const am = t.match(/<a href="\\?page=([^"&]*)[^"]*" class="active"/)
   const filas = medir(t, null)
@@ -166,12 +162,13 @@ try {
   console.log('MARKS status=' + r.status + ' secciones=' + filas.length + ' asidero=' + (tieneAsidero(t) ? 1 : 0) + ' motor=' + (motorDeHtml(t) || '-') + ' served=' + (am ? decodeURIComponent(am[1]) : '-') + ' vacias=' + filas.filter((f) => f.bar === 0 && f.point === 0).length)
 } catch (e) { console.log('MARKS-ERR ' + String(e && e.message).slice(0, 100)) }
 `
-  const r = await runRemote(decl, ins, nodeInActive({ route: route + (q ? `?${q}` : ''), email: id.email, groups: id.groups }, js))
+  const r = await correrSonda(decl, ins, { js, cfg: { route: route + (q ? `?${q}` : '') }, ident: id, anillo: o.anillo, verb: 'marks ruta' })
   const m = r.lines.find((l) => l.startsWith('MARKS '))
   if (!m) { out(`✗ NO PUDE MEDIR (exit 5): ${r.lines.find((l) => l.startsWith('MARKS-ERR')) ?? 'sin resumen del anillo'}`); return EXIT.MUTE }
   const kv = Object.fromEntries(m.slice(6).split(' ').map((p) => p.split('=')))
   for (const l of r.lines.filter((x) => x.startsWith('FILA '))) out(l.slice(5))
-  if (kv.status !== '200') { out(`⚠ HALLAZGO (exit 1): la ruta respondió ${kv.status}.`); return EXIT.FINDING }
+  if (kv.status === '401') { out(`✗ NO PUDE ENTRAR (exit 5): la credencial de ${id.servicio} fue rechazada (401).`); return EXIT.MUTE }
+  if (kv.status !== '200') { out(`⚠ HALLAZGO (exit 1): la ruta respondió ${kv.status}${kv.status === '403' ? ' (fuera del alcance de la identidad)' : ''}.`); return EXIT.FINDING }
   if (q && kv.served !== '-' && `page=${kv.served}` !== q) { out(`⚠ HALLAZGO (exit 1): pedí ?${q} y sirvieron ?page=${kv.served}: se contarían las marcas de OTRA vista.`); return EXIT.FINDING }
   if (kv.asidero !== '1') { out('✗ NO PUDE MEDIR (exit 5): el documento no trae asidero («aria-roledescription=» ni «role-mark»). No es «cero marcas».'); return EXIT.MUTE }
   if (kv.secciones === '0') { out('✗ NO PUDE MEDIR (exit 5): la vista no trae ninguna <section class="chart">.'); return EXIT.MUTE }

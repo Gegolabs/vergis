@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cli, cliAsync, declarar, FIX, minima, tmp } from './plugin-helpers'
+import { tokenDePrueba } from './plugin-helpers'
 
 const DOCKER = join(FIX, 'fake-docker.sh')
 const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex')
@@ -24,6 +25,7 @@ let server: Server
 let base = ''
 let host = ''
 let stale = false
+const CONTRATO = tokenDePrueba('contrato-actos')
 
 beforeAll(async () => {
   host = tmp('vergis-actos-host-')
@@ -36,7 +38,9 @@ beforeAll(async () => {
     const url = new URL(req.url ?? '/', 'http://x')
     if (url.pathname === '/healthz') { res.writeHead(200); return res.end(JSON.stringify({ phase: 'serving', lets: { total: 1, serving: 1 } })) }
     if (url.pathname === '/contrato') {
-      if (req.headers['x-forwarded-email'] !== 'admin@ejemplo.test') { res.writeHead(403); return res.end('{}') }
+      // El contrato lo lee la identidad de servicio con la superficie `contrato` (CAP-230): el nodo falso
+      // la reconoce por su Bearer, como el real.
+      if (req.headers.authorization !== `Bearer ${CONTRATO.token}`) { res.writeHead(req.headers.authorization ? 403 : 401); return res.end('{}') }
       const arts = readdirSync(join(host, 'specs')).filter((f) => !f.includes('.bak-')).map((f) => {
         const s = sha(join(host, 'specs', f))
         const loaded = stale ? 'e'.repeat(64) : s
@@ -68,7 +72,10 @@ function repo(over: Record<string, unknown> = {}) {
   const d = minima(
     {
       host: { root: host, compose_project: 'x', compose_file: `${host}/compose.yml` },
-      rings: { env: { RINGS_EDGE: 'borde', RINGS_EDGE_URL: base, RINGS_ADMIN_EMAIL: 'admin@ejemplo.test' } },
+      public_url: base,
+      probe_identities: [{ id: 'contrato', servicio: 'servicio:contrato', item: 'Banco · servicio:contrato' }],
+      contract_identity: 'contrato',
+      rings: { env: { RINGS_EDGE: 'borde', RINGS_EDGE_URL: base } },
       mirror: { families: [{ id: 'specs', kind: 'sweep', local: 'specs', remote: 'specs' }, { id: 'compose', kind: 'fixed', local: 'compose.yml', remote: 'compose.yml' }] },
       governance: { source: 'NORMA.md', window_approver: 'Operador', approver: 'Principal', gates: GA, pretest: 'render local contra el dato real (NORMA.md §5)' },
       ...over,
@@ -80,7 +87,7 @@ function repo(over: Record<string, unknown> = {}) {
   cpSync(join(host, 'compose.yml'), join(dir, 'compose.yml'))
   return dir
 }
-const env = (x: Record<string, string> = {}) => ({ VERGIS_OPS_DOCKER: DOCKER, FAKE_WORLD: mundo(), VO_NODE_BASE: base, VERGIS_OPS_STATE_DIR: tmp(), ...x })
+const env = (x: Record<string, string> = {}) => ({ VERGIS_OPS_DOCKER: DOCKER, FAKE_WORLD: mundo(), VO_NODE_BASE: base, VERGIS_OPS_STATE_DIR: tmp(), MIRA_TOKEN_FILE: CONTRATO.path, ...x })
 
 describe('publish', () => {
   it('sin la evidencia del pre-test que la instalación exige → 2, sin tocar el host', async () => {
@@ -186,7 +193,7 @@ describe('exec rollout: la promoción va instrumentada por construcción', () =>
     mkdirSync(join(w, 'images'))
     const hostTool = join(tmp('vergis-actos-tool-'), 'botler-rollout')
     writeFileSync(hostTool, '#!/bin/sh\necho "TOOL $*"\n')
-    const dir = repo({ rings: { env: { RINGS_EDGE: 'borde', RINGS_EDGE_URL: base, RINGS_ADMIN_EMAIL: 'admin@ejemplo.test', RINGS_IMAGE: 'reg/vergis' }, tool: hostTool } })
+    const dir = repo({ rings: { env: { RINGS_EDGE: 'borde', RINGS_EDGE_URL: base, RINGS_IMAGE: 'reg/vergis' }, tool: hostTool } })
     const log = join(w, 'docker.log')
     writeFileSync(join(w, 'images/reg_vergis_1.0.1'), `sha256label=botler-rollout=${'0'.repeat(64)},vergis-rollout=x\n`)
     const mal = await cliAsync(['exec', 'rollout', 'install', '1.0.1', '--no-pull'], { cwd: dir, env: { ...env(), FAKE_WORLD: w, FAKE_LOG: log } })
@@ -438,7 +445,7 @@ describe('exec service recreate: la guardia del contenedor que aloja el poller',
 
 describe('recon', () => {
   it('reporta sin tocar nada; sin herramienta en el host es medición a medias (7), no verde', async () => {
-    const r = await cliAsync(['recon'], { cwd: repo({ rings: { env: { RINGS_EDGE: 'borde', RINGS_EDGE_URL: base, RINGS_ADMIN_EMAIL: 'admin@ejemplo.test' }, tool: '/no/existe/botler-rollout' } }), env: env() })
+    const r = await cliAsync(['recon'], { cwd: repo({ rings: { env: { RINGS_EDGE: 'borde', RINGS_EDGE_URL: base }, tool: '/no/existe/botler-rollout' } }), env: env() })
     expect(r.code, r.all).toBe(7)
     expect(r.out).toMatch(/health: borde OK/)
     expect(r.out).toMatch(/watch VERGIS_SPECS_DIR/)

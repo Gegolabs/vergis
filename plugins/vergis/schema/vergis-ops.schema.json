@@ -34,7 +34,7 @@
           "description": "Identificador kebab-case, único en el archivo. Es lo que se pasa a `--installation`."
         },
         "name": { "type": "string", "description": "Nombre legible. Solo informativo." },
-        "public_url": { "type": "string", "description": "URL pública de la instalación. Solo informativa: el plugin sondea por dentro de la red del borde, nunca por esta URL." },
+        "public_url": { "type": "string", "description": "URL pública de la instalación: el BORDE por el que entran las sondas con identidad de servicio (`smoke`, `marks ruta`, `contract`, `leer`). La sonda de salud (`health`) sigue por dentro de la red del borde (`RINGS_EDGE_URL`)." },
         "min_version": {
           "type": "string",
           "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
@@ -110,21 +110,27 @@
         },
         "probe_identities": {
           "type": "array",
-          "description": "Identidades con que se FORJA la sonda (`X-Forwarded-Email`/`X-Forwarded-Groups`) para `smoke`, `marks` y `rls_checks`. La sonda entra por detrás del borde: eso solo es seguro donde el nodo no está expuesto sin borde. Nunca personas reales sin su acuerdo. La identidad admin de `contract` sale de `RINGS_ADMIN_EMAIL`, no de acá.",
+          "description": "IDENTIDADES DE SERVICIO de Vergis (CAP-230) con que entran las sondas de `smoke`, `marks ruta`, `leer` y `rls_checks`. Cada una la declara un admin en la Administración de la instancia (`/admin/servicio`), con sus PIs, sus superficies y sus claims. La declaración nombra el ítem de la bóveda y la variable con la RUTA del archivo del token, nunca el valor. Las sondas entran por el borde público (`public_url`), o con `--anillo <contenedor>` dentro de ese anillo, leyendo el token del host en `<host.root>/local/servicio-<nombre>.token`.",
           "items": {
             "type": "object",
-            "required": ["id", "email", "groups"],
+            "required": ["id", "servicio"],
             "additionalProperties": false,
             "properties": {
-              "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "Nombre corto con que la cita `rls_checks` o `--identity`." },
-              "email": { "type": "string", "pattern": "^[^\\s'\"`$\\\\]+@[^\\s'\"`$\\\\]+$", "description": "Correo forjado en `X-Forwarded-Email`." },
-              "groups": {
-                "type": "array",
-                "items": { "type": "string", "pattern": "^[^\\s,'\"`$\\\\]+$" },
-                "description": "Grupos forjados en `X-Forwarded-Groups`."
-              }
+              "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "Nombre corto con que la cita `rls_checks`, `contract_identity` o `--identity`." },
+              "servicio": { "type": "string", "pattern": "^servicio:[a-z0-9][a-z0-9-]*$", "description": "La identidad de servicio en la instancia (`servicio:<nombre>`)." },
+              "item": { "type": "string", "description": "El ítem de la bóveda de secretos del operador que guarda su token. Informativo: el CLI no abre la bóveda." },
+              "token_env": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "La variable de entorno con la RUTA del archivo del token (modo 600). Por omisión, `MIRA_TOKEN_FILE`." }
             }
           }
+        },
+        "contract_identity": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "description": "`id` de la identidad de `probe_identities` con que se lee `/contrato` (la que tiene la superficie `contrato`). La exigen `contract`, `recon` y `publish`."
+        },
+        "probe_specs": {
+          "type": "string",
+          "description": "Directorio LOCAL (relativo a esta declaración) de los specs con que `smoke` por el borde deriva las vistas. Por omisión, la familia `specs` del espejo. Dentro del anillo (`--anillo`), se usan los montados."
         },
         "rls_checks": {
           "type": "array",

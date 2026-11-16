@@ -13,6 +13,11 @@
 //                                  todas las vistas de todos los Lets (o una ruta), con needles y RLS
 //   marks calibrar|contar|vigencia|ruta …
 //                                  marcas de dato con su corrida discriminante
+//   leer <ruta> [--identity id] [--resumen]
+//                                  una ruta del nodo con la identidad de servicio (0 · 1 · 5 · 6 fuera de alcance)
+//
+// Los que piden al nodo (smoke · marks ruta · contract · leer) entran con la IDENTIDAD DE SERVICIO de la
+// corrida: por el BORDE público, o con `--anillo <contenedor>` dentro de ese anillo (lib/acceso.mjs).
 //   parity [--family id] [--dry-run]
 //                                  espejo↔host por sha256, con la guardia G1
 //   poller start|stop|count|cn1 …  el poller de corte (RUNBOOK §0.3) y su control negativo
@@ -59,7 +64,7 @@ export function parseArgs(argv, flags = new Set()) {
   return o
 }
 
-const FLAGS = new Set(['dry-run', 'json', 'rls', 'help', 'no-pull', 'redigest', 'rmi', 'apply', 'no-schema-gate', 'keep-tool', 'offline'])
+const FLAGS = new Set(['dry-run', 'json', 'rls', 'help', 'no-pull', 'redigest', 'rmi', 'apply', 'no-schema-gate', 'keep-tool', 'offline', 'resumen'])
 
 async function main() {
   const argv = process.argv.slice(2)
@@ -87,6 +92,8 @@ async function main() {
       return (await import('../lib/smoke.mjs')).runSmoke(common, o)
     case 'marks':
       return (await import('../lib/marks.mjs')).runMarks(common, o)
+    case 'leer':
+      return (await import('../lib/leer.mjs')).runLeer(common, o)
     case 'parity':
       return (await import('../lib/parity.mjs')).runParity(common, o)
     case 'poller':
@@ -96,7 +103,7 @@ async function main() {
     case 'exec':
       return (await import('../lib/exec.mjs')).runExec(common, o)
     default:
-      throw new OpsExit(EXIT.NOT_RUN, `verbo desconocido «${verb}» (check · recon · health · contract · smoke · marks · parity · poller · publish · exec)`)
+      throw new OpsExit(EXIT.NOT_RUN, `verbo desconocido «${verb}» (check · recon · health · contract · smoke · marks · leer · parity · poller · publish · exec)`)
   }
 }
 
