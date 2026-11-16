@@ -89,6 +89,8 @@ export interface TableColumn {
   /** Booleano = override del auto-on; string = clase de embudo declarada (ESPEJO de piece-types). */
   filter?: boolean | 'vals' | 'num' | 'date'
   groupBy?: boolean
+  /** #480 · campo de orden de los grupos de esta columna (ESPEJO de piece-types). */
+  sortBy?: string
   /** Agregado al pie de la columna (#314). `true` es alias de `sum` y compose lo normaliza. */
   total?: 'sum' | 'avg' | 'count' | true
   /** #421 · salida de la convención de signo: `plain` = los negativos de esta columna no se pintan de rojo. */

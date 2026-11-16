@@ -63,6 +63,12 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### Mira: los grupos de una tabla se ordenan por un campo que no se muestra (#480)
+
+Al agrupar, los grupos iban siempre en el orden natural de su etiqueta, así que un informe cuyo orden no es el alfabético —un estado de resultados: Ingresos, Costo de Ventas, Margen Bruto, Gastos— solo lo conservaba anteponiendo un número al rótulo. La columna que agrupa puede declarar ahora el campo de orden de sus grupos, que no se muestra: `{ field: nivel1, groupBy: true, sortBy: nivel1_orden }`. Cada nivel de una agrupación multinivel se ordena por el suyo, venga la agrupación de la bandeja, de una vista guardada o del regreso del detalle; el orden es numérico si todos los valores son números. Sin `sortBy`, la tabla y su runtime son los de siempre, byte a byte. Medido con `tests/table-grupos-orden.test.ts` y con el arnés `scripts/arnes-480-orden-grupos.ts` en un DOM real (control negativo: con el runtime de siempre caen los cinco casos con `sortBy` y siguen en pie los de la tabla sin la opción). `CAP-230`.
+
+**Qué exige:** nada. Es opt-in por columna: ningún spec cambia, no hay env nuevo ni migración. **Para usarlo**, el dataset de la tabla trae el campo de orden y la columna que agrupa lo nombra en `sortBy`; con eso el número del rótulo sobra. **Sin evidencia todavía:** la agrupación inicial declarada por el spec (#473) no existe en esta versión; el orden se aplica al pintar el árbol, sea cual sea el origen de los niveles, y su composición con #473 se mide cuando ese cambio llegue.
+
 ## 0.50.0 — 2026-11-10
 
 Lo que pidió la certificación interna de los PI de la instancia CLI (10-11-2026): filtrar en un detalle sin perder el registro, volver y llegar al inicio sin buscar el camino, el catálogo fuera de la bandeja, el panel con su nombre y la tabla que deja ver su final.

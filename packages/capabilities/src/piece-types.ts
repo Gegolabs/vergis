@@ -145,6 +145,13 @@ export interface TableColumn {
   /** Override de la heurística: disponible para agrupar (default: igual que filter). */
   groupBy?: boolean
   /**
+   * #480 · Campo de orden de los grupos de esta columna: al agrupar por ella, los grupos se ordenan por
+   * el valor de `sortBy` (un campo del dataset que no necesita mostrarse) y se rotulan con el de
+   * `field`. Sin declarar, los grupos van en el orden natural de su etiqueta. Implica `groupBy` (la
+   * columna queda disponible para agrupar), igual que un `filter` string implica embudo.
+   */
+  sortBy?: string
+  /**
    * Agregado al pie de la tabla para ESTA columna (#314), opt-in: `sum` · `avg` · `count`.
    * Ya NORMALIZADO por compose (el DSL admite `true` como alias de `sum`).
    */
@@ -289,4 +296,6 @@ export interface RenderSignals {
   tableTones?: boolean
   /** #451 · Hay al menos una tabla interactiva con `group.start: collapsed` → runtime con esa variante. */
   tableGroupsCollapsed?: boolean
+  /** #480 · Hay al menos una tabla interactiva con una columna `sortBy` → runtime con el orden de grupos. */
+  tableGroupSort?: boolean
 }

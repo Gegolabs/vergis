@@ -77,6 +77,8 @@ export function renderTable(node: ResolvedNode, opts: RenderOpts): string {
   opts.signals.interactiveTable = true
   // #451 · solo la tabla INTERACTIVA agrupa: la estática y el papel no reciben la variante.
   if (node.groupStart === 'collapsed') opts.signals.tableGroupsCollapsed = true
+  // #480 · ídem el orden de grupos por un campo: solo la tabla interactiva lo usa.
+  if (groupSortOf(cols)) opts.signals.tableGroupSort = true
   const ssrComplete = rows.length <= TABLE_SSR_MAX_ROWS
   const tbody = renderTableBody(cols, ssrComplete ? rows : rows.slice(0, TABLE_SSR_MAX_ROWS), ranges, drills, carry, node.ancla, fltQ)
   return renderInteractiveTable(node, cols, rows, ranges, tbody, titleHtml, drills, carry, ssrComplete, fltQ, stateKey)
@@ -198,7 +200,9 @@ function renderInteractiveTable(
     sortable: c.sortable !== false,
     searchable: c.searchable !== false,
     filter: c.filter,
-    groupBy: c.groupBy,
+    // #480 · `sortBy` implica agrupable: sin `groupBy` declarado, la columna entra a «Agrupar por» aunque
+    // la heurística de cardinalidad no la eligiera. Sin `sortBy`, el valor de siempre.
+    groupBy: c.groupBy === undefined && c.sortBy ? true : c.groupBy,
     total: c.total,
     // #421 · la salida viaja al cliente: sin ella, la columna plain se pintaría al re-renderizar.
     negative: c.negative,
@@ -237,7 +241,9 @@ function renderInteractiveTable(
   //   saltarse el render() inicial (que reconstruiría un tbody idéntico) si el estado es vacío.
   // `groupStart` (#451) solo viaja si la tabla lo declaró: sin él, el payload es el de siempre.
   const groupStart = node.groupStart === 'collapsed' ? node.groupStart : undefined
-  const payload = JSON.stringify({ rows, cols: colMeta, drills, carryCtx: carry, fltQ, ssrComplete, ancla: node.ancla, stateKey, groupStart }).replace(/</g, '\\u003c')
+  // `groupSort` (#480) solo viaja si alguna columna declaró `sortBy`: `{campo que agrupa: campo de orden}`.
+  const groupSort = groupSortOf(cols)
+  const payload = JSON.stringify({ rows, cols: colMeta, drills, carryCtx: carry, fltQ, ssrComplete, ancla: node.ancla, stateKey, groupStart, groupSort }).replace(/</g, '\\u003c')
 
   // Pie con el contador de filas (TX-11 WP4·3): información del documento, no control — vive en la
   // CARA de cada tabla interactiva (el runtime lo puebla) y se imprime (estado honesto).
@@ -248,6 +254,21 @@ function renderInteractiveTable(
     `<div class="vt-count-foot" role="status" aria-live="polite"></div>` +
     `<script type="application/json" class="vtable-data">${payload}</script></section>`
   )
+}
+
+/**
+ * #480 · El mapa `{campo que agrupa: campo de orden}` de las columnas que declaran `sortBy` y siguen
+ * siendo agrupables (`groupBy: false` lo rechaza el validador; si llegara, no entra). `undefined` si
+ * ninguna lo declara: el payload y el runtime de una tabla sin la opción no cambian.
+ */
+export function groupSortOf(cols: TableColumn[]): Record<string, string> | undefined {
+  let out: Record<string, string> | undefined
+  for (const c of cols) {
+    if (typeof c.sortBy !== 'string' || c.sortBy === '' || c.groupBy === false) continue
+    if (!out) out = {}
+    out[c.field] = c.sortBy
+  }
+  return out
 }
 
 function colorscaleRanges(cols: TableColumn[], rows: Record<string, unknown>[]): Record<string, { min: number; max: number }> {

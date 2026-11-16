@@ -130,7 +130,7 @@ export const renderHtmlPiece: Capability = {
     // El runtime de la tabla (orden/filtro/búsqueda/agrupar/drill) al final: se autoarranca por `.vtable`.
     // #441 · con alguna columna `tones` va la variante que los conoce; #451 · ídem con alguna tabla que
     // parte con los grupos colapsados. Sin ninguna de las dos, los bytes de siempre.
-    if (hasTable && !print) tail += `<script>${tableRuntimeSource({ tones: signals.tableTones, groupsCollapsed: signals.tableGroupsCollapsed })}</script>`
+    if (hasTable && !print) tail += `<script>${tableRuntimeSource({ tones: signals.tableTones, groupsCollapsed: signals.tableGroupsCollapsed, groupSort: signals.tableGroupSort })}</script>`
     // #209 · El buscador de los filtros de bandeja. Es local por construcción (el catálogo ya viaja
     // completo en el HTML) y no depende del runtime de tabla: un dashboard sin tablas también tiene
     // filtros. En papel no va: ahí no hay quién escriba.
