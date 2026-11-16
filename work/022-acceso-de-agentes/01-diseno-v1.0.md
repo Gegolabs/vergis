@@ -111,6 +111,7 @@ En el mismo punto donde hoy nace toda identidad, `identityFor(headers)`:
 1. **Si la request trae `Authorization: Bearer vgs_…`**, el token manda y **ninguna `x-forwarded-*` cuenta**, venga de donde venga. Se busca el `tokenId`, se compara `sha256(secreto)` en tiempo constante (`constantTimeEqual`, el mismo de A10) y se miran el vencimiento y la revocación del token y de la identidad. Si valida, la identidad es `{ user: 'servicio:agente-a', claims: <los declarados>, servicio: { modo, pis, superficies, tokenId, tarea } }`.
 2. **Un token inválido, vencido o revocado da 401**, nunca la caída a «sin identidad» ni a las cabeceras. Un 401 tiene un texto propio («credencial de servicio rechazada: vencida/revocada/desconocida») para que el instrumento lo distinga de un 403 de alcance (CA-3).
 3. **Sin Bearer `vgs_`**, todo sigue igual que hoy.
+4. **La verificación va al principio del despacho, no solo en `identityFor`** (invariante agregado por el juez, C-1). En 0.50.0 hay rutas que se sirven **sin resolver identidad**: el contenido estático de la instancia y el Datadoc (`server/routes.ts:306-340`, antes del `identityFor` de la línea 353; `static-serve.ts` no mira ninguna cabecera), `/novedades` (`routes.ts:217`, que solo usa la identidad para el avatar) y `/healthz` (`routes.ts:164`). Su autorización es «lo que el gate dejó entrar», es decir, que el proxy esté delante. El desvío de §3.3 saca al proxy de delante para toda request con `Bearer vgs_`, así que un 401 que viviera solo en `identityFor` dejaría esas rutas abiertas a cualquiera desde internet. Por eso: **toda request cuyo `Authorization` calce con el patrón del borde (`^Bearer\s+vgs_`, el mismo de Caddy, ni más ni menos) se verifica en `routes.ts` antes de cualquier ruta, `/healthz` incluida, esté o no activo `VERGIS_GATE_SECRET`; si no valida, 401 y nada más.** Con un token válido, el contenido estático, el Datadoc y `/novedades` exigen su superficie declarada (`estatico:<prefijo>`, `novedades`); sin ella, 403. El `/healthz` sin `Authorization` (el que usan los anillos y el conmutador) no cambia.
 
 **Gate A10.** Con `VERGIS_GATE_SECRET` activo, la request pasa si trae `x-gate-token` válido **o** un token de servicio válido. La segunda vía es tan fuerte como la primera: las dos son un secreto que el cliente no puede adivinar. Así el camino del agente no necesita conocer el secreto del proxy.
 
@@ -141,7 +142,7 @@ handle {
 }
 ```
 
-¿Por qué esto no abre un bypass del SSO? Cualquiera puede mandar `Bearer vgs_basura` y saltarse oauth2-proxy, pero llega a Vergis **sin ninguna cabecera de identidad** y con un token que no valida: 401. El borrado de cabeceras en Caddy es la segunda línea, porque Vergis ya las ignora cuando hay Bearer (§3.2). La prueba son los controles negativos C2 y C3 de §6.
+¿Por qué esto no abre un bypass del SSO? Cualquiera puede mandar `Bearer vgs_basura` y saltarse oauth2-proxy, pero llega a Vergis **sin ninguna cabecera de identidad** y con un token que no valida: 401 **en toda ruta**, también en las que hoy no resuelven identidad (§3.2, punto 4). El borrado de cabeceras en Caddy es la segunda línea, porque Vergis ya las ignora cuando hay Bearer (§3.2). La prueba son los controles negativos C2, C3, C9, C10 y C11 de §6.
 
 **Dos transportes para los instrumentos, y por qué:**
 
@@ -244,6 +245,9 @@ Un `compose` de banco en el Producto (`deploy/rollout/bench/servicio/`): Caddy c
 | C5 | Token vencido | 401 |
 | C6 | Identidad de servicio marcada admin en el store | El store la rechaza |
 | C7 | El secreto no aparece en `servicio-accesos.*.log`, en los logs del contenedor ni en ninguna respuesta | `grep` del secreto en todo da 0 (el control: el mismo grep sobre un archivo donde se escribió a propósito da 1) |
+| C9 | `Bearer vgs_basura` a una ruta que **no resuelve identidad**: `/novedades`, un archivo de una colección estática, el Datadoc y `/healthz`; con `VERGIS_GATE_SECRET` activo y sin él | 401 en las cuatro y en las dos configuraciones. Control: con la verificación del despacho apagada, el mismo pedido al estático da 200 (es lo que hace 0.50.0 con una request que llega sin pasar por el proxy) |
+| C10 | Bearer válido **sin** la superficie `estatico:<prefijo>` ni `novedades`, a esas mismas rutas | 403 de alcance |
+| C11 | Variantes de forma que Caddy sí desvía: `Bearer` + dos espacios + `vgs_…`, `Bearer` + tabulador + `vgs_…`, con `X-Forwarded-Email: admin@…` | 401: Vergis reconoce el mismo patrón que el borde, y nunca cae al camino de cabeceras con una request que no pasó por el proxy |
 | C8 | Regla 3 de wingcoding: el bloque de Caddy **vivo** (admin API `:2019/config/`) contiene el matcher | Se lee del sujeto, no del archivo |
 
 **Lo que el arnés no mide**: el borde real de una instancia y sus cabeceras. Eso lo corrobora la adopción (§9, P6), que no reemplaza al banco.
@@ -259,7 +263,7 @@ Un `compose` de banco en el Producto (`deploy/rollout/bench/servicio/`): Caddy c
 | A1 | **Credencial filtrada** | El token queda en un transcript, en argv, en un log o en un disco | Solo lectura; alcance por PI; claims explícitos; vence ≤ 90 días (≤ 24 h por tarea en 2b); revocación en vivo; el store guarda solo el hash; el prefijo `vgs_` lo atrapa el detector de secretos; el registro guarda la IP, y una IP nueva se ve | C4, C5, C7; un test del verbo `leer` comprueba que el token no aparece en `/proc/<pid>/cmdline` |
 | A2 | **Un agente usa la identidad de otro** | Si todos los agentes corren como el mismo usuario del SO y leen la misma bóveda, uno puede leer el ítem del otro | La separación por agente **no es del SO**, y se declara así. La controla el lanzador, que entrega a cada corrida solo su token y deja asiento; con 2b, cada token lleva su `tarea`, y si el registro de accesos no cuadra con el de emisiones aparece la anomalía | Un cruce `emisiones × accesos` en el banco: un token usado fuera de la ventana de su tarea queda marcado |
 | A3 | **Escalamiento a escritura o a admin** | Un token de lectura intenta mutar; una identidad de servicio queda como admin o dueña | 403 a todo no-GET en modo lectura, antes del handler; el store rechaza admin/dueño; el alcance vive en el servidor, no en el token | P3, C6 |
-| A4 | **Bypass del SSO por el camino nuevo** | Alguien manda `Bearer vgs_…` inventado con cabeceras de identidad por el borde público | Caddy borra las cabeceras; Vergis ignora `x-forwarded-*` si hay Bearer; token inválido = 401, nunca caída a cabeceras | C2, C3 |
+| A4 | **Bypass del SSO por el camino nuevo** | Alguien manda `Bearer vgs_…` inventado con cabeceras de identidad por el borde público | Caddy borra las cabeceras; Vergis ignora `x-forwarded-*` si hay Bearer; token inválido = 401, nunca caída a cabeceras | C2, C3, C9, C10, C11 |
 | A5 | **Suplantación por detrás del borde, la de hoy** | Quien tiene `run-command` entra al anillo y escribe la cabecera | Este diseño no la cierra para el **operador** (con `run-command` tiene root en la VM). La vuelve **innecesaria** para medir, y G3 la delata cuando se usa un email de agente. `VERGIS_GATE_SECRET` la cierra para cualquier otro contenedor de la red (D5) | G3 con su control |
 | A6 | **El token se cuela en una respuesta o un error** | Un error hace eco de las cabeceras | Ningún mensaje lleva `Authorization`; el registro lleva el `tokenId` | C7 |
 | A7 | **Fuerza bruta** | Probar secretos | 256 bits hacen inútil el intento; los 401 quedan registrados con su IP | Conteo de rechazos en el banco |
@@ -328,4 +332,4 @@ Orden: P1 → P2 (lo mide) → P3 + P4 + P5 → **corte de versión** → P6 →
 
 ---
 
-*Simón Alero (Opus 5.5) · 2026-11-16 · pendiente: juicio de otro modelo y refrendo del dueño del Producto.*
+*Simón Alero (Opus 5.5) · 2026-11-16 · pendiente: refrendo del dueño del Producto. Juicio de otro modelo (Fable 5.2, 2026-11-16): correcta con condiciones; el punto 4 de §3.2 y los casos C9 a C11 los agregó el juez.*
