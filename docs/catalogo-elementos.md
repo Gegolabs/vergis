@@ -582,6 +582,43 @@ declarar que nazcan **colapsados**:
 - **Sin `group`, nada cambia:** ni el payload de la tabla ni el runtime llevan un byte de esta
   capacidad.
 
+## 4·undecies · Orden de los grupos por un campo que no se muestra (`columns[].sortBy`)
+
+Al agrupar, los grupos de cada nivel van en el **orden natural de su etiqueta** (alfabético; meses por
+calendario, fechas en cronológico, `W2` antes que `W10`). Cuando el orden del informe no es ese —un
+estado de resultados: Ingresos, Costo de Ventas, Margen Bruto, Gastos—, la columna que agrupa puede
+declarar el **campo de orden** de sus grupos, que no necesita mostrarse:
+
+```yaml
+- table:
+    data: data.resultado
+    columns:
+      - { field: nivel1, label: "Nivel 1", groupBy: true, sortBy: nivel1_orden }
+      - { field: nivel2, label: "Nivel 2", groupBy: true, sortBy: nivel2_orden }
+      - { field: cuenta, label: "Cuenta" }
+      - { field: monto, label: "Monto", format: int_0, total: sum }
+```
+
+- **El grupo se rotula con `field` y se ordena por `sortBy`.** El campo de orden es un campo del
+  dataset: no se declara como columna, así que no aparece en la tabla, en «Agrupar por», en la búsqueda
+  ni en el CSV. La etiqueta queda limpia: no hace falta anteponerle un número.
+- **Cada nivel por su campo.** Con dos o más niveles, cada uno se ordena por el `sortBy` de su columna,
+  dentro del grupo de arriba; un nivel cuya columna no lo declara conserva el orden de su etiqueta. Vale
+  igual si el lector agrupa en otro orden, con filtros puestos, al volver del detalle (#422) o desde una
+  vista guardada: el orden lo aplica el render del árbol, no quien elige los niveles.
+- **Cómo se compara:** numérico si todos los valores de orden del nivel son números (`10` va después de
+  `3`), cronológico si todos son fechas, y si no en el orden natural del texto. La llave de un grupo es
+  el menor valor de orden de sus filas; un grupo sin valor de orden va al final, y a igual orden manda la
+  etiqueta.
+- **`sortBy` implica agrupable:** la columna entra a «Agrupar por» aunque no declare `groupBy` y la
+  heurística de cardinalidad no la eligiera, igual que un `filter` de texto implica embudo.
+- Un `sortBy` que no es un nombre de campo rechaza la spec (`table-column-sortby-invalid`), igual que
+  `sortBy` con `groupBy: false` (`table-column-sortby-ungroupable`), en una tabla con
+  `interactive: false`, que no agrupa (`table-column-sortby-static`), y —si el dataset declara
+  `shape.fields`— un campo que no está ahí (`table-column-sortby-unknown`). En papel no tiene efecto.
+- **Sin `sortBy`, nada cambia:** ni el payload de la tabla ni el runtime llevan un byte de esta
+  capacidad.
+
 ## 5 · El resto del catálogo: diseñado, no construido
 
 Estos elementos del catálogo de diseño quedan **especificados pero sin construir**; su disparador de

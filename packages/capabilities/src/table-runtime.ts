@@ -767,6 +767,68 @@ export function vtGroupTree(rows: Record<string, unknown>[], fields: string[]): 
 }
 
 /**
+ * #480 · Ordena los grupos de cada nivel del árbol por un CAMPO DE ORDEN que no se muestra: `sortBy`
+ * mapea el campo que agrupa (`nivel1`) al campo que da su orden (`nivel1_orden`). Un nivel sin campo de
+ * orden conserva el orden natural de su etiqueta (`vtGroup`), así que un mapa vacío o ausente devuelve
+ * el árbol tal cual.
+ *
+ * La llave de orden de un grupo es el MENOR valor de orden entre sus filas (un grupo cuyas filas traen
+ * órdenes distintos no queda en una posición arbitraria que dependa del orden de las filas). Los valores
+ * se comparan con el mismo orden natural de las etiquetas (`vtSortValues`: numérico si todos son
+ * números, cronológico si todos son fechas, alfabético si no), calculado UNA vez por nivel sobre todos
+ * sus valores. Un grupo sin valor de orden va al final; a igual llave, manda el orden de la etiqueta.
+ *
+ * Pura y AUTOCONTENIDA: viaja al browser vía `.toString()` en la variante del runtime con orden de
+ * grupos. No muta el árbol que recibe.
+ */
+export function vtGroupSortTree(node: VtTreeNode, sortBy: Record<string, string> | null | undefined): VtTreeNode {
+  if (!node || node.leaf || !node.groups || !sortBy) return node
+  const sf = node.field ? sortBy[node.field] : undefined
+  let groups = node.groups
+  if (sf) {
+    const text = function (v: unknown): string {
+      return String(v == null ? '' : v)
+    }
+    const distinct: string[] = []
+    const seen = new Set<string>()
+    for (const g of groups) {
+      for (const r of g.rows) {
+        const s = text(r[sf])
+        if (s.trim() !== '' && !seen.has(s)) {
+          seen.add(s)
+          distinct.push(s)
+        }
+      }
+    }
+    const rank = new Map<string, number>()
+    vtSortValues(distinct).forEach(function (s, i) {
+      rank.set(s, i)
+    })
+    const ranked = groups.map(function (g, i) {
+      let k = Infinity
+      for (const r of g.rows) {
+        const n = rank.get(text(r[sf]))
+        if (n !== undefined && n < k) k = n
+      }
+      return { g: g, k: k, i: i }
+    })
+    ranked.sort(function (a, b) {
+      return a.k === b.k ? a.i - b.i : a.k - b.k
+    })
+    groups = ranked.map(function (x) {
+      return x.g
+    })
+  }
+  return {
+    leaf: false,
+    field: node.field,
+    groups: groups.map(function (g) {
+      return { key: g.key, count: g.count, rows: g.rows, child: vtGroupSortTree(g.child, sortBy) }
+    }),
+  }
+}
+
+/**
  * #451 · ¿Está colapsado el grupo `path`? El estado de los grupos es un DEFECTO más sus EXCEPCIONES:
  * `collapsedByDefault` dice cómo nace todo grupo y `flips` guarda las rutas que el lector invirtió con
  * un clic. Así, un grupo que aparece después (al filtrar o buscar) nace como dice el defecto, y no
@@ -1651,12 +1713,36 @@ function groupsCollapsedGlue(glue: string): string {
 }
 
 /**
+ * #480 · El único punto del cableado que cambia cuando un documento trae alguna tabla con un campo de
+ * orden de grupos (`columns[].sortBy`): el árbol que se pinta pasa por `vtGroupSortTree` con el mapa
+ * `payload.groupSort`. Es el render, no el origen de los niveles: valen igual los niveles que arma el
+ * lector en la bandeja, los de una vista guardada o restituida y los que declare el spec. Una tabla del
+ * mismo documento sin `sortBy` no trae `groupSort` en su payload y `vtGroupSortTree` le devuelve el
+ * árbol tal cual. El ancla debe calzar exactamente una vez, como en #451.
+ */
+const GROUP_SORT_PATCH: [string, string] = [
+  `renderNodeTree(rc, vtGroupTree(view, state.groupLevels), 0, '')`,
+  `renderNodeTree(rc, vtGroupSortTree(vtGroupTree(view, state.groupLevels), payload.groupSort), 0, '')`,
+]
+
+/** #480 · Aplica el parche del orden de grupos; el ancla debe calzar exactamente una vez. */
+function groupSortGlue(glue: string): string {
+  const [from, to] = GROUP_SORT_PATCH
+  const n = glue.split(from).length - 1
+  if (n !== 1) throw new Error(`#480 · el ancla del cableado aparece ${n} veces (se esperaba 1): ${from}`)
+  return glue.replace(from, () => to)
+}
+
+/** #480 · El runtime de un documento con alguna tabla que ordena sus grupos por un campo (sin otras variantes). */
+export const TABLE_RUNTIME_SOURCE_GROUP_SORT: string = tableRuntimeSource({ groupSort: true })
+
+/**
  * El runtime que corresponde a las capacidades que el documento trae. Sin ninguna, son los bytes del
  * runtime de siempre (`TABLE_RUNTIME_SOURCE`); con `tones`, los de `TABLE_RUNTIME_SOURCE_TONES`. Cada
  * capacidad agrega sus funciones al final de las puras y parcha su parte del cableado, así un
  * documento sin ella no recibe ni un byte suyo.
  */
-export function tableRuntimeSource(opts: { tones?: boolean; groupsCollapsed?: boolean } = {}): string {
+export function tableRuntimeSource(opts: { tones?: boolean; groupsCollapsed?: boolean; groupSort?: boolean } = {}): string {
   const fns: { toString(): string }[] = [...PURE_FNS]
   let glue = DOM_GLUE
   if (opts.tones) {
@@ -1666,6 +1752,10 @@ export function tableRuntimeSource(opts: { tones?: boolean; groupsCollapsed?: bo
   if (opts.groupsCollapsed) {
     fns.push(vtGroupCollapsed)
     glue = groupsCollapsedGlue(glue)
+  }
+  if (opts.groupSort) {
+    fns.push(vtGroupSortTree)
+    glue = groupSortGlue(glue)
   }
   return '(function(){\n' + fns.map((f) => f.toString()).join('\n') + '\n' + SAVED_VIEWS_JS + '\n' + glue + '\n})();'
 }

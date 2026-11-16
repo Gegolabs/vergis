@@ -580,7 +580,7 @@ export function validateSpec(spec: unknown, ctx: { capabilities: string[]; schem
   // EXACTAMENTE una clave de la lista blanca. Un typo (`markdwon_block:`) compondría `{type: key}` y el
   // render emitiría un comentario HTML invisible → un rincón del PI desaparece sin error. Fail-loud.
   for (const [i, pc] of pieces.entries()) {
-    validatePieceNode(pc, hasPages ? `pages[${s.pages![i].id}].piece` : 'piece')
+    validatePieceNode(pc, hasPages ? `pages[${s.pages![i].id}].piece` : 'piece', s.data)
   }
 
   // 4·ter · Frescura: si `quality.freshness` se declara con source_watermark != ignore, su max_age (si
@@ -982,7 +982,7 @@ const ELEMENT_TYPES = new Set(['markdown_block', 'kpi', 'dato', 'semaforo', 'dis
  * una clave de la lista blanca de elementos. Rechaza el typo silencioso (`markdwon_block:`) que hoy
  * pasa como `{type: key}` y se renderiza como comentario HTML invisible.
  */
-function validatePieceNode(node: unknown, path: string): void {
+function validatePieceNode(node: unknown, path: string, data?: Record<string, MiraDataset>): void {
   if (node == null || typeof node !== 'object' || Array.isArray(node)) {
     throw new VergisError({
       error: 'mira/spec-invalid',
@@ -997,7 +997,7 @@ function validatePieceNode(node: unknown, path: string): void {
   if ('layout' in obj) {
     const elements = obj['elements']
     for (const [i, child] of (Array.isArray(elements) ? elements : []).entries()) {
-      validatePieceNode(child, `${path}.elements[${i}]`)
+      validatePieceNode(child, `${path}.elements[${i}]`, data)
     }
     return
   }
@@ -1015,7 +1015,7 @@ function validatePieceNode(node: unknown, path: string): void {
       remediation: `Cada nodo es un layout (layout + elements) o exactamente uno de: ${[...ELEMENT_TYPES].join(', ')}.`,
     })
   }
-  if (typeKeys[0] === 'table') validateTableColumns(obj['table'], `${path}.table`)
+  if (typeKeys[0] === 'table') validateTableColumns(obj['table'], `${path}.table`, data)
   if (typeKeys[0] === 'kpi' || typeKeys[0] === 'dato') validateNegative(obj[typeKeys[0]], `${path}.${typeKeys[0]}`)
 }
 
@@ -1143,6 +1143,64 @@ function validateTableGroup(table: unknown, path: string): void {
   }
 }
 
+/**
+ * #480 · `columns[].sortBy`: el campo de orden de los grupos de esa columna. Nada de esto puede pasar en
+ * silencio, porque el autor creería haber ordenado algo que el render ignora: un valor que no es un
+ * nombre de campo, una columna que declara `groupBy: false` (no se agrupa, el orden no tendría a qué
+ * aplicarse), una tabla con `interactive: false` (la estática no agrupa) y, cuando el dataset declara
+ * `shape.fields`, un campo que no está ahí (un typo dejaría todos los grupos sin llave de orden, al final
+ * y en el orden de su etiqueta: el orden de siempre, sin aviso).
+ */
+function validateSortBy(table: unknown, col: unknown, path: string, data?: Record<string, MiraDataset>): void {
+  const c = col as Record<string, unknown>
+  const sortBy = c['sortBy']
+  if (sortBy == null) return
+  const field = String(c['field'] ?? '')
+  if (typeof sortBy !== 'string' || sortBy.trim() === '') {
+    throw new VergisError({
+      error: 'mira/spec-invalid',
+      code: 'table-column-sortby-invalid',
+      path: `${path}.sortBy`,
+      value: sortBy as never,
+      message: `La columna '${field}' declara 'sortBy' que no es el nombre de un campo.`,
+      remediation: `Escribir 'sortBy: <campo del dataset>' (p.ej. 'sortBy: nivel1_orden'), u omitirlo para ordenar los grupos por su etiqueta.`,
+    })
+  }
+  if (c['groupBy'] === false) {
+    throw new VergisError({
+      error: 'mira/spec-invalid',
+      code: 'table-column-sortby-ungroupable',
+      path: `${path}.sortBy`,
+      value: sortBy as never,
+      message: `La columna '${field}' declara 'sortBy: ${sortBy}' y 'groupBy: false': no se agrupa por ella, así que el orden de sus grupos no tendría efecto.`,
+      remediation: `Quitar 'sortBy' o quitar 'groupBy: false'.`,
+    })
+  }
+  const t = table as Record<string, unknown>
+  if (t['interactive'] === false) {
+    throw new VergisError({
+      error: 'mira/spec-invalid',
+      code: 'table-column-sortby-static',
+      path: `${path}.sortBy`,
+      value: sortBy as never,
+      message: `La columna '${field}' declara 'sortBy' en una tabla con 'interactive: false': la tabla estática no agrupa, así que la opción no tendría efecto.`,
+      remediation: `Quitar 'sortBy' o quitar 'interactive: false'.`,
+    })
+  }
+  const ds = stripDataRef(String(t['data'] ?? '')).split('.')[0]
+  const fields = data?.[ds]?.shape?.fields
+  if (fields && !(sortBy in fields)) {
+    throw new VergisError({
+      error: 'mira/spec-invalid',
+      code: 'table-column-sortby-unknown',
+      path: `${path}.sortBy`,
+      value: sortBy as never,
+      message: `La columna '${field}' ordena sus grupos por '${sortBy}', que no está declarado en data.${ds}.shape.fields.`,
+      remediation: `Declarar '${sortBy}' en shape.fields de '${ds}' o corregir 'sortBy'.`,
+    })
+  }
+}
+
 /** Vocabulario CERRADO del agregado al pie de una columna de tabla (#314). `true` es alias de `sum`
  *  (compose lo normaliza); todo lo demás se rechaza acá. */
 const TABLE_TOTAL_OPS = new Set(['sum', 'avg', 'count'])
@@ -1154,7 +1212,7 @@ const TABLE_TOTAL_OPS = new Set(['sum', 'avg', 'count'])
  * calcularía como suma o no se dibujaría, y un total equivocado al pie de una tabla es de los
  * errores que nadie cuestiona porque llegan con la autoridad del sistema.
  */
-function validateTableColumns(table: unknown, path: string): void {
+function validateTableColumns(table: unknown, path: string, data?: Record<string, MiraDataset>): void {
   if (table == null || typeof table !== 'object') return
   validateTableGroup(table, path)
   const columns = (table as Record<string, unknown>)['columns']
@@ -1163,6 +1221,7 @@ function validateTableColumns(table: unknown, path: string): void {
     if (col == null || typeof col !== 'object') continue
     validateNegative(col, `${path}.columns[${i}]`)
     validateTones(col, `${path}.columns[${i}]`)
+    validateSortBy(table, col, `${path}.columns[${i}]`, data)
     const total = (col as Record<string, unknown>)['total']
     if (total == null) continue
     if (total === true || (typeof total === 'string' && TABLE_TOTAL_OPS.has(total))) continue
