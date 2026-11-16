@@ -26,6 +26,15 @@
 	# alcanza con `docker exec`, nunca por red.
 	#
 	# email <tu-correo>   # ACME: contacto para Let's Encrypt
+
+	# IDENTIDADES DE SERVICIO (CAP-230): el conmutador CONFÍA en el `X-Forwarded-For` que le llega de
+	# la red interna (el del ingress público, o el de oauth2-proxy). Sin esto, cada salto lo reemplaza
+	# por la IP del salto anterior y el registro de accesos del nodo anota la IP de Caddy, no la del
+	# cliente. El ingress público NO confía en nadie: el `X-Forwarded-For` que manda un cliente se
+	# descarta ahí y se reemplaza por su IP real.
+	servers :8079 {
+		trusted_proxies static private_ranges
+	}
 }
 
 # ---------------------------------------------------------------------------------------------------
@@ -110,12 +119,46 @@
 <tu-dominio> {
 	encode zstd gzip
 
+	# >>> servicio (CAP-230 · identidades de servicio; el banco `deploy/rollout/bench/servicio/` lee
+	# este bloque TAL CUAL de este archivo, así que lo que se mide es lo que se publica)
+	#
+	# Una request con `Authorization: Bearer vgs_…` es una MÁQUINA con un token propio de Vergis, y no
+	# pasa por el SSO: oauth2-proxy no sabe qué hacer con ese token (respondería 302 al login). Va
+	# directo al conmutador, y el NODO verifica el token antes de toda ruta (`/healthz` incluido).
+	#
+	# ¿Por qué esto no abre un bypass del SSO? Quien mande `Bearer vgs_basura` se salta oauth2-proxy,
+	# pero llega al nodo con un token que no valida: 401 en toda ruta. Y llega SIN ninguna cabecera de
+	# identidad, porque se borran todas acá: el camino del agente no hereda nada que el cliente haya
+	# escrito. El nodo, además, las ignora cuando hay Bearer — el borrado es la segunda línea.
+	#
+	# El patrón es EXACTAMENTE el que el nodo reconoce (`^Bearer\s+vgs_`, `\s` de RE2). No lo cambies
+	# sin cambiar el nodo: si el borde desvía algo que el nodo no reconoce como token, esa request
+	# llegaría al camino de cabeceras sin haber pasado por el SSO.
+	@servicio header_regexp Authorization ^Bearer\s+vgs_
+	handle @servicio {
+		request_header -X-Forwarded-Email
+		request_header -X-Forwarded-User
+		request_header -X-Forwarded-Groups
+		request_header -X-Forwarded-Preferred-Username
+		request_header -X-Forwarded-Access-Token
+		request_header -X-Gate-Token
+		reverse_proxy localhost:8079 {
+			transport http {
+				read_timeout 300s
+				write_timeout 300s
+			}
+		}
+	}
+	# <<< servicio
+
 	# El SSO sigue siendo el primer salto: la identidad se resuelve ANTES del conmutador, y el
 	# conmutador jamás la produce. Cambiar de anillo no toca este servicio.
-	reverse_proxy oauth2-proxy:4180 {
-		transport http {
-			read_timeout 300s
-			write_timeout 300s
+	handle {
+		reverse_proxy oauth2-proxy:4180 {
+			transport http {
+				read_timeout 300s
+				write_timeout 300s
+			}
 		}
 	}
 }
