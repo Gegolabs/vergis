@@ -16,9 +16,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { cliAsync, declarar, FIX, lib, minima, tmp } from './plugin-helpers'
+import { cliAsync, declarar, FIX, lib, minima, tmp, tokenDePrueba } from './plugin-helpers'
 
 const AZ = join(FIX, 'fake-az.sh')
+// La identidad de servicio con la superficie `contrato` (CAP-230). El contrato se lee DENTRO del anillo
+// (`--anillo`): es el camino que viaja por az, que es lo que este archivo mide.
+const TOKEN_CONTRATO = tokenDePrueba('contrato-az')
 const DOCKER = join(FIX, 'fake-docker.sh')
 
 /** Un nombre de variable genérico de `len` caracteres. */
@@ -55,10 +58,12 @@ let hostRoot = ''
 beforeAll(async () => {
   hostRoot = tmp('vergis-az-host-')
   mkdirSync(join(hostRoot, 'rings'))
+  mkdirSync(join(hostRoot, 'local'))
+  writeFileSync(join(hostRoot, 'local/servicio-contrato.token'), TOKEN_CONTRATO.token + '\n', { mode: 0o600 })
   writeFileSync(join(hostRoot, 'rings/active.caddy'), 'reverse_proxy vergis-9-9-9:8080 {\n\timport anillo_activo\n}\n')
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
-    if (url.pathname === '/contrato' && req.headers['x-forwarded-email'] === 'admin@ejemplo.test') {
+    if (url.pathname === '/contrato' && req.headers.authorization === `Bearer ${TOKEN_CONTRATO.token}`) {
       res.writeHead(200, { 'content-type': 'application/json' })
       return res.end(JSON.stringify(CONTRATO))
     }
@@ -83,7 +88,9 @@ function decl() {
     minima(
       {
         transport: { kind: 'az-run-command', resource_group: 'rg-prueba', vm: 'vm-prueba', expected_account: 'op@ejemplo.test' },
-        rings: { env: { RINGS_EDGE: 'borde', RINGS_DIR: './rings', RINGS_EDGE_URL: base, RINGS_ADMIN_EMAIL: 'admin@ejemplo.test' } },
+        rings: { env: { RINGS_EDGE: 'borde', RINGS_DIR: './rings', RINGS_EDGE_URL: base } },
+        probe_identities: [{ id: 'contrato', servicio: 'servicio:contrato' }],
+        contract_identity: 'contrato',
         governance: { gates: { read: 'free' } },
       },
       hostRoot,
@@ -114,7 +121,7 @@ describe('#369 · el contrato de tamaño real por az-run-command', () => {
 
   it('contract sale 0 y entrega los seis watches y la línea ENV completa (con b1b6ecf: 7, «no llegó el inicio»)', async () => {
     const e = entorno()
-    const r = await cliAsync(['contract'], { cwd: decl(), env: e.env })
+    const r = await cliAsync(['contract', '--anillo', 'vergis-9-9-9'], { cwd: decl(), env: e.env })
     expect(r.code, r.all).toBe(0)
     for (let i = 1; i <= 6; i++) expect(r.out).toMatch(new RegExp(`watch VERGIS_WATCH_${i}_DIR · /datos/familia-${i}/ruta-0 `))
     expect(r.out).toContain(`ENV bootOnly=${ENV.bootOnly.join(',')} reloadableContent=`)

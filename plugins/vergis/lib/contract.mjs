@@ -7,26 +7,25 @@
 //   contract env <VARIABLE>        ¿qué exige cambiarla? (por la lista del contrato en que aparece: anillo
 //                                  nuevo `version`, `boot` si la comparten todos los anillos, o nada)
 //
-// `/contrato` es admin-only: la sonda forja `X-Forwarded-Email` con `RINGS_ADMIN_EMAIL` y entra POR
-// DETRÁS DEL BORDE, desde dentro del anillo. Eso es un privilegio que se ejerce en cada consulta, y solo
-// es seguro donde el nodo no está expuesto sin borde. El contrato completo pesa decenas de KB: se
-// resume DENTRO del anillo y solo viaja lo que el verbo necesita.
+// `/contrato` es superficie de operación: lo lee la IDENTIDAD DE SERVICIO que la instalación declara en
+// `contract_identity` (con la superficie `contrato`), por el BORDE o —con `--anillo <contenedor>`— dentro
+// de ese anillo (`acceso.mjs`). Nadie firma como un admin. Lo que el contrato no puede decir —qué monta
+// cada contenedor— lo sigue preguntando el transporte de la instalación al host. El contrato completo
+// pesa decenas de KB: se resume donde se lee y solo viaja lo que el verbo necesita.
 
 import { resolve, relative, sep } from 'node:path'
 import { EXIT, fail, out, sha256File, shq, assertToken } from './util.mjs'
 import { resolveInstallation, requireKey, mirrorRoot, localPath } from './declaration.mjs'
 import { runRemote } from './transport.mjs'
 import { classifyPath, gateFor } from './classify.mjs'
+import { identidadDelContrato, correrSonda } from './acceso.mjs'
 
 const CONTRACT_JS = String.raw`
-const [mode, ...args] = (process.env.VO_ARGS || '').split(' ').filter(Boolean)
-const email = process.env.VO_ADMIN || ''
-const H = { 'x-forwarded-email': email }
-if (process.env.VERGIS_OPS_GATE_TOKEN) H['x-gate-token'] = process.env.VERGIS_OPS_GATE_TOKEN
+const [mode, ...args] = (JSON.parse(Buffer.from(process.env.VO_CFG || '', 'base64').toString('utf8')).args || '').split(' ').filter(Boolean)
 const b64 = (s) => Buffer.from(String(s)).toString('base64')
 async function leer() {
   try {
-    const r = await fetch((process.env.VO_NODE_BASE || 'http://127.0.0.1:8080') + '/contrato', { headers: H, signal: AbortSignal.timeout(15000) })
+    const r = await fetch(BASE + '/contrato', { headers: cabeceras(), signal: AbortSignal.timeout(15000) })
     const t = await r.text()
     let j = null
     try { j = JSON.parse(t) } catch {}
@@ -41,6 +40,7 @@ if (c.status !== 200 || !c.j) {
 }
 console.log('CSTATUS 200 ' + b64(''))
 console.log('CVERSION ' + (c.j.version ?? '-'))
+console.log('CRING ' + ((c.j.control && c.j.control.ring && c.j.control.ring.name) || '-'))
 if (mode === 'summary') {
   for (const w of c.j.watches || []) console.log('WATCH ' + b64(JSON.stringify(w)))
   const env = c.j.env || {}
@@ -79,41 +79,31 @@ if (mode === 'summary') {
 }
 `
 
-/** El cuerpo remoto: el programa corre DENTRO del anillo activo. `extra` va antes (mounts, etc.). */
-function body(args, extra = '') {
-  return String.raw`VO_ACTIVE=$(vo_active_ring || true)
-if [ -z "$VO_ACTIVE" ]; then echo NOACTIVE; exit 0; fi
-printf 'ACTIVE %s\n' "$VO_ACTIVE"
-${extra}
-if [ -z "${'$'}{RINGS_ADMIN_EMAIL:-}" ]; then echo NOADMIN; exit 0; fi
-VO_ADMIN=$RINGS_ADMIN_EMAIL; export VO_ADMIN
-VO_ARGS=${args}; export VO_ARGS
-$DOCKER exec -i -e VERGIS_OPS_GATE_TOKEN -e VO_ADMIN -e VO_ARGS "$VO_ACTIVE" node --input-type=module - <<'VO_JS'
-${CONTRACT_JS}
-VO_JS
-`
-}
-
 function b(s) {
   return Buffer.from(s, 'base64').toString('utf8')
 }
 
-/** Corre el cuerpo y separa lo que el contrato dijo de lo que no pudo decir. */
-async function ask(decl, ins, args, extra) {
-  const r = await runRemote(decl, ins, body(args, extra))
-  const res = { lines: r.lines, active: null, contract: null, status: null, error: null }
+/**
+ * Lee `/contrato` con la identidad del contrato y separa lo que dijo de lo que no pudo decir. `args` es
+ * el modo del resumen (`summary`, `env <V>`, `watches <ruta>`, `artifact <ruta> <sha> <s>`). `anillo`
+ * elige el transporte anillo; sin él, el borde.
+ */
+async function ask(decl, ins, args, { anillo } = {}) {
+  const ident = identidadDelContrato(ins, 'contract')
+  const r = await correrSonda(decl, ins, { js: CONTRACT_JS, cfg: { args }, ident, anillo, verb: 'contract' })
+  const res = { lines: r.lines, active: null, contract: null, status: null, error: null, via: r.via }
   for (const l of r.lines) {
-    if (l === 'NOACTIVE') res.error = 'el borde no declara anillo activo (rings/active.caddy sin reverse_proxy): no hay nodo al que preguntarle'
-    else if (l === 'NOADMIN') res.error = 'la instalación no declara RINGS_ADMIN_EMAIL: /contrato es admin-only y sin esa identidad no se puede leer'
-    else if (l.startsWith('ACTIVE ')) res.active = l.slice(7)
+    if (l.startsWith('CRING ')) res.active = l.slice(6) === '-' ? null : l.slice(6)
     else if (l.startsWith('CSTATUS ')) {
       const [, st, msg] = l.split(' ')
       res.status = st
-      if (st !== '200') res.error = `/contrato respondió ${st}: ${b(msg ?? '')}`
+      if (st === '401') res.error = `/contrato rechazó la credencial de ${ident.servicio} (401: vencida, revocada o de otra instancia)`
+      else if (st === '403') res.error = `/contrato respondió 403: ${ident.servicio} no declara la superficie «contrato» (${b(msg ?? '')})`
+      else if (st !== '200') res.error = `/contrato respondió ${st}: ${b(msg ?? '')}`
     }
   }
   if (!res.error && res.status === null) {
-    res.error = `el script remoto no llegó a leer /contrato (rc=${r.rc}): ${r.lines.slice(-2).join(' | ') || 'sin salida'}`
+    res.error = `la sonda no llegó a leer /contrato (${r.via}): ${r.lines.slice(-2).join(' | ') || 'sin salida'}`
   }
   return res
 }
@@ -140,7 +130,10 @@ export function hostPathOf(decl, ins, file) {
 export async function classifyFile(decl, ins, file) {
   const hp = hostPathOf(decl, ins, file)
   assertToken(hp.host, 'ruta en el host', /^\/[A-Za-z0-9._/@+=-]+$/)
-  const extra = String.raw`VO_P=${shq(hp.host)}
+  const extra = String.raw`VO_ACTIVE=$(vo_active_ring || true)
+if [ -z "$VO_ACTIVE" ]; then echo NOACTIVE; exit 0; fi
+printf 'ACTIVE %s\n' "$VO_ACTIVE"
+VO_P=${shq(hp.host)}
 $DOCKER inspect "$VO_ACTIVE" --format '{{range .Mounts}}{{.Source}}|{{.Destination}}{{"\n"}}{{end}}' 2>/dev/null | while IFS='|' read -r s d; do
   [ -n "$s" ] || continue
   case "$VO_P" in ("$s"|"$s"/*) printf 'RINGMOUNT %s|%s\n' "$s" "$d" ;; esac
@@ -157,10 +150,18 @@ VO_CP=$($DOCKER inspect "$VO_ACTIVE" --format '{{range .Mounts}}{{.Source}}|{{.D
   [ -n "$s" ] || continue
   case "$VO_P" in ("$s") printf '%s\n' "$d"; break ;; ("$s"/*) printf '%s%s\n' "$d" "${'$'}{VO_P#"$s"}"; break ;; esac
 done)
-[ -n "$VO_CP" ] || VO_CP=/vergis-ops/no-montado`
-  const r = await ask(decl, ins, `"watches $VO_CP"`, extra)
-  const ringMounts = r.lines.filter((l) => l.startsWith('RINGMOUNT ')).map((l) => { const [s, d] = l.slice(10).split('|'); return { Source: s, Destination: d } })
-  const others = r.lines.filter((l) => l.startsWith('OMOUNT ')).map((l) => { const [c, svc, s, d] = l.slice(7).split('|'); return { container: c, service: svc === '-' ? null : svc, Source: s, Destination: d } })
+[ -n "$VO_CP" ] || VO_CP=/vergis-ops/no-montado
+printf 'CPATH %s\n' "$VO_CP"`
+  // Lo que monta cada contenedor lo dice el HOST (por el transporte de la instalación); lo que el nodo
+  // vigila lo dice el CONTRATO (con la identidad del contrato). Son dos preguntas a dos sujetos.
+  const host = await runRemote(decl, ins, extra)
+  if (host.lines.includes('NOACTIVE')) fail(EXIT.NOT_RUN, 'el borde no declara anillo activo (rings/active.caddy sin reverse_proxy): no hay nodo al que preguntarle')
+  const cpath = host.lines.find((l) => l.startsWith('CPATH '))?.slice(6) ?? '/vergis-ops/no-montado'
+  assertToken(cpath, 'ruta en el contenedor', /^\/[A-Za-z0-9._/@+=-]+$/)
+  const r = await ask(decl, ins, `watches ${cpath}`)
+  r.active = host.lines.find((l) => l.startsWith('ACTIVE '))?.slice(7) ?? r.active
+  const ringMounts = host.lines.filter((l) => l.startsWith('RINGMOUNT ')).map((l) => { const [s, d] = l.slice(10).split('|'); return { Source: s, Destination: d } })
+  const others = host.lines.filter((l) => l.startsWith('OMOUNT ')).map((l) => { const [c, svc, s, d] = l.slice(7).split('|'); return { container: c, service: svc === '-' ? null : svc, Source: s, Destination: d } })
   const cover = r.lines.find((l) => l.startsWith('COVER '))
   let contract = null
   if (!r.error && cover) {
@@ -175,7 +176,7 @@ done)
 export async function waitTaken(decl, ins, file, containerPath, secs) {
   const sha = sha256File(file)
   assertToken(containerPath, 'ruta en el contenedor', /^\/[A-Za-z0-9._/@+=-]+$/)
-  const r = await ask(decl, ins, shq(`artifact ${containerPath} ${sha} ${secs}`))
+  const r = await ask(decl, ins, `artifact ${containerPath} ${sha} ${secs}`)
   if (r.error) return { code: EXIT.NOT_RUN, msg: r.error, sha }
   const a = r.lines.find((l) => l.startsWith('ART '))
   if (!a) return { code: EXIT.MUTE, msg: 'el anillo no devolvió el estado del artefacto', sha }
@@ -207,7 +208,7 @@ export async function runContract(common, o) {
   if (sub === 'env') {
     if (!arg) fail(EXIT.NOT_RUN, 'contract env <VARIABLE>')
     assertToken(arg, 'variable', /^[A-Z][A-Z0-9_]*$/)
-    const r = await ask(decl, ins, shq(`env ${arg}`))
+    const r = await ask(decl, ins, `env ${arg}`, { anillo: o.anillo })
     if (r.error) fail(EXIT.NOT_RUN, r.error)
     const where = r.lines.find((x) => x.startsWith('ENVCLASS '))?.split(' ')?.[2]
     if (!where) fail(EXIT.MUTE, 'el anillo no devolvió la clase de la variable')
@@ -218,7 +219,7 @@ export async function runContract(common, o) {
     return v.code
   }
   if (sub) fail(EXIT.NOT_RUN, 'uso: contract [classify <archivo> | wait <archivo> | env <VAR>]')
-  const s = await contractSummary(decl, ins)
+  const s = await contractSummary(decl, ins, { anillo: o.anillo })
   out(`== vergis-ops contract · ${ins.id} · anillo ${s.active ?? '—'} ==`)
   for (const l of s.lines) out(l)
   if (s.code === EXIT.OK) out('✓ LEÍDO (exit 0).')
@@ -253,8 +254,8 @@ export function envVerdict(name, where) {
 }
 
 /** El resumen del contrato como líneas listas para imprimir (lo usa también `recon`). */
-export async function contractSummary(decl, ins) {
-  const r = await ask(decl, ins, '"summary"')
+export async function contractSummary(decl, ins, { anillo } = {}) {
+  const r = await ask(decl, ins, 'summary', { anillo })
   const lines = []
   if (r.error) {
     lines.push(`   ✗ ${r.error}`)
@@ -266,7 +267,7 @@ export async function contractSummary(decl, ins) {
     else if (l.startsWith('WATCH ')) { const w = JSON.parse(b(l.slice(6))); lines.push(`   watch ${(w.envs ?? []).join(',') || '(sin env)'} · ${(w.paths ?? []).join(' ')} → ${w.reloads}`) }
     else if (/^(ENV|ARTS|PENDING|CAVEATS|DELTA) /.test(l)) lines.push(`   ${l.startsWith('PENDING') ? '⚠ ' : ''}${l}`)
   }
-  lines.push('   (la sonda entró por detrás del borde con la identidad admin forjada: solo es seguro donde el nodo no está expuesto sin borde)')
+  lines.push(`   (leído con la identidad de servicio del contrato, por ${r.via})`)
   return { code: EXIT.OK, lines, active: r.active }
 }
 

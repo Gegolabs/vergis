@@ -5,6 +5,28 @@ marketplace lo fija al tag `vX.Y.Z`). Lo que el operador consume de cada versió
 `CHANGELOG.md` de la raíz del repo; este archivo registra lo que es **del plugin**: decisiones de
 implementación del CLI y de las skills, y la historia que las skills heredaron.
 
+## Sin publicar
+
+- **Las sondas entran con una identidad de servicio (CAP-230), y ninguna firma como otro.** `smoke`,
+  `marks ruta`, `contract` y el verbo nuevo `leer` comparten una sola costura, `lib/acceso.mjs`: el
+  programa de sonda recibe la RUTA del archivo del token (nunca el valor: ni argv, ni el entorno de un
+  proceso de esta máquina) y arma `Authorization: Bearer` en memoria. Dos transportes: `borde` (por
+  omisión, a `public_url` desde esta máquina) y `anillo` (`--anillo <contenedor>`, por el transporte de
+  la instalación, con el token que el host guarda en `<host.root>/local/servicio-<nombre>.token`). El
+  `x-gate-token` deja de viajar en las sondas que piden al nodo: un token de servicio válido es la otra
+  vía del gate A10.
+- **`smoke` por el borde deriva las vistas de los specs del ESPEJO** (`probe_specs`, o la familia
+  `specs`): por el borde no hay `/specs` que leer, y `parity` es el instrumento que garantiza que el
+  espejo es lo montado. Dentro del anillo siguen siendo los montados. `smoke --rls` corre una sonda por
+  identidad: cada una entra con su token y es el nodo quien la resuelve.
+- **`contract` separa dos preguntas a dos sujetos**: qué monta cada contenedor lo dice el host (por el
+  transporte de la instalación); qué vigila el nodo, el contrato (con `contract_identity`). `classify`
+  hace las dos.
+- **Los inyectores `PROBE_FAULT=mute|nonce` son fallas del transporte de la instalación** y exigen
+  `--anillo`: por el borde no hay ese transporte que dañar.
+- **G1** (`tests/plugin-sin-cabecera-forjada.test.ts`): ningún archivo del plugin nombra la cabecera de
+  identidad del proxy, con su control negativo.
+
 ## 0.50.0 — 2026-11-10
 
 Sin cambios propios del plugin: sube en lockstep con el Producto.

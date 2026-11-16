@@ -16,7 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { runSpec } from '@vergis/cli'
 import type { Capability } from '@vergis/botler'
-import { cli, cliAsync, declarar, FIX, lib, minima, tmp } from './plugin-helpers'
+import { cli, cliAsync, declarar, FIX, lib, minima, tmp, tokenDePrueba } from './plugin-helpers'
 
 const DOCKER = join(FIX, 'fake-docker.sh')
 const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex')
@@ -40,6 +40,24 @@ const estado: Estado = {
   artifactOverride: null,
 }
 let hostRoot = ''
+// Las identidades de servicio de la prueba (CAP-230): el nodo falso resuelve QUIÉN es por el Bearer,
+// como el nodo real; ninguna sonda declara ni forja su identidad.
+const QA = tokenDePrueba('qa')
+const SIN_CONTRATO = tokenDePrueba('sin-contrato')
+const REVOCADO = tokenDePrueba('revocado')
+const TOKENS: Record<string, string> = { [QA.token]: 'servicio:qa', [SIN_CONTRATO.token]: 'servicio:sin-contrato' }
+/** ¿Algún proceso de esta máquina lleva el secreto en su línea de comandos? (lo mira el nodo falso EN VIVO) */
+const tokenEnArgv: boolean[] = []
+function argvConToken(token: string): boolean {
+  for (const pid of readdirSync('/proc').filter((d) => /^\d+$/.test(d))) {
+    try {
+      if (readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(token)) return true
+    } catch {
+      /* el proceso ya terminó */
+    }
+  }
+  return false
+}
 
 function nav(pages: string[], active: string) {
   return `<nav>${pages.map((p) => `<a href="?page=${p}"${p === active ? ' class="active"' : ''}>${p}</a>`).join('')}</nav>`
@@ -54,14 +72,18 @@ beforeAll(async () => {
   writeFileSync(join(hostRoot, 'rings/active.caddy'), 'reverse_proxy vergis-1-0-0:8080 {\n\timport anillo_activo\n}\n')
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
-    const email = String(req.headers['x-forwarded-email'] ?? '')
+    const auth = String(req.headers.authorization ?? '')
+    const presentado = auth.replace(/^Bearer\s+/, '')
+    const quien = TOKENS[presentado] ?? ''
+    if (auth.startsWith('Bearer vgs_') && !quien) { res.writeHead(401); return res.end('credencial de servicio rechazada: desconocida') }
+    if (existsSync('/proc/self/cmdline') && presentado) tokenEnArgv.push(argvConToken(presentado))
     if (url.pathname === '/healthz') {
       const h = estado.health()
       res.writeHead(h.status, { 'content-type': 'application/json' })
       return res.end(h.body)
     }
     if (url.pathname === '/contrato') {
-      if (email !== 'admin@ejemplo.test') { res.writeHead(403); return res.end(JSON.stringify({ error: 'se requiere rol de administrador' })) }
+      if (quien !== 'servicio:qa') { res.writeHead(403); return res.end(JSON.stringify({ error: 'la identidad no tiene la superficie contrato' })) }
       const arts = readdirSync(join(hostRoot, 'specs')).map((f) => {
         const s = sha(join(hostRoot, 'specs', f))
         const loaded = estado.artifactOverride ?? s
@@ -72,7 +94,8 @@ beforeAll(async () => {
     }
     const slug = url.pathname.slice(1)
     const page = url.searchParams.get('page')
-    if (slug === 'pi-01') { res.writeHead(200); return res.end('<html>Hola PI-01 · Tipo de Socio · para ' + email + '</html>') }
+    if (slug === 'pi-01') { res.writeHead(200); return res.end('<html>Hola PI-01 · Tipo de Socio · para ' + quien + '</html>') }
+    if (slug === 'pi-03') { res.writeHead(403); return res.end('La identidad no tiene el PI en su alcance') }
     if (slug === 'pi-02') {
       const pages = ['resumen', 'detalle']
       const active = page && pages.includes(page) ? page : 'resumen' // un ?page= desconocido cae en silencio a la 1ª
@@ -103,8 +126,11 @@ function mundo(opts: { conRing?: boolean } = {}) {
 function decl(over: Record<string, unknown> = {}) {
   return minima(
     {
-      rings: { env: { RINGS_EDGE: 'borde', RINGS_DIR: './rings', RINGS_EDGE_URL: base, RINGS_ADMIN_EMAIL: 'admin@ejemplo.test' } },
-      probe_identities: [{ id: 'qa', email: 'qa@ejemplo.test', groups: ['g1'] }],
+      rings: { env: { RINGS_EDGE: 'borde', RINGS_DIR: './rings', RINGS_EDGE_URL: base } },
+      public_url: base,
+      probe_identities: [{ id: 'qa', servicio: 'servicio:qa', item: 'Banco · servicio:qa' }],
+      contract_identity: 'qa',
+      probe_specs: join(hostRoot, 'specs'),
       rls_checks: [{ route: 'pi-01', identity: 'qa', present: ['Tipo de Socio'], absent: ['Confidencial'] }],
       governance: { gates: { read: 'free', content: 'operator' } },
       ...over,
@@ -113,7 +139,12 @@ function decl(over: Record<string, unknown> = {}) {
   )
 }
 
-const env = (w: string, extra: Record<string, string> = {}) => ({ VERGIS_OPS_DOCKER: DOCKER, FAKE_WORLD: w, VO_NODE_BASE: base, VERGIS_OPS_STATE_DIR: tmp(), ...extra })
+const env = (w: string, extra: Record<string, string> = {}) => ({ VERGIS_OPS_DOCKER: DOCKER, FAKE_WORLD: w, VO_NODE_BASE: base, VERGIS_OPS_STATE_DIR: tmp(), MIRA_TOKEN_FILE: QA.path, ...extra })
+/** El token de `servicio:qa` instalado EN EL HOST, para el transporte anillo. */
+function tokenEnElHost(): void {
+  mkdirSync(join(hostRoot, 'local'), { recursive: true })
+  writeFileSync(join(hostRoot, 'local/servicio-qa.token'), QA.token + '\n', { mode: 0o600 })
+}
 
 // ─── health ────────────────────────────────────────────────────────────────────────────────────────
 describe('health: el predicado canónico por el borde', () => {
@@ -157,13 +188,40 @@ describe('smoke: todas las vistas de todos los Lets, con sus inyectores', () => 
     expect(r.out).toMatch(/LET pi-02 vistas=2 ok=2 drill-no-medidas=drill/)
     expect(r.out).toMatch(/RLS OK pi-01 qa/)
   })
-  it('PROBE_FAULT=mute → 5', async () => {
-    const r = await cliAsync(['smoke'], { cwd: declarar(decl()), env: env(mundo(), { PROBE_FAULT: 'mute' }) })
+  it('PROBE_FAULT=mute → 5 (falla del transporte: va por --anillo)', async () => {
+    tokenEnElHost()
+    const r = await cliAsync(['smoke', '--anillo', 'vergis-1-0-0'], { cwd: declarar(decl()), env: env(mundo(), { PROBE_FAULT: 'mute' }) })
     expect(r.code, r.all).toBe(5)
   })
-  it('PROBE_FAULT=nonce → 3', async () => {
-    const r = await cliAsync(['smoke'], { cwd: declarar(decl()), env: env(mundo(), { PROBE_FAULT: 'nonce' }) })
+  it('PROBE_FAULT=nonce → 3 (falla del transporte: va por --anillo)', async () => {
+    tokenEnElHost()
+    const r = await cliAsync(['smoke', '--anillo', 'vergis-1-0-0'], { cwd: declarar(decl()), env: env(mundo(), { PROBE_FAULT: 'nonce' }) })
     expect(r.code, r.all).toBe(3)
+  })
+  it('--anillo: entra al anillo nombrado con el token que el HOST tiene, y lee los specs montados', async () => {
+    tokenEnElHost()
+    const r = await cliAsync(['smoke', '--anillo', 'vergis-1-0-0', '--rls'], { cwd: declarar(decl({ probe_specs: undefined })), env: env(mundo(), { MIRA_TOKEN_FILE: '' }) })
+    expect(r.code, r.all).toBe(0)
+    expect(r.out).toMatch(/anillo vergis-1-0-0/)
+    expect(r.out).toMatch(/LET pi-02 vistas=2 ok=2/)
+  })
+  it('--anillo sin el token en el host → 5 («no pude entrar»), no un verde', async () => {
+    const d = decl()
+    d.installations[0].probe_identities = [{ id: 'qa', servicio: 'servicio:otra-sin-token' }]
+    const r = await cliAsync(['smoke', '--anillo', 'vergis-1-0-0'], { cwd: declarar(d), env: env(mundo()) })
+    expect(r.code, r.all).toBe(5)
+    expect(r.all).toMatch(/servicio-otra-sin-token\.token/)
+  })
+  it('por el borde, sin el archivo del token → 5 nombrando la variable y el ítem de la bóveda', async () => {
+    const r = await cliAsync(['smoke'], { cwd: declarar(decl()), env: env(mundo(), { MIRA_TOKEN_FILE: '' }) })
+    expect(r.code, r.all).toBe(5)
+    expect(r.all).toMatch(/\$MIRA_TOKEN_FILE no está definida/)
+    expect(r.all).toMatch(/Banco · servicio:qa/)
+  })
+  it('un token rechazado por el nodo (401) en una ruta → 5, no «el PI está roto»', async () => {
+    const r = await cliAsync(['smoke', 'pi-01'], { cwd: declarar(decl()), env: env(mundo(), { MIRA_TOKEN_FILE: REVOCADO.path }) })
+    expect(r.code, r.all).toBe(5)
+    expect(r.out).toMatch(/credencial .* rechazada/)
   })
   it('PROBE_FAULT=count → 7 (el inventario no reconcilia con /healthz)', async () => {
     const r = await cliAsync(['smoke'], { cwd: declarar(decl()), env: env(mundo(), { PROBE_FAULT: 'count' }) })
@@ -196,6 +254,39 @@ describe('smoke: todas las vistas de todos los Lets, con sus inyectores', () => 
   })
 })
 
+// ─── leer ──────────────────────────────────────────────────────────────────────────────────────────
+describe('leer: una ruta con la identidad de servicio de la corrida', () => {
+  it('200 → 0 y el cuerpo tal cual; el nodo resolvió QUIÉN es por el token', async () => {
+    const r = await cliAsync(['leer', 'pi-01'], { cwd: declarar(decl()), env: env(mundo()) })
+    expect(r.code, r.all).toBe(0)
+    expect(r.out).toContain('Hola PI-01 · Tipo de Socio · para servicio:qa')
+  })
+  it('403 → 6 (fuera de alcance) · 401 → 5 (credencial rechazada) · 404 → 1 (hallazgo)', async () => {
+    const fuera = await cliAsync(['leer', 'pi-03', '--resumen'], { cwd: declarar(decl()), env: env(mundo()) })
+    expect(fuera.code, fuera.all).toBe(6)
+    expect(fuera.out).toMatch(/fuera del alcance/)
+    const rechazada = await cliAsync(['leer', 'pi-01'], { cwd: declarar(decl()), env: env(mundo(), { MIRA_TOKEN_FILE: REVOCADO.path }) })
+    expect(rechazada.code, rechazada.all).toBe(5)
+    const no = await cliAsync(['leer', 'no-existe'], { cwd: declarar(decl()), env: env(mundo()) })
+    expect(no.code, no.all).toBe(1)
+  })
+  it('A1 · el token no aparece en la línea de comandos de ningún proceso mientras la sonda pide', async () => {
+    tokenEnArgv.length = 0
+    const r = await cliAsync(['leer', 'pi-01'], { cwd: declarar(decl()), env: env(mundo()) })
+    expect(r.code, r.all).toBe(0)
+    expect(tokenEnArgv.length).toBeGreaterThan(0) // el nodo falso SÍ miró, durante la request
+    expect(tokenEnArgv.every((x) => x === false)).toBe(true)
+    expect(r.all).not.toContain(QA.token)
+  })
+  it('A1 · control: el mismo barrido ve un token puesto a propósito en argv', async () => {
+    const { spawn } = await import('node:child_process')
+    const h = spawn(process.execPath, ['-e', 'setTimeout(()=>{},2000)', QA.token])
+    await new Promise((r) => setTimeout(r, 200))
+    expect(argvConToken(QA.token)).toBe(true)
+    h.kill()
+  })
+})
+
 // ─── contract ──────────────────────────────────────────────────────────────────────────────────────
 describe('contract: lo que el nodo declara, y la clasificación que se deriva', () => {
   function conEspejo() {
@@ -216,11 +307,15 @@ describe('contract: lo que el nodo declara, y la clasificación que se deriva', 
     expect(r.out).toMatch(/clase: content/)
     expect(r.out).toMatch(/gate: operator/)
   })
-  it('sin identidad admin, el contrato no responde y lo montado es interrupción (boot)', async () => {
-    const d = decl({ mirror: { families: [{ id: 'specs', kind: 'sweep', local: 'specs', remote: 'specs' }] }, rings: { env: { RINGS_EDGE: 'borde', RINGS_EDGE_URL: base, RINGS_ADMIN_EMAIL: 'nadie@ejemplo.test' } } })
+  it('sin la superficie contrato, el contrato no responde y lo montado es interrupción (boot)', async () => {
+    const d = decl({
+      mirror: { families: [{ id: 'specs', kind: 'sweep', local: 'specs', remote: 'specs' }] },
+      probe_identities: [{ id: 'qa', servicio: 'servicio:qa' }, { id: 'sin', servicio: 'servicio:sin-contrato', token_env: 'MIRA_TOKEN_FILE_SIN' }],
+      contract_identity: 'sin',
+    })
     const dir = declarar(d)
     cpSync(join(hostRoot, 'specs'), join(dir, 'specs'), { recursive: true })
-    const r = await cliAsync(['contract', 'classify', 'specs/pi-01.yaml'], { cwd: dir, env: env(mundo()) })
+    const r = await cliAsync(['contract', 'classify', 'specs/pi-01.yaml'], { cwd: dir, env: env(mundo(), { MIRA_TOKEN_FILE_SIN: SIN_CONTRATO.path }) })
     expect(r.out).toMatch(/clase: boot/)
     expect(r.out).toMatch(/403/)
   })

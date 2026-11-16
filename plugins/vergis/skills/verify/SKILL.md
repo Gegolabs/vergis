@@ -49,13 +49,13 @@ vergis-ops contract                  # 4 · lo que el nodo declara: watches, env
 
 ## ¿Qué ve la sonda, y qué no?
 
-`smoke` y `contract` entran **por detrás del borde**, desde dentro del anillo, **forjando** la identidad (`X-Forwarded-Email`/`X-Forwarded-Groups`): las de `probe_identities`, o la admin de `RINGS_ADMIN_EMAIL` para `/contrato`. Eso mide el tramo del nodo —imagen, spec, gobierno, dato— y **no** el login real del borde: un verde es compatible con un SSO roto. Y es un privilegio que se ejerce en cada consulta: **solo es seguro donde el nodo no está expuesto sin borde**. Si una instalación expone el nodo directo, eso se reporta antes de sondear. En el borde de referencia (oauth2-proxy), un cambio de roles o claims se ve recién con un login fresco: la cookie de sesión dura días.
+`smoke`, `marks ruta`, `contract` y `leer` entran con una **identidad de servicio** de la instancia (CAP-230 del Producto): un token propio, declarado en `probe_identities` por su ítem de bóveda y la variable con la ruta del archivo. Por omisión van **por el borde público** (`public_url`), y así miden la cadena entera —TLS, borde, nodo, spec, gobierno, dato— salvo el login humano del SSO, que una máquina no hace. Con `--anillo <contenedor>` entran a ese anillo (el anillo en espera antes de un `promote`, que el borde no alcanza): es un acto de operador, y el token lo lee el host. Ninguna sonda firma como otra persona. Un **401** es la credencial rechazada (vencida, revocada, de otra instancia) y un **403**, fuera del alcance de la identidad: ninguno de los dos es «el PI está roto», y el reporte los dice con esas palabras. En el borde de referencia (oauth2-proxy), un cambio de roles o claims de una persona se ve recién con un login fresco: la cookie de sesión dura días.
 
 ## ¿Qué dice el reporte?
 
 - Cada verbo con **su exit** y qué significa — no «sin drift», sino «paridad exit 0: 214/214 pares».
 - Lo no medido, nombrado: vistas de drill, alcance de los Conectores, familias opcionales ausentes, `SINMEDIR`.
-- Que el smoke mide el tramo **del nodo** con identidad forjada por detrás del borde.
+- Por dónde entró la sonda (borde o anillo) y con qué identidad de servicio.
 - El estado del espejo (commiteado o no) de lo que se comparó.
 
 ## ¿Qué no hace?

@@ -77,6 +77,20 @@ El token llega por el **borde público**. Caddy desvía `^Bearer\s+vgs_` al conm
 
 **Medido** con `tests/servicio-banco.test.ts` (el router de producción en un servidor HTTP real: P1–P3, C2–C7, C9–C11, el gate A10 con y sin secreto, la capacidad apagada; control negativo: sin la verificación del despacho, 19 de sus 22 casos se ponen rojos) y con `deploy/rollout/bench/servicio/banco.mjs`, que levanta **Caddy 2.10.2 y oauth2-proxy 7.12.0 reales** con el bloque de la referencia leído tal cual (C1, C2, C3, C4, C8, C9, C11, P1–P3 y la IP del cliente) y tres controles negativos que el banco ve: sin el borrado de cabeceras (C2 rojo), sin el desvío (todo rojo) y sin `trusted_proxies` (la IP rojo). **Sin corroborar en una instancia.**
 
+### Plugin `vergis`: las sondas entran con una identidad de servicio, por el borde (CAP-232)
+
+`smoke`, `marks ruta` y `contract` dejan de pedir al nodo por detrás del borde firmando como otro: entran con una **identidad de servicio** (CAP-230). Por omisión van **por el borde público** (`public_url`) desde la máquina que mide, sin el principal de operador; con `--anillo <contenedor>` entran a ese anillo, que es lo que hace falta para el anillo en espera antes de un `promote`. Verbo nuevo **`vergis-ops leer <ruta>`**: una ruta con la identidad de la corrida (0 sirvió · 1 hallazgo · 5 no pude entrar o 401 · 6 fuera de alcance, 403). Un 401 y un 403 se reportan como lo que son, no como un PI roto. **Medido** con las pruebas del plugin contra un nodo falso que resuelve la identidad por el Bearer, incluido que el token no aparece en la línea de comandos de ningún proceso mientras la sonda pide (con su control), y G1: ningún archivo del plugin nombra la cabecera del proxy (con su control). **No medido:** el banco V10 de Docker (`deploy/rollout/bench/scripts/plugin-e2e.sh`) todavía declara la forma vieja y no corrió con este plugin.
+
+**Qué exige al operador** (rompe la declaración: `vergis-ops check` sale 2 con la forma vieja), en su `vergis-ops.json`:
+
+1. **`probe_identities`**: cada entrada pasa de `{ id, email, groups }` a `{ id, servicio: "servicio:<nombre>", item: "<ítem de la bóveda>", token_env?: "<VARIABLE>" }`. Cada `servicio:<nombre>` lo declara un admin de la instancia en `/admin/servicio` con los PIs, los claims de RLS que la identidad vieja probaba y la superficie `healthz` (la usa `smoke`). Una por cada comprobación de `rls_checks`.
+2. **`contract_identity`**: el `id` de una identidad con la superficie `contrato`. `RINGS_ADMIN_EMAIL` deja de usarlo el plugin (la herramienta de anillos del host lo sigue leyendo).
+3. **`public_url`**: la URL del borde público, que ahora sí se usa.
+4. **`probe_specs`** (o una familia `specs` en el espejo): de dónde `smoke` por el borde deriva las vistas.
+5. **La corrida** recibe cada token en un archivo modo 600 con su ruta en `MIRA_TOKEN_FILE` (o en la `token_env` de la identidad); para `--anillo`, el token en `<host.root>/local/servicio-<nombre>.token` del host, modo 600.
+
+**Verificar:** `vergis-ops check` sale 0, y `vergis-ops leer <slug-de-un-pi> --resumen` sale 0 por el borde. **Lo que deja de ver el operador hasta que migre:** nada en silencio: con la forma vieja todos los verbos que piden al nodo salen con 2, no con un verde.
+
 ### Plataforma: G3 — el nodo cuenta las cabeceras de agente que le llegan por el gate (CAP-231)
 
 Con `VERGIS_AGENT_EMAILS` (direcciones de agentes que no son usuarios del IdP de la instancia), el nodo cuenta cada request que llega por el camino del proxy con una de ellas en `X-Forwarded-Email`, deja un evento `cabecera-de-agente` en el registro de accesos y publica el conteo en `/contrato.servicio.cabecerasDeAgente`. Mide lo que **llegó** al nodo, incluido un script que no pasa por ningún repositorio. No bloquea.
