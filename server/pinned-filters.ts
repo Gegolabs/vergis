@@ -1,5 +1,5 @@
 /**
- * CAP-230 · Qué fijados lleva el render de un PI y si quien mira ve el alfiler del dueño.
+ * CAP-234 · Qué fijados lleva el render de un PI y si quien mira ve el alfiler del dueño.
  *
  * Vive fuera de `serve-rls.ts` para poder medirlo: ese módulo no se instancia sin su entorno, y la
  * decisión de quién ve el alfiler es justo la que no puede fallar en silencio.

@@ -1,4 +1,4 @@
-// CAP-230 · Filtros fijados en la cabecera — el gobierno (work/021 §7, pruebas h, i y j en `/config`).
+// CAP-234 · Filtros fijados en la cabecera — el gobierno (work/021 §7, pruebas h, i y j en `/config`).
 //
 // Compone las piezas reales: un `SqliteGovernanceStore` en disco, el handler de `/config` y la misma
 // clausura de refresco del mapa vivo que publica `serve-rls.ts` (`refreshPinnedFilters`).

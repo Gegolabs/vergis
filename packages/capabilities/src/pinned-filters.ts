@@ -1,5 +1,5 @@
 /**
- * CAP-230 · Filtros fijados en la cabecera — las dos constantes que comparten el store de gobierno
+ * CAP-234 · Filtros fijados en la cabecera — las dos constantes que comparten el store de gobierno
  * (que valida y guarda) y el render (que pinta el alfiler deshabilitado con el tope lleno). Viven en
  * un módulo propio para que el render no arrastre el store (SQLite) solo por leer un número.
  */

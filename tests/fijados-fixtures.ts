@@ -1,5 +1,5 @@
 /**
- * CAP-230 · Las tres specs de prueba de los filtros fijados (work/021 §7), con datos genéricos.
+ * CAP-234 · Las tres specs de prueba de los filtros fijados (work/021 §7), con datos genéricos.
  *
  * - **A · un PI con un período:** un control de alcance `single` (default `max`) y dos filtros de
  *   servidor `multi`, uno con `display`. Tiene además una vista de detalle alcanzada por drill (prueba k).

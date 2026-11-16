@@ -117,7 +117,7 @@ La bandeja sigue siendo la casa de todos los filtros. El **dueño** de un PI (y 
 - **Eventos:** `pi-config-pin` en la auditoría de `/config` (quién, qué PI, lista antes y después); `mira-pin-missing` y `mira-pin-store-error` en el log del operador.
 - **Esta entrega fija solo filtros de servidor.** Las facetas client-side (`interactions.filters`) y las columnas con `filter: true` siguen solo en la bandeja; fijarlas es la fase 2 (#481).
 
-`CAP-230`. Diseño: `work/021-filtros-fijados-cabecera/`.
+`CAP-234`. Diseño: `work/021-filtros-fijados-cabecera/`.
 
 **Qué exige:** nada. Ningún spec cambia y no hay env nuevo. La tabla `pi_pinned_filter` se crea sola al abrir el store de gobierno; es aditiva y la versión del esquema no cambia, así que volver a la imagen anterior no exige migración (la tabla queda y no se lee).
 

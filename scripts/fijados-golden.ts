@@ -1,5 +1,5 @@
 /**
- * CAP-230 · Compuerta de la prueba f (work/021 §7): sin fijados, quien no es dueño ve el documento de
+ * CAP-234 · Compuerta de la prueba f (work/021 §7): sin fijados, quien no es dueño ve el documento de
  * siempre, BYTE A BYTE. Imprime el sha256 del HTML de pantalla y de papel de las tres specs de prueba
  * en varias navegaciones. Se corre en la rama y en `main` (copiando este script y
  * `tests/fijados-fixtures.ts`) y se comparan las dos salidas: tienen que ser idénticas.
