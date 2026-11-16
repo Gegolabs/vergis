@@ -115,6 +115,21 @@ export interface RenderParams {
   /** #458 · Lo que conservan los enlaces de los filtros de bandeja (aplicar, quitar, limpiar): el ctx
    *  COMPLETO de la vista —carry de cabecera + claves del drill— y su `from`. Ausente ⇒ solo el carry. */
   fltNav?: { ctx: CarryCtx; from?: string }
+  /**
+   * CAP-230 · Filtros fijados en la barra superior por el dueño del PI: ids de `filters:` en el orden
+   * de la barra. Es el MISMO filtro que el de la bandeja (un solo estado, `flt.<id>`); fijarlo lo repite
+   * arriba con su valor y le quita el chip. Ausente o vacío ⇒ el render es el de siempre, byte a byte.
+   * En papel se ignora: el fijado es una comodidad de pantalla, no estado del documento.
+   */
+  pinned?: string[]
+  /**
+   * CAP-230 · Presente SOLO si quien mira es dueño del PI según el store de gobierno: la bandeja pinta
+   * el alfiler de cada filtro (un formulario a `action` con el CSRF de `/config`). El serving nunca lo
+   * manda sin store de gobierno, aunque sin store todos «sean dueños» (work/021 §2.6). `refs` es la
+   * lista GUARDADA completa (`flt:<id>`, huérfanos incluidos): decide qué alfiler dice «fijado» y si el
+   * tope está lleno.
+   */
+  pinOwner?: { action: string; csrf: string; refs: string[] }
 }
 
 export interface TableColumn {

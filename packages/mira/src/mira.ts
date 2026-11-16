@@ -228,6 +228,12 @@ export class MiraBotlet implements Botlet {
     const print = ctx.params?.['print'] === true
     const pdfUrl = ctx.params?.['pdfUrl'] as string | undefined
 
+    // CAP-230 · FILTROS FIJADOS por el dueño del PI. Los guarda el gobierno, no la spec: el llamador
+    // (el serving) los trae como referencias `flt:<id>` y acá se cruzan con los `filters:` que la spec
+    // VIGENTE declara. Un fijado sin filtro (la spec lo retiró o renombró) es HUÉRFANO: no se pinta, se
+    // nombra al operador y NO se borra — si la spec vuelve a declararlo, reaparece.
+    const pins = this.resolvePins(spec, ctx.params?.['pins'], host)
+
     // 5a · Interacción declarada acotada (doc 2 §10): si hay filtro, se materializan
     // los datasets para que la Faceta filtre client-side, sin nuevas queries.
     let interactive: { datasets: Record<string, Record<string, unknown>[]>; filters: NonNullable<NonNullable<MiraSpec['interactions']>['filters']> } | undefined
@@ -278,7 +284,7 @@ export class MiraBotlet implements Botlet {
         host.log({ type: 'mira-render-skip', botletId: this.id, format: r.format, reason: 'no soportado en v0.1' })
         continue
       }
-      html = await this.renderHtml(resolved, spec, freshness, interactive, pagesNav, controlsResolved, carryCtx, filtersResolved, fltCarry, r.theme, host, identity, notasRender, asOfParam, print, pdfUrl, { contextSeals, back, drillFrom, stateKey, fltNav })
+      html = await this.renderHtml(resolved, spec, freshness, interactive, pagesNav, controlsResolved, carryCtx, filtersResolved, fltCarry, r.theme, host, identity, notasRender, asOfParam, print, pdfUrl, { contextSeals, back, drillFrom, stateKey, fltNav }, pins)
       host.log({ type: 'mira-render', botletId: this.id, format: 'html' })
     }
 
@@ -451,6 +457,28 @@ export class MiraBotlet implements Botlet {
     return { filtersResolved, filterColumns }
   }
 
+  /** CAP-230 · Fijados guardados → ids de `filters:` de la spec vigente (en orden) + el bloque del dueño. */
+  private resolvePins(
+    spec: MiraSpec,
+    raw: unknown,
+    host: BotletHost,
+  ): { pinned: string[]; pinOwner?: { action: string; csrf: string; refs: string[] } } | undefined {
+    if (!raw || typeof raw !== 'object') return undefined
+    const p = raw as { refs?: unknown; owner?: { action?: unknown; csrf?: unknown } }
+    const refs = Array.isArray(p.refs) ? p.refs.map(String) : []
+    const declared = new Set((spec.filters ?? []).map((f) => f.id))
+    const pinned: string[] = []
+    const missing: string[] = []
+    for (const r of refs) {
+      if (r.startsWith('flt:') && declared.has(r.slice(4))) pinned.push(r.slice(4))
+      else missing.push(r)
+    }
+    if (missing.length > 0) host.log({ type: 'mira-pin-missing', botletId: this.id, refs: missing })
+    const o = p.owner
+    const pinOwner = o && typeof o.action === 'string' && typeof o.csrf === 'string' ? { action: o.action, csrf: o.csrf, refs } : undefined
+    return { pinned, pinOwner }
+  }
+
   /** 4·bis · Banner de staleness según `quality.degradation.on_stale` (o null si el dato está fresco). */
   private staleBanner(spec: MiraSpec, freshness: FreshnessVerdict, host: BotletHost): ResolvedNode | null {
     if (!freshness.checked) return null
@@ -525,6 +553,7 @@ export class MiraBotlet implements Botlet {
     print?: boolean,
     pdfUrl?: string,
     drill?: { contextSeals: unknown[]; back: { title: string; query: string }[]; drillFrom?: string; stateKey?: string; fltNav?: { ctx: CtxValues; from?: string } },
+    pins?: { pinned: string[]; pinOwner?: { action: string; csrf: string; refs: string[] } },
   ): Promise<string> {
     // Theme/paleta por TIPO de PI (default de plataforma; el theme del spec, si existe, gana).
     const { theme, palette } = resolveTheme(resolved, themeOverride)
@@ -556,6 +585,9 @@ export class MiraBotlet implements Botlet {
         drillFrom: drill?.drillFrom,
         stateKey: drill?.stateKey,
         fltNav: drill?.fltNav,
+        // CAP-230 · Solo viajan si hay algo: sin fijados ni dueño, los params son los de siempre.
+        ...(pins?.pinned.length ? { pinned: pins.pinned } : {}),
+        ...(pins?.pinOwner ? { pinOwner: pins.pinOwner } : {}),
       },
       identity,
     ))

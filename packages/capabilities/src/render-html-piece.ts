@@ -10,6 +10,7 @@ import { CHART_HOVER_CSS, CHART_HOVER_SOURCE } from './chart-hover'
 import { renderInteractiveScript } from './interactive-script'
 import { renderNotasTraySection, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'
 import { ctxQuery, fltQuery, formatValue } from './piece-util'
+import { PI_PINNED_FILTERS_MAX } from './pinned-filters'
 import type {
   Interactive, PagesNav, ControlResolved, CarryCtx, FilterResolved, FilterOption, RenderParams,
   ResolvedNode, RenderOpts, RenderSignals,
@@ -28,7 +29,7 @@ import type {
 export const renderHtmlPiece: Capability = {
   name: 'render-html-piece',
   async execute(params: unknown): Promise<unknown> {
-    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav } = (params ?? {}) as RenderParams
+    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav, pinned, pinOwner } = (params ?? {}) as RenderParams
     if (!piece) throw new Error('render-html-piece: falta el árbol de pieza (piece)')
     const theme = getTheme(themeName)
     // PAPEL (#65 · D6): en modo print manda la paleta declarada por el theme, ANTES de resolver los
@@ -52,13 +53,24 @@ export const renderHtmlPiece: Capability = {
     // CONVENCIÓN (TX-11 «una cosa, un lugar»): el selector de alcance vive en la BANDA (el sello ES
     // el control), no en la bandeja. El tab «Controles» de la bandeja queda para la maquinaria
     // (facetas de dashboard / runtime de tabla). Los selectores de alcance NO viven aquí.
-    const contextStrip = (controls && controls.length) || (contextSeals && contextSeals.length) ? renderContextStrip(controls ?? [], pages?.active, carry, contextSeals ?? []) : ''
+    // CAP-230 · Filtros FIJADOS por el dueño: los mismos `FilterResolved` de la bandeja, repetidos en la
+    // barra. Solo los que la vista resolvió (un filtro cuyo catálogo no participa de esta página tampoco
+    // está en la bandeja: fijado y bandeja se comportan igual, por construcción). En papel no existen:
+    // el fijado es comodidad de pantalla y el PDF tiene que ser idéntico con y sin fijados.
+    const pinnedFilters = print
+      ? []
+      : (pinned ?? []).map((id) => (filters ?? []).find((f) => f.id === id)).filter((f): f is FilterResolved => !!f)
+    const pinnedIds = new Set(pinnedFilters.map((f) => f.id))
+    const contextStrip =
+      (controls && controls.length) || (contextSeals && contextSeals.length) || pinnedFilters.length
+        ? renderContextStrip(controls ?? [], pages?.active, carry, contextSeals ?? [], renderPinnedFilters(pinnedFilters, pages?.active, fnav, flt))
+        : ''
     // Franja de CHIPS de los filtros activos (#82), bajo la banda de contexto: la cara muestra el
     // estado, el control vive en la bandeja. Sin filtros activos, la franja no existe.
     // …y la MISMA franja hospeda los chips VIVOS de las facetas client-side (#114): una sola
     // superficie de estado de filtros por documento, sin importar quién los aplique.
     const hasFacets = !!(interactive && interactive.filters.length > 0)
-    const chips = renderFilterChips(filters ?? [], pages?.active, fnav, flt, hasFacets)
+    const chips = renderFilterChips(filters ?? [], pages?.active, fnav, flt, hasFacets, pinnedIds)
     const nav = pages ? renderPagesNav(pages, carry, flt) : ''
     const headerNav = renderHeaderNav(back ?? [], pages, carry, flt, !!print)
     let body = headerNav + contextStrip + chips + nav + (await renderNode(piece, opts))
@@ -72,7 +84,9 @@ export const renderHtmlPiece: Capability = {
     // El tab «Controles» reúne los filtros SERVER-SIDE (#82, re-render por navegación) y las facetas
     // client-side de `interactions.filters` — en ese orden: los primeros re-anclan charts y KPIs de
     // una vez; las segundas son el camino barato para tablas/KPIs sin gráficos.
-    const trayFilters = renderTrayFilters(filters ?? [], pages?.active, fnav, flt)
+    // CAP-230 · El alfiler de cada filtro, solo para el dueño (`pinOwner` lo manda el serving).
+    const pinCtl = !print && pinOwner ? { action: pinOwner.action, csrf: pinOwner.csrf, pinned: new Set(pinOwner.refs) } : undefined
+    const trayFilters = renderTrayFilters(filters ?? [], pages?.active, fnav, flt, pinCtl)
     // Grupo «Descargar» a nivel de DOCUMENTO (#65 · D9): el PDF congela el documento entero con la
     // vista y los filtros SERVER-SIDE vigentes. Server-rendered y por-documento — distinto del kit
     // «Descargar» por-TABLA que el runtime inyecta client-side (ese exporta UNA tabla, en CSV).
@@ -110,6 +124,10 @@ export const renderHtmlPiece: Capability = {
     if (contextStrip) css += CONTEXT_BAR_CSS
     if (headerNav) css += HEADER_NAV_CSS
     if (chips) css += FILTER_CHIPS_CSS
+    // CAP-230 · La hoja del fijado viaja SOLO con fijados, y la del alfiler SOLO al dueño: sin ninguno de
+    // los dos, el documento es el de siempre, byte a byte.
+    if (pinnedFilters.length) css += PINNED_FILTERS_CSS
+    if (pinCtl && trayFilters) css += PIN_OWNER_CSS
     // #255 · las facetas client-side usan las MISMAS clases del patrón de #209 ⇒ su hoja y su
     // buscador se inyectan también cuando la bandeja solo trae facetas (antes se gateaban por
     // `trayFilters`, así que un dashboard sin filtros server-side emitía las marcas sin su CSS).
@@ -279,6 +297,7 @@ function renderContextStrip(
   activePage: string | undefined,
   carry: CarryCtx,
   seals: { key: string; label: string; value: string }[] = [],
+  pins = '',
 ): string {
   const items = controls
     .filter((c) => c.value != null && c.value !== '')
@@ -329,8 +348,85 @@ function renderContextStrip(
   const sellos = seals
     .map((s) => `<span class="vctx-item vctx-drill" data-ctx="${escapeHtml(s.key)}"><span class="vctx-k">${escapeHtml(s.label)}</span><span class="vctx-v">${escapeHtml(s.value)}</span></span>`)
     .join('')
-  return items || sellos ? `<div class="vctxbar">${items}${sellos}</div>` : ''
+  // CAP-230 · Los fijados van al final, después de los sellos, separados por un borde: el alcance dice
+  // QUÉ documento se mira; el fijado es un filtro dentro de él.
+  if (!pins) return items || sellos ? `<div class="vctxbar">${items}${sellos}</div>` : ''
+  const sep = items || sellos ? ' vctx-pinsep' : ''
+  return `<div class="vctxbar vctx-haspin">${items}${sellos}<span class="vctx-pins${sep}">${pins}</span></div>`
 }
+
+/** Alfiler (SVG con `currentColor`: el theme lo colorea; un emoji traería su propio color). */
+const PIN_ICON =
+  `<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M10.6 1.4a.8.8 0 0 1 1.1 0l2.9 2.9a.8.8 0 0 1 0 1.1l-1 1a.8.8 0 0 1-.9.2l-2.2 2.2.3 2.4a.8.8 0 0 1-.2.7l-.7.7a.8.8 0 0 1-1.1 0L6.3 10.1 2.6 13.8a.6.6 0 0 1-.8-.8l3.7-3.7-2.5-2.5a.8.8 0 0 1 0-1.1l.7-.7a.8.8 0 0 1 .7-.2l2.4.3 2.2-2.2a.8.8 0 0 1 .2-.9z"/></svg>`
+
+/** Lo que dice el fijado cerrado: «Sin filtrar», el rótulo de su único valor, o «2 de 31». */
+function pinnedValueText(f: FilterResolved): string {
+  if (f.selected.length === 0) return 'Sin filtrar'
+  if (f.selected.length === 1) return filterOptionLabel(f, f.selected[0])
+  return `${f.selected.length} de ${f.options.length}`
+}
+
+/**
+ * CAP-230 · Los filtros fijados de la barra: rótulo con alfiler + un `<details>` cuyo popover trae la
+ * MISMA lista que la sección del filtro en la bandeja (mismos enlaces `fltHref`, mismo buscador local,
+ * mismo plegado CSS). No hay nada que sincronizar: las dos vistas leen y escriben el mismo `flt.<id>`
+ * de la URL. Funciona sin JavaScript, como la bandeja. Todo es `.vctx-screen`: en papel no se pinta, y
+ * su estado se imprime en la línea «Filtros — …» de la franja de chips, como el de cualquier filtro.
+ */
+function renderPinnedFilters(pinned: FilterResolved[], activePage: string | undefined, carry: FltNav, flt: Record<string, string[]>): string {
+  return pinned
+    .map((f) => {
+      const label = escapeHtml(f.label)
+      const { clear, body } = trayFilterBody(f, activePage, carry, flt, 'vflt-allp-')
+      const on = f.selected.length > 0 ? ' vctx-pinon' : ''
+      return (
+        `<span class="vctx-item vctx-pin" data-pin="${escapeHtml(f.id)}">` +
+        `<span class="vctx-k"><span class="vctx-pinmark">${PIN_ICON}</span>${label}</span>` +
+        `<details class="vctx-multi vctx-pinbox vctx-screen${on}"><summary class="vctx-pinv">${escapeHtml(pinnedValueText(f))}</summary>` +
+        `<div class="vctx-pinpop" role="group" aria-label="${label}">` +
+        `<div class="faceta vctx-pinfaceta" data-pinflt="${escapeHtml(f.id)}"><div class="faceta-title">${label}${clear}</div>${body}</div>` +
+        `</div></details></span>`
+      )
+    })
+    .join('')
+}
+
+/**
+ * CSS del fijado (CAP-230). Viaja SOLO cuando hay fijados. Todo sale de los tokens del theme: el
+ * fijado no trae colores propios. Se distingue del sello por el peso del valor (normal, no negrita)
+ * y el borde punteado: se lee como «filtro», no como «documento».
+ *
+ * Móvil (< 640 px): la barra con fijados deja de ser `sticky` —con dos fijados y dos sellos pasa a dos
+ * filas, y pegada arriba se comería la pantalla—; el contenedor de los fijados se disuelve
+ * (`display:contents`) para que fluyan en la misma fila que los sellos —como bloque aparte ocupaban
+ * una fila propia y se partían en dos: tres filas medidas a 375 px—; el rótulo de cada ítem se apila
+ * sobre su valor (en línea, cada ítem mide ~150 px y en los ~300 útiles de un teléfono caben dos); y el
+ * popover se ancla a la barra
+ * entera, a lo ancho, en vez de al fijado (que puede estar en el borde derecho y salirse).
+ */
+const PINNED_FILTERS_CSS = `
+.vctxbar .vctx-pins{display:inline-flex;flex-wrap:wrap;gap:14px;align-items:center}
+.vctxbar .vctx-pinsep{border-left:1px solid var(--border,#e2e8f0);padding-left:14px}
+.vctxbar .vctx-pinmark{display:inline-flex;vertical-align:-1px;margin-right:4px;color:var(--fg-dim,#64748b)}
+.vctxbar .vctx-pinbox>summary.vctx-pinv{font-weight:400;border-style:dashed}
+.vctxbar .vctx-pinbox.vctx-pinon>summary.vctx-pinv{border-style:solid;border-color:var(--green,#2563eb);color:var(--green,#2563eb)}
+.vctxbar .vctx-pinbox[open]>summary.vctx-pinv{border-style:solid}
+.vctxbar .vctx-pinpop{position:absolute;z-index:20;top:calc(100% + 4px);left:0;box-sizing:border-box;width:260px;max-width:calc(100vw - 16px);padding:10px;background:var(--panel,var(--bg,#fff));border:1px solid var(--border,#e2e8f0);border-radius:8px;box-shadow:0 12px 32px rgba(0,0,0,.18);font-size:13px}
+.vctxbar .vctx-pinfaceta{margin:0}
+.vfltbar.vflt-solo-print{display:none}
+@media (max-width:640px){.vctxbar.vctx-haspin{position:relative;gap:8px 14px}.vctxbar.vctx-haspin .vctx-item{flex-direction:column;align-items:flex-start;gap:3px}.vctxbar .vctx-pins{display:contents}.vctxbar .vctx-pin .vctx-multi{position:static}.vctxbar .vctx-pinpop{left:8px;right:8px;width:auto;max-width:none}}
+@media print{.vfltbar.vflt-solo-print{display:flex}}
+`
+
+/** CSS del alfiler del dueño en la bandeja (CAP-230). Viaja SOLO al dueño. */
+const PIN_OWNER_CSS = `
+.faceta-title .vflt-pinform{display:inline-flex;margin:0 6px 0 auto}
+.vflt-pin{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;font:inherit;font-size:10px;line-height:1.4;text-transform:none;letter-spacing:0;color:var(--fg-dim,#64748b);background:transparent;border:1px dashed var(--border,#cbd5e1);border-radius:999px;cursor:pointer}
+.vflt-pin:hover{color:var(--green,#2563eb);border-color:var(--green,#2563eb)}
+.vflt-pin[aria-pressed="true"]{color:var(--green,#2563eb);border-style:solid;border-color:var(--green,#2563eb)}
+.vflt-pin:disabled{opacity:.45;cursor:not-allowed}
+.vflt-pin:focus-visible{outline:2px solid var(--green,#2563eb);outline-offset:2px}
+`
 
 /**
  * #459 · #460 · Cabecera de navegación de TODA vista: botones «← Volver», «Inicio» y «Catálogo».
@@ -486,18 +582,35 @@ function fltHref(activePage: string | undefined, nav: FltNav, flt: Record<string
  * `update()` mantiene: `#vergis-flt-live` (chips de pantalla) y `#vergis-flt-live-print` (resumen).
  * Sin filtros activos NI facetas → nada (byte a byte como antes: ausencia = documento completo).
  */
-function renderFilterChips(filters: FilterResolved[], activePage: string | undefined, carry: FltNav, flt: Record<string, string[]>, hasFacets = false): string {
-  const active = filters.filter((f) => f.selected.length > 0)
-  if (active.length === 0 && !hasFacets) return ''
+function renderFilterChips(
+  filters: FilterResolved[],
+  activePage: string | undefined,
+  carry: FltNav,
+  flt: Record<string, string[]>,
+  hasFacets = false,
+  pinned: Set<string> = new Set(),
+): string {
+  const all = filters.filter((f) => f.selected.length > 0)
+  // CAP-230 · Un filtro FIJADO no emite chip: su estado ya se ve en la barra, y repetirlo abajo
+  // violaría «una cosa, un lugar». Pero SÍ entra en la línea de papel: el estado del documento es el
+  // mismo esté donde esté el control.
+  const active = all.filter((f) => !pinned.has(f.id))
+  if (all.length === 0 && !hasFacets) return ''
   // Slots que el script client rellena; solo existen si hay facetas que puedan poblarlos. El `id` de
   // la franja también: sin facetas no hay script que la busque, y la marca extra sería ruido.
   const live = hasFacets
     ? `<span id="vergis-flt-live"></span><span class="vflt-print" id="vergis-flt-live-print"></span>`
     : ''
   const barId = hasFacets ? ' id="vergis-fltbar"' : ''
+  // Resumen para el papel: los chips son botones y en print no tienen sentido.
+  const printSummary = all.map((f) => `${f.label}: ${f.selected.map((v) => filterOptionLabel(f, v)).join(', ')}`).join(' · ')
+  const printLine = all.length ? `<span class="vflt-print">Filtros — ${escapeHtml(printSummary)}</span>` : ''
   if (active.length === 0) {
     // Solo facetas: contenedor vacío y oculto, listo para que `update()` lo pueble y lo muestre.
-    return `<div class="vfltbar"${barId} hidden><span class="vflt-k vflt-screen">Filtros</span>${live}</div>`
+    if (hasFacets) return `<div class="vfltbar"${barId} hidden><span class="vflt-k vflt-screen">Filtros</span>${live}${printLine}</div>`
+    // CAP-230 · Solo fijados activos: en pantalla no hay chip que mostrar (ni un rótulo «Filtros» suelto);
+    // la franja existe por su línea de papel.
+    return `<div class="vfltbar vflt-solo-print">${printLine}</div>`
   }
   const chips = active
     .flatMap((f) =>
@@ -512,15 +625,13 @@ function renderFilterChips(filters: FilterResolved[], activePage: string | undef
       }),
     )
     .join('')
-  // Resumen para el papel: los chips son botones y en print no tienen sentido.
-  const printSummary = active.map((f) => `${f.label}: ${f.selected.map((v) => filterOptionLabel(f, v)).join(', ')}`).join(' · ')
   const clearAll =
     active.length > 1 || active[0].selected.length > 1
       ? `<a class="vflt-clear vflt-screen" href="${escapeHtml(fltHref(activePage, carry, {}))}">limpiar todo</a>`
       : ''
   return (
     `<div class="vfltbar"${barId}><span class="vflt-k vflt-screen">Filtros</span>${chips}${live}${clearAll}` +
-    `<span class="vflt-print">Filtros — ${escapeHtml(printSummary)}</span></div>`
+    `${printLine}</div>`
   )
 }
 
@@ -550,56 +661,101 @@ function filterLabelMap(f: FilterResolved): Map<string, string> {
  * checkbox con JS: el mecanismo de #82 es navegación + re-render server-side (así se re-anclan los
  * charts, que son SVG horneado), no recompute client-side. Las opciones ya vienen cascadeadas.
  */
-function renderTrayFilters(filters: FilterResolved[], activePage: string | undefined, carry: FltNav, flt: Record<string, string[]>): string {
+function renderTrayFilters(
+  filters: FilterResolved[],
+  activePage: string | undefined,
+  carry: FltNav,
+  flt: Record<string, string[]>,
+  pin?: { action: string; csrf: string; pinned: Set<string> },
+): string {
+  // CAP-230 · El alfiler vuelve a la MISMA vista (página, ctx, flt, from): es la query de esta vista.
+  const vuelta = pin ? fltHref(activePage, carry, flt) : ''
+  const lleno = pin ? pin.pinned.size >= PI_PINNED_FILTERS_MAX : false
   return filters
     .map((f) => {
-      const grande = f.options.length > FILTER_VISIBLE_MAX
-      let visibles = 0
-      const opts = filterOptionPairs(f)
-        .map(({ value: v, label }) => {
-          const on = f.selected.includes(v)
-          // #209 · Una opción SELECCIONADA nunca se pliega: esconder la propia selección del usuario
-          // es peor que la lista larga — deja de poder ver, y de poder quitar, lo que él eligió.
-          const extra = grande && !on && visibles >= FILTER_VISIBLE_MAX
-          if (!extra) visibles++
-          // Multi: el link alterna ESE valor. Single: elegir reemplaza la selección previa.
-          const href = on
-            ? fltHref(activePage, carry, flt, { id: f.id, value: v })
-            : fltHref(activePage, carry, flt, f.multi ? undefined : { id: f.id }, { id: f.id, value: v })
-          return (
-            // #420 · El buscador (`data-v`) y el texto buscan y muestran el RÓTULO; el href lleva el valor.
-            `<label class="vflt-opt${on ? ' on' : ''}${extra ? ' vflt-extra' : ''}" data-v="${escapeHtml((label === v ? v : label + ' ' + v).toLowerCase())}">` +
-            `<a href="${escapeHtml(href)}" role="checkbox" aria-checked="${on}">` +
-            `<span class="vflt-box">${on ? '✓' : ''}</span> ${escapeHtml(label)}</a></label>`
-          )
-        })
-        .join('')
-      const clear = f.selected.length
-        ? `<a class="faceta-clear" href="${escapeHtml(fltHref(activePage, carry, flt, { id: f.id }))}">limpiar</a>`
-        : ''
-      // #209 · Buscador LOCAL: el catálogo ya viaja completo en el HTML (las opciones son links
-      // server-rendered), así que alcanzar una opción fuera del tope no necesita ningún endpoint. Y
-      // como cada aplicación de filtro re-renderiza la página entera, el catálogo cascadeado por
-      // `depends_on` nace fresco con el HTML — no hay caché client-side que invalidar.
-      const buscador = grande
-        ? `<input type="search" class="vflt-search" placeholder="Buscar entre ${f.options.length}…"` +
-          ` aria-label="Buscar en ${escapeHtml(f.label)}" oninput="vfltSearch(this)">`
-        : ''
-      // El plegado es CSS-only (un checkbox + hermano general), mismo patrón que el colapso de la
-      // bandeja: sin JS el botón sigue funcionando y ninguna opción queda inalcanzable. El buscador
-      // sí necesita JS, y su ausencia degrada a «no filtra», nunca a «no se puede llegar».
-      const restantes = f.options.length - visibles
-      const verTodas =
-        grande && restantes > 0
-          ? `<input type="checkbox" class="vflt-allbox" id="vflt-all-${escapeHtml(f.id)}">` +
-            `<label class="vflt-showall" for="vflt-all-${escapeHtml(f.id)}">Ver las ${restantes} restantes</label>`
-          : ''
-      const body = f.options.length
-        ? `${buscador}${verTodas}<div class="faceta-options">${opts}</div><div class="vflt-nohit">Ninguna opción coincide.</div>`
-        : `<div class="tray-empty">Sin opciones para la selección actual.</div>`
-      return `<div class="faceta" data-flt="${escapeHtml(f.id)}"><div class="faceta-title">${escapeHtml(f.label)}${clear}</div>${body}</div>`
+      const { clear, body } = trayFilterBody(f, activePage, carry, flt, 'vflt-all-')
+      const alfiler = pin ? renderPinForm(f, pin, vuelta, lleno) : ''
+      return `<div class="faceta" data-flt="${escapeHtml(f.id)}"><div class="faceta-title">${escapeHtml(f.label)}${alfiler}${clear}</div>${body}</div>`
     })
     .join('')
+}
+
+/**
+ * CAP-230 · El alfiler del dueño: un formulario `POST` a `/<slug>/config/fijados` con el CSRF de
+ * `/config`. Sin JavaScript. Con el tope lleno, el de un filtro no fijado se pinta deshabilitado y
+ * dice por qué; el servidor igual rechaza un tercero (lo que no hace, lo dice).
+ */
+function renderPinForm(f: FilterResolved, pin: { action: string; csrf: string; pinned: Set<string> }, vuelta: string, lleno: boolean): string {
+  const ref = `flt:${f.id}`
+  const fijado = pin.pinned.has(ref)
+  const bloqueado = !fijado && lleno
+  const title = fijado
+    ? 'Quitar de la cabecera'
+    : bloqueado
+      ? `Ya hay ${PI_PINNED_FILTERS_MAX} filtros fijados; quita uno para fijar este`
+      : 'Fijar en la cabecera: todos los lectores de este PI lo verán arriba'
+  return (
+    `<form method="post" action="${escapeHtml(pin.action)}" class="vflt-pinform">` +
+    `<input type="hidden" name="_csrf" value="${escapeHtml(pin.csrf)}">` +
+    `<input type="hidden" name="accion" value="${fijado ? 'quitar' : 'fijar'}">` +
+    `<input type="hidden" name="ref" value="${escapeHtml(ref)}">` +
+    `<input type="hidden" name="vuelta" value="${escapeHtml(vuelta)}">` +
+    `<button type="submit" class="vflt-pin" aria-pressed="${fijado}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}: ${escapeHtml(f.label)}"${bloqueado ? ' disabled' : ''}>` +
+    `${PIN_ICON}${fijado ? 'fijado' : 'fijar'}</button></form>`
+  )
+}
+
+/**
+ * Lo que la sección de un filtro de bandeja trae bajo su título: el «limpiar» y el cuerpo (buscador,
+ * plegado, opciones). Lo comparten la bandeja y el fijado de la barra (CAP-230): las dos vistas del
+ * mismo filtro emiten los mismos enlaces. `allPrefix` separa el id del plegado de cada copia.
+ */
+function trayFilterBody(f: FilterResolved, activePage: string | undefined, carry: FltNav, flt: Record<string, string[]>, allPrefix: string): { clear: string; body: string } {
+  const grande = f.options.length > FILTER_VISIBLE_MAX
+  let visibles = 0
+  const opts = filterOptionPairs(f)
+    .map(({ value: v, label }) => {
+      const on = f.selected.includes(v)
+      // #209 · Una opción SELECCIONADA nunca se pliega: esconder la propia selección del usuario
+      // es peor que la lista larga — deja de poder ver, y de poder quitar, lo que él eligió.
+      const extra = grande && !on && visibles >= FILTER_VISIBLE_MAX
+      if (!extra) visibles++
+      // Multi: el link alterna ESE valor. Single: elegir reemplaza la selección previa.
+      const href = on
+        ? fltHref(activePage, carry, flt, { id: f.id, value: v })
+        : fltHref(activePage, carry, flt, f.multi ? undefined : { id: f.id }, { id: f.id, value: v })
+      return (
+        // #420 · El buscador (`data-v`) y el texto buscan y muestran el RÓTULO; el href lleva el valor.
+        `<label class="vflt-opt${on ? ' on' : ''}${extra ? ' vflt-extra' : ''}" data-v="${escapeHtml((label === v ? v : label + ' ' + v).toLowerCase())}">` +
+        `<a href="${escapeHtml(href)}" role="checkbox" aria-checked="${on}">` +
+        `<span class="vflt-box">${on ? '✓' : ''}</span> ${escapeHtml(label)}</a></label>`
+      )
+    })
+    .join('')
+  const clear = f.selected.length
+    ? `<a class="faceta-clear" href="${escapeHtml(fltHref(activePage, carry, flt, { id: f.id }))}">limpiar</a>`
+    : ''
+  // #209 · Buscador LOCAL: el catálogo ya viaja completo en el HTML (las opciones son links
+  // server-rendered), así que alcanzar una opción fuera del tope no necesita ningún endpoint. Y
+  // como cada aplicación de filtro re-renderiza la página entera, el catálogo cascadeado por
+  // `depends_on` nace fresco con el HTML — no hay caché client-side que invalidar.
+  const buscador = grande
+    ? `<input type="search" class="vflt-search" placeholder="Buscar entre ${f.options.length}…"` +
+      ` aria-label="Buscar en ${escapeHtml(f.label)}" oninput="vfltSearch(this)">`
+    : ''
+  // El plegado es CSS-only (un checkbox + hermano general), mismo patrón que el colapso de la
+  // bandeja: sin JS el botón sigue funcionando y ninguna opción queda inalcanzable. El buscador
+  // sí necesita JS, y su ausencia degrada a «no filtra», nunca a «no se puede llegar».
+  const restantes = f.options.length - visibles
+  const verTodas =
+    grande && restantes > 0
+      ? `<input type="checkbox" class="vflt-allbox" id="${allPrefix}${escapeHtml(f.id)}">` +
+        `<label class="vflt-showall" for="${allPrefix}${escapeHtml(f.id)}">Ver las ${restantes} restantes</label>`
+      : ''
+  const body = f.options.length
+    ? `${buscador}${verTodas}<div class="faceta-options">${opts}</div><div class="vflt-nohit">Ninguna opción coincide.</div>`
+    : `<div class="tray-empty">Sin opciones para la selección actual.</div>`
+  return { clear, body }
 }
 
 /**

@@ -25,6 +25,7 @@ import {
   type PrincipalType,
 } from './pi-authz'
 import { durationToSeconds, validateOferta } from './freshness'
+import { PI_PINNED_FILTERS_MAX, PIN_REF_RE } from './pinned-filters'
 import {
   ensureJobPublicationTable,
   lastOkPublication,
@@ -159,6 +160,13 @@ export interface PiGovStore {
   setDisplayName(piCode: string, displayName: string | null, updatedBy?: string): Promise<void>
   /** Todos los overrides vigentes, por código de PI. Lo consume el mapa vivo del serving. */
   listDisplayNames(): Promise<Record<string, string>>
+  /** CAP-230 · Filtros fijados en la cabecera del PI (`flt:<id>`), en el orden de la barra. */
+  getPinnedFilters(piCode: string): Promise<string[]>
+  /** Reemplaza la lista completa. Valida el tope ({@link PI_PINNED_FILTERS_MAX}), la forma de cada
+   *  referencia y los duplicados; si algo falla, no guarda nada. `[]` desfija todo. */
+  setPinnedFilters(piCode: string, refs: string[], updatedBy?: string): Promise<void>
+  /** Todos los fijados vigentes, por código de PI. Lo consume el mapa vivo del serving. */
+  listPinnedFilters(): Promise<Record<string, string[]>>
 }
 
 export interface SourceRow {
@@ -820,6 +828,17 @@ const PI_DISPLAY_NAME_DDL = `CREATE TABLE IF NOT EXISTS pi_display_name (
   updated_by TEXT,
   updated_at TEXT
 );`
+/** CAP-230 · Filtros fijados de un PI. Tabla propia, como el nombre visible: es un acto deliberado del
+ *  dueño, no algo que el sistema bootstrapea. Un fijado cuyo filtro ya no está en la spec NO se borra
+ *  solo: si la spec vuelve a declararlo, reaparece. */
+const PI_PINNED_FILTER_DDL = `CREATE TABLE IF NOT EXISTS pi_pinned_filter (
+  pi_code TEXT NOT NULL,
+  filter_ref TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  updated_by TEXT,
+  updated_at TEXT,
+  PRIMARY KEY (pi_code, filter_ref)
+);`
 const SETTING_DDL = `CREATE TABLE IF NOT EXISTS platform_setting (
   skey TEXT PRIMARY KEY, svalue TEXT, updated_by TEXT, updated_at TEXT
 );`
@@ -1359,6 +1378,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
     db.run(PI_GRANT_DDL)
     db.run(PI_DEMANDA_DDL)
     db.run(PI_DISPLAY_NAME_DDL)
+    db.run(PI_PINNED_FILTER_DDL)
     db.run(SETTING_DDL)
     db.run(SOURCE_DDL)
     ensureColumns(db, 'source', ['domain TEXT'])
@@ -1725,6 +1745,53 @@ export class SqliteGovernanceStore implements GovernanceStore {
     while (stmt.step()) {
       const r = stmt.getAsObject() as { pi_code: string; display_name: string }
       out[String(r.pi_code)] = String(r.display_name)
+    }
+    stmt.free()
+    return out
+  }
+
+  async getPinnedFilters(piCode: string): Promise<string[]> {
+    const out: string[] = []
+    const stmt = this.db.prepare(`SELECT filter_ref FROM pi_pinned_filter WHERE pi_code = ? ORDER BY position, filter_ref`)
+    stmt.bind([piCode.trim()])
+    while (stmt.step()) out.push(String((stmt.getAsObject() as { filter_ref: string }).filter_ref))
+    stmt.free()
+    return out
+  }
+
+  async setPinnedFilters(piCode: string, refs: string[], updatedBy?: string): Promise<void> {
+    const code = piCode.trim()
+    const clean = refs.map((r) => String(r).trim())
+    if (clean.length > PI_PINNED_FILTERS_MAX) {
+      throw new Error(`Ya hay ${PI_PINNED_FILTERS_MAX} filtros fijados; quita uno para fijar otro.`)
+    }
+    for (const r of clean) {
+      if (!PIN_REF_RE.test(r)) throw new Error(`Referencia de filtro inválida: '${r}' (se espera flt:<id>).`)
+    }
+    if (new Set(clean).size !== clean.length) throw new Error('Un filtro no puede fijarse dos veces.')
+    // Reemplazo completo dentro de una transacción: o queda la lista nueva entera, o la anterior.
+    this.db.run('BEGIN')
+    try {
+      this.db.run(`DELETE FROM pi_pinned_filter WHERE pi_code = ?`, [code])
+      const by = normEmail(updatedBy) || null
+      const at = now()
+      clean.forEach((r, i) => {
+        this.db.run(`INSERT INTO pi_pinned_filter (pi_code, filter_ref, position, updated_by, updated_at) VALUES (?,?,?,?,?)`, [code, r, i, by, at])
+      })
+      this.db.run('COMMIT')
+    } catch (e) {
+      this.db.run('ROLLBACK')
+      throw e
+    }
+    this.persist()
+  }
+
+  async listPinnedFilters(): Promise<Record<string, string[]>> {
+    const out: Record<string, string[]> = {}
+    const stmt = this.db.prepare(`SELECT pi_code, filter_ref FROM pi_pinned_filter ORDER BY pi_code, position, filter_ref`)
+    while (stmt.step()) {
+      const r = stmt.getAsObject() as { pi_code: string; filter_ref: string }
+      ;(out[String(r.pi_code)] ??= []).push(String(r.filter_ref))
     }
     stmt.free()
     return out
