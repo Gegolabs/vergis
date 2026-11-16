@@ -526,7 +526,11 @@ describe('los scripts remotos son sh POSIX (la VM corre dash; BusyBox ash en los
     const dir = declarar(d)
     cpSync(join(hostRoot, 'specs'), join(dir, 'specs'), { recursive: true })
     const e = env(w, { VERGIS_OPS_DUMP_DIR: dump })
-    for (const args of [['health'], ['smoke', '--rls'], ['smoke', 'pi-02?page=detalle', '--needle', 'vista'], ['contract'], ['contract', 'classify', 'specs/pi-01.yaml'], ['contract', 'wait', 'specs/pi-01.yaml', '--timeout', '1'], ['contract', 'env', 'VERGIS_ENGINE'], ['parity'], ['poller', 'start'], ['poller', 'cn1', '--ring', '1.0.0', '--seconds', '5'], ['exec', 'run', '--class', 'read', '--', 'echo hola'], ['marks', 'ruta', 'pi-01']]) {
+    tokenEnElHost()
+    // Por el borde, `smoke`, `marks ruta`, `leer` y la lectura de `/contrato` no generan script remoto
+    // (piden desde esta máquina): sus scripts son los del transporte `anillo`, y esos son los que entran.
+    const A = ['--anillo', 'vergis-1-0-0']
+    for (const args of [['health'], ['smoke', '--rls'], ['smoke', ...A, '--rls'], ['smoke', 'pi-02?page=detalle', '--needle', 'vista', ...A], ['contract'], ['contract', ...A], ['contract', 'env', 'VERGIS_ENGINE', ...A], ['contract', 'classify', 'specs/pi-01.yaml'], ['contract', 'wait', 'specs/pi-01.yaml', '--timeout', '1'], ['contract', 'env', 'VERGIS_ENGINE'], ['parity'], ['poller', 'start'], ['poller', 'cn1', '--ring', '1.0.0', '--seconds', '5'], ['exec', 'run', '--class', 'read', '--', 'echo hola'], ['marks', 'ruta', 'pi-01'], ['marks', 'ruta', 'pi-01', ...A], ['leer', 'pi-01', ...A]]) {
       await cliAsync(args, { cwd: dir, env: e })
     }
     const scripts = readdirSync(dump)
