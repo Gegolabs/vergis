@@ -1,6 +1,6 @@
 # Convenciones de plataforma — catálogo para Miranda
 
-**Versión:** 2.0 · **Estado:** ledger con 3 casos — el umbral de destranque del cableado está
+**Versión:** 2.1 · **Estado:** ledger con 3 casos — el umbral de destranque del cableado está
 alcanzado; el cableado en sí es el hito H2 del issue #111 y no está hecho.
 Cada entrada: cómo SUENA chocar la convención sin saber que existe, y la frase canónica de respuesta.
 Ante conflicto entre una entrada y el doc canónico que cita, manda el doc canónico.
@@ -76,30 +76,46 @@ declara qué entrada es gris; la prohibición no depende de él y no puede desac
 **Qué está cableado hoy:** nada — ninguna línea de código lee este archivo todavía (el cableado es el
 hito H2 del diseño `work/004-cluster-disenos-backlog-2026-08-07/05-111-rubrica-convenciones-v1.0.md`).
 
-## CV-01 · Los controles viven en la bandeja; la cara muestra estado
+## CV-01 · Los controles viven en la bandeja; el dueño fija arriba los que más se usan; la cara muestra estado
 
-- **Convención:** todo control —filtros, selectores, búsqueda, agrupar-por, descarga, configuración—
-  vive en la **bandeja** (el panel lateral). El cuerpo del PI es la pieza (tablas,
-  tarjetas, gráficos) más la navegación; lo que queda arriba sobre el documento es **estado**: los
-  sellos de alcance y los **chips** de los filtros activos. En una línea: *cara = estado · bandeja =
-  maquinaria · print = estado como texto*. Existe por tres razones propias: el PI es un documento
-  imprimible y el print depende de esa separación (CV-08); el estado se sigue viendo, porque los
-  chips lo declaran; y el lector aprende **una vez** dónde están los controles y opera todos los PIs
-  igual — fuente: `docs/superficie-de-estado.md` §1.
+- **Convención:** la **bandeja** (el panel lateral) es la casa de todos los controles —filtros,
+  búsqueda, agrupar-por, descarga, vistas guardadas, configuración—. Cada filtro está siempre ahí, en
+  todos los PI. El **dueño del PI** puede **fijar hasta dos filtros** en la barra superior, desde la
+  propia bandeja: ahí se ven con su valor actual («Zona: Sin filtrar») y se operan, y siguen en la
+  bandeja, porque son el mismo filtro. El fijado es del PI —todos sus lectores ven la misma barra— y
+  no se declara en la spec. Los **selectores de alcance** (período, semana, versión) no son filtros:
+  viven siempre en la barra, como sello (CV-02). Lo que se ve arriba es **estado**: los sellos, los
+  filtros fijados con su valor y los **chips** de los filtros activos no fijados. En una línea:
+  *bandeja = toda la maquinaria · barra = alcance + hasta dos filtros fijados por el dueño · cara =
+  estado · print = estado como texto*. Existe por cuatro razones propias: el PI es un documento
+  imprimible y el print depende de esa separación (CV-08) —un filtro fijado se imprime igual que uno
+  no fijado: como estado, si está activo—; el estado se ve de un golpe, porque sellos, fijados y chips
+  lo declaran sin abrir nada; la bandeja es el lugar donde está todo en todos los PI, y el fijado es un
+  atajo, nunca el único lugar; y el filtro que se usa cada vez no debería costar un clic, y quien sabe
+  cuál es en cada PI es su dueño — fuente: `docs/superficie-de-estado.md` §1 y §3·ter (`CAP-230`).
 - **Zona:** normal
 - **Cómo suena chocarla:** «incorporar en la cabecera del gráfico filtros de…» · «en el encabezado
   del dashboard debe permitir seleccionar…» · «los filtros deben ir en la parte superior» · «poner el
   selector arriba de la tabla» · «pero estos cambios no se han aplicado» (cuando el filtro sí existe,
   en la bandeja).
-- **Respuesta canónica:** «Los filtros están construidos y operando: viven en la **bandeja** del PI
-  (el panel lateral donde están todos los controles), que es donde la plataforma ubica los controles
-  de todos los PIs por igual — así todos se operan de la misma forma y el documento impreso queda
-  limpio. Lo que se ve arriba, sobre el documento, son los **chips** de lo que está filtrando.»
+- **Respuesta canónica:** «Todos los filtros del PI están en la **bandeja** lateral, igual en todos
+  los PI. El **dueño** de cada PI puede fijar arriba, en la barra superior, hasta dos de los que más se
+  usan: ahí se ven con su valor y se cambian sin abrir la bandeja. El período (o la semana) no es un
+  filtro: se elige y se ve siempre en la barra. Si quieres un filtro fijado en este PI, pídeselo a su
+  dueño.»
 - **Redirige a:** qué dimensiones deben filtrar y qué debe re-anclar cada una — eso sí es del spec.
-  La ubicación no lo es.
+  La ubicación no lo es: que un filtro esté fijado lo decide el dueño del PI, no la spec ni la
+  construcción. La respuesta es indicar quién es el dueño y cómo se fija.
 - **Borde (qué SÍ puede ser defecto):** que la bandeja **no abra**, o que el control no exista o no
-  re-ancle lo que la spec declara. La convención dice dónde vive el control; no inmuniza a la
-  plataforma de que ese lugar funcione.
+  re-ancle lo que la spec declara; que un fijado no muestre el valor vigente o muestre uno distinto
+  del de la bandeja; que el dueño no vea el alfiler en su bandeja. La convención dice dónde vive el
+  control; no inmuniza a la plataforma de que ese lugar funcione.
+- **Respaldo externo:** la forma —un panel con todos los filtros y unos pocos, elegidos por el autor,
+  a la vista— es la que documenta el fabricante de una herramienta de BI de uso extendido: Microsoft,
+  «Overview of slicers in Power BI»: «Slicers make commonly used filters visible and accessible,
+  showing the current filter state at a glance», frente al panel de filtros, oculto hasta abrirlo, para
+  el filtrado complejo. Looker ofrece además ubicar la barra de filtros arriba o a la derecha del
+  dashboard (opción «Filters location»; paráfrasis, no cita).
 - **Casos aplicados:**
   - caso 2026-07-29 · CLI · «se solicitó incorporar en la cabecera del gráfico filtros de Año, País Destino, Especie y Variedad… pero estos cambios no se han aplicado» · los cinco filtros estaban operando en la bandeja: se respondió con CV-01 y la evidencia del render, sin mover nada · comentario Jira `11171`
 

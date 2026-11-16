@@ -7,12 +7,17 @@
 
 ## 1 · La convención en una línea
 
-**cara = estado · bandeja = maquinaria · print = estado como texto.**
+**cara = estado · bandeja = maquinaria · barra = alcance + hasta dos filtros fijados por el dueño ·
+print = estado como texto.**
 
 - La **cara** muestra el estado del documento: qué alcance se está viendo (los sellos), qué filtros
-  están activos (los chips) y cuántas filas rinde cada tabla (el pie de contador).
+  están activos (los fijados con su valor y los chips) y cuántas filas rinde cada tabla (el pie de
+  contador).
 - La **bandeja** guarda la **maquinaria**: los pickers de filtro, la búsqueda, el
-  agrupar-por, la descarga CSV, los guardados y la config. Nada de esto se imprime.
+  agrupar-por, la descarga CSV, los guardados y la config. Nada de esto se imprime. Todo filtro está
+  siempre en la bandeja, en todos los PI.
+- El **dueño del PI** puede **fijar hasta dos filtros** de la bandeja en la barra superior (§3·ter):
+  ahí se ven con su valor y se operan, y siguen en la bandeja, porque son el mismo filtro.
 - El **print** conserva solo el estado, como texto plano: el sello impreso es «OC 17400358», los
   filtros activos son letra chica («Filtros: …»), la maquinaria desaparece.
 
@@ -39,6 +44,45 @@ sello **es** el control (una cosa, un lugar — no se duplica en la bandeja):
 
 Por cada ítem se emiten dos representaciones: `.vctx-screen` (el widget) y `.vctx-print` (el texto).
 El CSS `@media print` oculta el widget y deja el texto.
+
+## 3·ter · El filtro fijado (CAP-230)
+
+El dueño de un PI puede fijar **hasta dos** filtros de servidor (`filters:`) en la barra superior. Es
+el **mismo** filtro de la bandeja, no una copia: su estado es uno solo, el `flt.<id>` de la URL, y el
+fijado y la sección de la bandeja emiten los mismos enlaces. No hay nada que sincronizar.
+
+- **Dónde se declara:** en el **gobierno del PI** (tabla `pi_pinned_filter` del store de gobierno), no
+  en la spec. Dónde se ve un filtro es forma, y la forma no se escribe en el contrato. Cambiarlo no
+  exige un ciclo de spec: el dueño fija, mira y deshace en el momento.
+- **Quién lo cambia:** solo el **dueño** del PI (y el admin de plataforma, dueño por override). Cambia
+  lo que ven todos los lectores del PI, como el nombre visible y la visibilidad.
+- **Desde dónde:** desde la **bandeja** del propio PI. El título de cada filtro de servidor lleva un
+  alfiler («fijar» / «fijado») que solo ve el dueño, y que solo existe si el nodo tiene store de
+  gobierno: sin store, todos «son dueños» y un alfiler sin dónde guardar sería una afordancia que
+  falla. Es un formulario `POST /<slug>/config/fijados` con el CSRF de `/config` que vuelve a la misma
+  vista. En `/<slug>/config`, la sección «Filtros fijados en la cabecera» muestra el estado completo,
+  incluidos los **huérfanos**, y permite quitarlos. Cada cambio deja el evento `pi-config-pin`.
+- **Cómo se ve:** después de los sellos, separados por un borde. Rótulo en versalitas con el alfiler y
+  el valor en peso normal con borde punteado (se lee como filtro, no como documento): «Sin filtrar»,
+  el rótulo de su único valor, o «2 de 31». Al abrirlo, la misma lista que la bandeja, con su buscador
+  y su plegado; sin JavaScript funciona igual. Activo, el borde pasa a sólido con el color de acento.
+- **Sin chip doble:** un filtro fijado no emite chip; su estado ya está en la barra. Sí entra en la
+  línea de papel «Filtros — …». Si el único filtro activo es fijado, la franja de chips existe solo
+  para el papel.
+- **Papel:** idéntico con y sin fijados. El fijado es comodidad de pantalla; su estado se imprime como
+  el de cualquier filtro activo.
+- **Móvil (< 640 px):** la barra con fijados deja de ser `sticky`, cada ítem apila su rótulo sobre el
+  valor para que quepan más por fila, y el popover se abre a lo ancho de la barra. Medido a 375 px con
+  dos sellos y dos fijados: dos filas, sin desborde (`scripts/fijados-navegador.ts`).
+- **Bordes:** el tope es de plataforma (`PI_PINNED_FILTERS_MAX = 2`); un tercero se rechaza con el
+  mensaje y no guarda nada. Un fijado cuyo filtro la spec retiró es **huérfano**: no se pinta, el
+  render registra `mira-pin-missing`, `/config` lo muestra, y **no se borra solo** — si la spec vuelve
+  a declararlo, reaparece. Un filtro que la vista no resuelve (su catálogo no participa de la página)
+  no se pinta, igual que en la bandeja. Si el store de gobierno no responde, el PI se sirve sin
+  fijados y el nodo registra `mira-pin-store-error`.
+- **Lo que no fija esta entrega:** las facetas client-side (`interactions.filters`) y las columnas de
+  tabla con `filter: true`. Su referencia ya tiene nombre (`faceta:<field>`, `col:<page>.<field>`) y el
+  almacenamiento no cambia cuando se sumen (fase 2, #481).
 
 ## 3·bis · El contexto del drill, el camino de regreso y el estado de la tabla
 

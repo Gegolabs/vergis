@@ -619,6 +619,14 @@ declarar el **campo de orden** de sus grupos, que no necesita mostrarse:
 - **Sin `sortBy`, nada cambia:** ni el payload de la tabla ni el runtime llevan un byte de esta
   capacidad.
 
+## 4·undecies · Filtro fijado en la barra superior — lo decide el dueño del PI, no la spec
+
+Un filtro de bandeja (`filters`, `:flt.<id>`) puede verse **además** en la barra superior, con su
+valor, si el **dueño del PI** lo fija desde la bandeja (hasta dos por PI). No es un elemento del spec
+ni se declara en él: dónde se ve un filtro es forma, y la decide el dueño en el gobierno del PI. La
+bandeja sigue teniendo todos los filtros, y el fijado es el mismo filtro (un solo estado en la URL).
+Mecánica, bordes y móvil: [`superficie-de-estado.md` §3·ter](superficie-de-estado.md). `CAP-230`.
+
 ## 5 · El resto del catálogo: diseñado, no construido
 
 Estos elementos del catálogo de diseño quedan **especificados pero sin construir**; su disparador de
