@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import { cliAsync, declarar, FIX, lib, minima, tmp, tokenDePrueba } from './plugin-helpers'
 
 const AZ = join(FIX, 'fake-az.sh')
-// La identidad de servicio con la superficie `contrato` (CAP-230). El contrato se lee DENTRO del anillo
+// La identidad de servicio con la superficie `contrato` (CAP-231). El contrato se lee DENTRO del anillo
 // (`--anillo`): es el camino que viaja por az, que es lo que este archivo mide.
 const TOKEN_CONTRATO = tokenDePrueba('contrato-az')
 const DOCKER = join(FIX, 'fake-docker.sh')

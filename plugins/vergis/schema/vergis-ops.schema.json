@@ -110,7 +110,7 @@
         },
         "probe_identities": {
           "type": "array",
-          "description": "IDENTIDADES DE SERVICIO de Vergis (CAP-230) con que entran las sondas de `smoke`, `marks ruta`, `leer` y `rls_checks`. Cada una la declara un admin en la Administración de la instancia (`/admin/servicio`), con sus PIs, sus superficies y sus claims. La declaración nombra el ítem de la bóveda y la variable con la RUTA del archivo del token, nunca el valor. Las sondas entran por el borde público (`public_url`), o con `--anillo <contenedor>` dentro de ese anillo, leyendo el token del host en `<host.root>/local/servicio-<nombre>.token`.",
+          "description": "IDENTIDADES DE SERVICIO de Vergis (CAP-231) con que entran las sondas de `smoke`, `marks ruta`, `leer` y `rls_checks`. Cada una la declara un admin en la Administración de la instancia (`/admin/servicio`), con sus PIs, sus superficies y sus claims. La declaración nombra el ítem de la bóveda y la variable con la RUTA del archivo del token, nunca el valor. Las sondas entran por el borde público (`public_url`), o con `--anillo <contenedor>` dentro de ese anillo, leyendo el token del host en `<host.root>/local/servicio-<nombre>.token`.",
           "items": {
             "type": "object",
             "required": ["id", "servicio"],

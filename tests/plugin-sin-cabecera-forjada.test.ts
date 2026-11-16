@@ -1,6 +1,6 @@
 /**
  * G1 (diseño `work/022-acceso-de-agentes` §6.3): ningún archivo del plugin `vergis` contiene la cabecera
- * de identidad del proxy. Las sondas del plugin entran con una identidad de servicio (CAP-230); un
+ * de identidad del proxy. Las sondas del plugin entran con una identidad de servicio (CAP-231); un
  * archivo que vuelva a nombrar la cabecera es una sonda que vuelve a firmar como otro, o la
  * documentación que se lo enseña a alguien.
  *

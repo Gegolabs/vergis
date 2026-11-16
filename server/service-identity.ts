@@ -41,6 +41,7 @@ export type MotivoRechazo =
   | 'apagada' // el nodo no tiene la capacidad encendida (`VERGIS_SERVICE_IDENTITIES` sin definir)
   | 'no-disponible' // la proyección todavía no cargó (store no abierto): fail-closed
   | 'malformada'
+  | 'ambigua' // más de una cabecera `Authorization`: el borde y el nodo podrían leer valores distintos
   | 'otra-instancia'
   | 'desconocida'
   | 'vencida'
@@ -171,7 +172,26 @@ export const mensajeRechazo = (m: MotivoRechazo): string =>
     ? 'credencial de servicio rechazada: este nodo no tiene habilitadas las identidades de servicio'
     : m === 'no-disponible'
       ? 'credencial de servicio rechazada: el registro de identidades de servicio todavía no cargó (reintenta)'
-      : `credencial de servicio rechazada: ${m}`
+      : m === 'ambigua'
+        ? 'credencial rechazada: la request trae más de una cabecera Authorization'
+        : `credencial de servicio rechazada: ${m}`
+
+/**
+ * TODOS los valores de `Authorization` tal como llegaron por el cable (`req.rawHeaders`), en orden.
+ *
+ * `req.headers['authorization']` NO sirve para decidir el camino: Node descarta los duplicados de
+ * `authorization` y se queda con el PRIMERO, mientras que el `header_regexp` del borde calza si
+ * CUALQUIERA de los valores calza. Con `Authorization: Basic …` + `Authorization: Bearer vgs_…` el
+ * borde desvía la request al camino de servicio (sin SSO) y el nodo, mirando solo el primero, la
+ * trataría como una request del proxy: un bypass del SSO. Por eso el nodo lee todos los valores.
+ */
+export const valoresDeAuthorization = (rawHeaders: readonly string[]): string[] => {
+  const vals: string[] = []
+  for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+    if (rawHeaders[i].toLowerCase() === 'authorization') vals.push(rawHeaders[i + 1])
+  }
+  return vals
+}
 
 /** Las cabeceras de identidad del proxy: el registro de un rechazo dice cuáles llegaron (nunca su valor). */
 const CABECERA_IDENTIDAD_RE = /^x-forwarded-(email|user|groups|preferred-username|access-token)$|^x-gate-token$/
