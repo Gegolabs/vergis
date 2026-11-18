@@ -96,17 +96,19 @@ describe('vtGroupSortTree · el orden por el campo oculto', () => {
   })
   it('un campo de orden de texto se ordena en el orden natural', () => {
     const filas = [
-      { g: 'Uno', o: 'b' },
-      { g: 'Dos', o: 'a' },
+      { g: 'Uno', o: 'a' },
+      { g: 'Dos', o: 'b' },
     ]
-    expect(keys(vtGroupSortTree(vtGroupTree(filas, ['g']), { g: 'o' }))).toEqual(['Dos', 'Uno'])
+    // El orden esperado es el inverso del alfabético de la etiqueta: el caso solo pasa si manda el campo de orden.
+    expect(keys(vtGroupSortTree(vtGroupTree(filas, ['g']), { g: 'o' }))).toEqual(['Uno', 'Dos'])
   })
   it('un valor de orden que coincide con una propiedad de Object («constructor») no rompe el orden', () => {
     const filas = [
-      { g: 'Uno', o: 'constructor' },
-      { g: 'Dos', o: 'b' },
+      { g: 'Uno', o: 'b' },
+      { g: 'Dos', o: 'constructor' },
     ]
-    expect(keys(vtGroupSortTree(vtGroupTree(filas, ['g']), { g: 'o' }))).toEqual(['Dos', 'Uno'])
+    // Inverso del alfabético de la etiqueta, para que discrimine: 'b' < 'constructor'.
+    expect(keys(vtGroupSortTree(vtGroupTree(filas, ['g']), { g: 'o' }))).toEqual(['Uno', 'Dos'])
   })
   it('no muta el árbol que recibe y conserva conteos y filas', () => {
     const t = vtGroupTree(FILAS, ['n1'])
