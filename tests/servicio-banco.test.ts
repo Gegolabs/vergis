@@ -437,4 +437,7 @@ describe('banco del nodo · capacidad apagada (VERGIS_SERVICE_IDENTITIES sin def
     expect((await pedir(m, '/healthz', bearer(m.tokens.todo.token))).status).toBe(401)
     expect((await pedir(m, '/qw-04', { 'x-forwarded-email': ADMIN })).status).toBe(200)
   })
+  it('C12 · con la capacidad apagada también: dos cabeceras Authorization → 401 en toda ruta', async () => {
+    await casoC12(m)
+  })
 })
