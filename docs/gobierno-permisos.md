@@ -566,7 +566,7 @@ columna. Un install parcial y silencioso es lo que produjo el defecto que esto c
 | Pieza | Estado |
 |-------|--------|
 | `GovernanceStore` (admins + grupos + ACL/ownership + demanda + fuentes) | ✅ construido |
-| Identidades de servicio + registro de accesos + G3 (§5·bis, CAP-231/231) | ✅ banco local; sin corroborar en una instancia |
+| Identidades de servicio + registro de accesos + G3 (§5·bis, CAP-231/232) | ✅ banco local; sin corroborar en una instancia |
 | `pi-authz` (roles, `effectiveRole` componiendo visibilidad+grants) | ✅ |
 | Gate de artefacto en el server (flag `VERGIS_PI_ACL`, bootstrap lazy) | ✅ (lógica unit-tested) |
 | UI Administración (data maestra, roles, grupos) + config por-PI | ✅ |
