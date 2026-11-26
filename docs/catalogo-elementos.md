@@ -668,8 +668,10 @@ Total                               −380    −250   −130
 
 - **`by`: la tabla abre agrupada** por esos campos, en ese orden y con los subtotales de las columnas
   que declaran `total` (§ subtotal por grupo, `CAP-193`). El lector puede cambiar o quitar niveles en
-  la bandeja, como siempre. **«Limpiar todo» vuelve a lo declarado**, no a plano. Una **vista guardada
-  con niveles** manda sobre lo declarado (una sin niveles deja los declarados), y **el regreso del
+  la bandeja, como siempre, salvo la columna de rótulos, que no se ofrece como nivel. **«Limpiar todo»
+  vuelve a lo declarado**, no a plano. Una **vista guardada con niveles** manda sobre lo declarado; una
+  **sin niveles restaura los declarados**, así que en una tabla con jerarquía declarada no se puede
+  guardar una vista plana (una vista guardada antes de que el spec declarara `by` no la deshace). **El regreso del
   detalle** (#422) restituye los niveles y los grupos abiertos que el lector tenía. Con `sortBy` en las
   columnas de nivel (§4·undecies), la tabla abre en el orden del campo oculto, no en el alfabético. La
   agrupación declarada no cuenta como filtro activo en la uña de la bandeja; sí cuenta si el lector se

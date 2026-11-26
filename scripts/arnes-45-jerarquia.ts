@@ -78,10 +78,13 @@ const N2 = ['Ingresos', 'Costo de Ventas', 'Administración'] // por n2_ord dent
 
 // 1 · by + label + open: 1 (el P&L de #45)
 {
-  const t = abrir(await html(tabla({ by: ['n1', 'n2'], label: 'cuenta', open: 1 })))
+  // La cuenta se declara agrupable, para que el caso 1c2 discrimine: sin la variante, se ofrecería.
+  const t = abrir(await html(tabla({ by: ['n1', 'n2'], label: 'cuenta', open: 1 }, { columnsSpec: COLS.map((c) => (c.field === 'cuenta' ? { ...c, groupBy: true } : c)) })))
   chk('decl · 1a abre agrupada por by, en el orden del campo oculto (C-1)', eq(t.heads(0), N1), t.heads(0))
   chk('decl · 1b open: 1 → el primer nivel abierto, el segundo cerrado', eq(t.heads(1), N2) && t.leaves().length === 0, [t.heads(1), t.leaves().length])
   chk('decl · 1c la bandeja muestra los niveles declarados', eq(t.levels(), ['n1', 'n2']), t.levels())
+  const ofrece = (t.all('.vt-group-add option') as any[]).map((o) => o.value).filter(Boolean)
+  chk('decl · 1c2 la columna de rótulos no se ofrece como nivel', !ofrece.includes('cuenta'), ofrece)
   chk('decl · 1d label: las columnas de nivel se ocultan, la de rótulos no', t.thHidden('n1') && t.thHidden('n2') && !t.thHidden('cuenta'), [t.thHidden('n1'), t.thHidden('n2'), t.thHidden('cuenta')])
   const h0 = t.head('Margen Bruto')
   const tds = h0 ? [...h0.children].map((x: any) => norm(x.textContent)) : []
