@@ -17,6 +17,8 @@ import {
   vtGroupCollapsedAt,
   vtGroupHeadCells,
   vtGroupRowCells,
+  vtGroupRowsHtml,
+  vtDeclLevels,
   TABLE_RUNTIME_SOURCE,
   TABLE_RUNTIME_SOURCE_GROUP_DECL,
   TABLE_RUNTIME_SOURCE_GROUP_SORT,
@@ -25,6 +27,7 @@ import {
 } from '@vergis/capabilities'
 import { VERGIS_VERSION_LABEL } from '../packages/capabilities/src/version'
 import { groupDeclOf } from '../packages/mira/src/compose'
+import { labelHiddenOf } from '../packages/capabilities/src/render-table'
 import { composePiece, parseSpec, validateSpec, type MiraSpec } from '@vergis/mira'
 import { CASOS, COLS, FILAS, SPEC_YAML } from './fixtures/table-jerarquia-golden'
 
@@ -93,7 +96,12 @@ describe('runtime · una variante; sin ella, los bytes de siempre', () => {
     expect(v).toContain('function vtGroupRowCells(')
     expect(v).toContain('payload.groupDecl')
     expect(v).toContain('state.groupLevels=gBy.slice(); resetGroups();') // «Limpiar todo» vuelve a lo declarado
-    expect(v).toContain('vt-group-foot')
+    expect(v).toContain('return vtGroupRowsHtml(rc, g, colLabel(node.field)')
+    expect(v).toContain('state.groupLevels = vtDeclLevels(s.groupLevels, gBy, gLabel);')
+    // la columna de rótulos no se ofrece en «Agrupar por»
+    expect(v).toContain('if(gLabel) groupFields = groupFields.filter(function(c){ return c.field!==gLabel; });')
+    // «Colapsar todo» cambia de modelo solo en las tablas que declaran algo; las demás, el de siempre
+    expect(v).toContain('if(gd||payload.groupStart){ state.gOpen=0; state.collapsed={}; } else collapseAll();')
     expect(() => new Function(v)).not.toThrow()
   })
   it('compone con el orden de grupos (C-1): el árbol que se pinta pasa por vtGroupSortTree', () => {
@@ -140,6 +148,79 @@ describe('vtGroupRowCells · el rótulo en la columna elegida', () => {
   it('sin filas, las columnas con total quedan vacías (cabecera de un grupo abierto con subtotal: foot)', () => {
     expect(vtGroupRowCells(cols, null, 0, 'X', 12, 0)).toBe('<td style="padding-left:12px">X</td><td></td><td></td>')
     expect(vtGroupRowCells(cols, null, 0, 'X', 12, -1)).toBe('<td style="padding-left:12px">X</td><td></td><td></td>')
+  })
+})
+
+// Lo que decide la conducta del runtime, medido sin DOM: qué fila lleva el número (`vtGroupRowsHtml`), con
+// qué niveles queda una vista guardada (`vtDeclLevels`) y qué columnas nacen ocultas (`labelHiddenOf`).
+// El arnés jsdom mide lo mismo en el navegador; estos casos lo llevan a CI.
+describe('vtGroupRowsHtml · la cabecera y la fila de cierre de un grupo', () => {
+  const rc = [
+    { field: 'cuenta', label: 'Cuenta' },
+    { field: 'real', format: 'int_0', align: 'right', total: 'sum' as const },
+  ]
+  const g = { key: 'Margen Bruto', count: 2, rows: [{ real: 1200 }, { real: -780 }] }
+  const filas = (h: string) => h.split('</tr>').filter(Boolean)
+  it('subtotal: foot y abierto → la cabecera sin número, el detalle y la fila de cierre con el subtotal', () => {
+    const h = vtGroupRowsHtml(rc, g, 'Nivel 1', 0, 'p', false, 0, 'cuenta', true, '<tr><td>HOJA</td></tr>')
+    const [head, hoja, cierre] = filas(h)
+    expect(head).toContain('class="vt-group-head"')
+    expect(head).not.toContain('vt-gtotal')
+    expect(hoja).toContain('HOJA')
+    expect(cierre).toContain('class="vt-group-foot" data-depth="0"')
+    expect(cierre).toContain('data-total-field="real">420</td>')
+  })
+  it('subtotal: foot y cerrado → el número vuelve a la cabecera, sin detalle ni fila de cierre', () => {
+    const h = vtGroupRowsHtml(rc, g, 'Nivel 1', 0, 'p', true, 0, 'cuenta', true, '')
+    expect(filas(h)).toHaveLength(1)
+    expect(h).toContain('data-total-field="real">420</td>')
+    expect(h).not.toContain('vt-group-foot')
+  })
+  it('subtotal: head → el número en la cabecera y sin fila de cierre', () => {
+    const h = vtGroupRowsHtml(rc, g, 'Nivel 1', 1, 'p', false, 0, 'cuenta', false, '<tr><td>HOJA</td></tr>')
+    expect(filas(h)[0]).toContain('data-total-field="real">420</td>')
+    expect(h).not.toContain('vt-group-foot')
+  })
+  it('con label: solo el valor, en la columna de rótulos, con la sangría de su profundidad', () => {
+    const h = vtGroupRowsHtml([{ field: 'codigo' }, ...rc], g, 'Nivel 1', 2, 'p', false, 0, 'cuenta', false, '')
+    expect(h).toContain('<td></td><td style="padding-left:48px"><span class="vt-gcaret">▾</span> Margen Bruto</td>')
+    expect(h).not.toContain('Nivel 1:')
+    expect(h).not.toContain('vt-gcount')
+  })
+  it('sin label: la cabecera de siempre, «Campo: valor (n)», escapada', () => {
+    const h = vtGroupRowsHtml(rc, { ...g, key: 'A<B' }, 'Nivel 1', 0, 'x"y', false, 1, '', false, '')
+    expect(h).toBe(
+      '<tr class="vt-group-head" data-depth="0" data-path="x&quot;y">' +
+        vtGroupHeadCells(rc, g.rows, 1, '<span class="vt-gcaret">▾</span> Nivel 1: A&lt;B <span class="vt-gcount">(2)</span>', 12) +
+        '</tr>',
+    )
+  })
+})
+
+describe('vtDeclLevels · los niveles de una vista guardada', () => {
+  it('una vista con niveles manda', () => {
+    expect(vtDeclLevels(['n2'], ['n1', 'n2'], 'cuenta')).toEqual(['n2'])
+  })
+  it('una vista sin niveles restaura los declarados (no deja la tabla plana)', () => {
+    expect(vtDeclLevels([], ['n1', 'n2'], 'cuenta')).toEqual(['n1', 'n2'])
+    expect(vtDeclLevels(undefined, ['n1'], '')).toEqual(['n1'])
+  })
+  it('la columna de rótulos nunca es nivel', () => {
+    expect(vtDeclLevels(['cuenta', 'n1'], ['n1', 'n2'], 'cuenta')).toEqual(['n1'])
+    expect(vtDeclLevels(['cuenta'], ['n1', 'n2'], 'cuenta')).toEqual(['n1', 'n2'])
+  })
+  it('sin jerarquía declarada, una vista sin niveles queda plana, como siempre', () => {
+    expect(vtDeclLevels([], [], '')).toEqual([])
+  })
+})
+
+describe('labelHiddenOf · qué columnas nacen ocultas', () => {
+  it('los niveles de by, nunca la columna de rótulos', () => {
+    expect([...labelHiddenOf(tabla({ by: ['n1', 'cuenta', 'n2'], label: 'cuenta' }))!]).toEqual(['n1', 'n2'])
+  })
+  it('sin label o sin by, ninguna', () => {
+    expect(labelHiddenOf(tabla({ by: ['n1'] }))).toBeUndefined()
+    expect(labelHiddenOf(tabla({ label: 'cuenta' }))).toBeUndefined()
   })
 })
 

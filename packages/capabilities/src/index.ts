@@ -49,6 +49,8 @@ export {
   vtGroupCollapsed,
   vtGroupCollapsedAt,
   vtGroupRowCells,
+  vtGroupRowsHtml,
+  vtDeclLevels,
   vtGroupSortTree,
   vtNorm,
   vtIsNumericCol,

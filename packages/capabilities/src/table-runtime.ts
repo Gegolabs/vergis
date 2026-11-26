@@ -907,6 +907,62 @@ export function vtGroupRowCells(
 }
 
 /**
+ * #45 · Las filas de UN grupo de la tabla jerárquica: su cabecera y, si está abierto, su detalle
+ * (`childHtml`, ya pintado por quien recorre el árbol) más la fila de cierre cuando `foot`.
+ *
+ * - `label` (la columna de rótulos) no vacío: el rótulo es solo el valor, sin «Campo:» ni «(n)», y va
+ *   en la columna `label` de `rc`; vacío: `Campo: valor (n)` en la primera columna sin total, como siempre.
+ * - `foot` (`subtotal: foot` con alguna columna que totaliza) y el grupo ABIERTO: la cabecera lleva solo
+ *   el rótulo y la fila de cierre `vt-group-foot`, al final del detalle, lleva rótulo y subtotales.
+ *   Cerrado, el número vuelve a la cabecera y no hay fila de cierre.
+ *
+ * Es la lógica que decide qué fila lleva el número, sacada del cableado para que se mida sin DOM.
+ * AUTOCONTENIDA salvo `vtGroupRowCells` (y lo que esta usa): viaja al browser vía `.toString()`.
+ */
+export function vtGroupRowsHtml(
+  rc: { field: string; label?: string; align?: string; format?: string; total?: 'sum' | 'avg' | 'count' | true; negative?: string }[],
+  g: { key: string; count: number; rows: Record<string, unknown>[] },
+  fieldLabel: string,
+  depth: number,
+  path: string,
+  collapsed: boolean,
+  nactions: number,
+  label: string,
+  foot: boolean,
+  childHtml: string,
+): string {
+  const esc = function (v: unknown): string {
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  }
+  let li = -1
+  if (label) for (let i = 0; i < rc.length; i++) if (rc[i].field === label) li = i
+  const name = label ? esc(g.key || '(vacío)') : esc(fieldLabel) + ': ' + esc(g.key || '(vacío)')
+  const caret = collapsed ? '▸' : '▾'
+  const labelHtml = '<span class="vt-gcaret">' + caret + '</span> ' + name + (label ? '' : ' <span class="vt-gcount">(' + g.count + ')</span>')
+  const pad = depth * 18 + 12
+  const conCierre = foot && !collapsed
+  const head = '<tr class="vt-group-head" data-depth="' + depth + '" data-path="' + esc(path) + '">' + vtGroupRowCells(rc, conCierre ? null : g.rows, nactions, labelHtml, pad, li) + '</tr>'
+  if (collapsed) return head
+  const tail = conCierre ? '<tr class="vt-group-foot" data-depth="' + depth + '">' + vtGroupRowCells(rc, g.rows, nactions, '<span class="vt-gcaret"></span> ' + name, pad, li) + '</tr>' : ''
+  return head + childHtml + tail
+}
+
+/**
+ * #45 · Los niveles con que queda la tabla al aplicar una vista guardada: los de la vista si trae
+ * alguno; si no, los declarados por el spec (`by`). Una vista sin niveles NO vuelve plana una tabla con
+ * jerarquía declarada. La columna de rótulos (`label`) nunca es nivel: se descarta si la vista la trae.
+ * AUTOCONTENIDA: viaja al browser vía `.toString()` en la variante de jerarquía declarada.
+ */
+export function vtDeclLevels(saved: unknown, by: string[], label: string): string[] {
+  const lv = Array.isArray(saved)
+    ? saved.filter(function (f) {
+        return typeof f === 'string' && f !== label
+      })
+    : []
+  return lv.length ? (lv as string[]) : by.slice()
+}
+
+/**
  * Agregado al pie de UNA tabla por columna (#314) — la ÚNICA implementación del cálculo: la usan el
  * render server-side (`renderTableFoot`) y el runtime del browser (viaja en `PURE_FNS` vía
  * `.toString()`), para que el pie servido y el pie recalculado tras un filtro no puedan divergir.
@@ -1814,6 +1870,11 @@ function groupSortGlue(glue: string): string {
  * - `subtotal: foot`: la cabecera de un grupo abierto lleva solo el rótulo y una fila de cierre
  *   (`vt-group-foot`) lleva el rótulo y los subtotales; cerrado, el número vuelve a la cabecera.
  */
+/** #45 · El cuerpo de cada grupo en `renderNodeTree`, del caret al `return`: lo reemplaza `vtGroupRowsHtml`. */
+const GROUP_BODY_FROM = `      var caret=collapsed?'▸':'▾';`
+const GROUP_BODY_TO = `return head + (collapsed ? '' : renderNodeTree(rc, g.child, depth+1, path+SEP));`
+const GROUP_BODY = DOM_GLUE.slice(DOM_GLUE.indexOf(GROUP_BODY_FROM), DOM_GLUE.indexOf(GROUP_BODY_TO) + GROUP_BODY_TO.length)
+
 const GROUP_DECL_PATCHES: [string, string][] = [
   [
     `var state = { sort:{field:'',dir:'asc'}, globalSearch:'', colSearch:{}, facets:{}, numFilters:{}, dateFilters:{}, groupLevels:[], collapsed:{} };`,
@@ -1826,6 +1887,8 @@ const GROUP_DECL_PATCHES: [string, string][] = [
   var gLabel = (gd && gd.label) ? gd.label : '';
   var gFoot = !!(gd && gd.subtotal==='foot');
   var gHasTotal = cols.some(function(c){ return !!c.total; });
+  /* la columna de rótulos no se ofrece como nivel: agrupar por ella la ocultaría y dejaría sin rótulo a la hoja */
+  if(gLabel) groupFields = groupFields.filter(function(c){ return c.field!==gLabel; });
   state.gOpen = gOpen0; state.groupLevels = gBy.slice();
   function resetGroups(){ state.gOpen = gOpen0; state.collapsed = {}; }
   function vtColIdx(rc, f){ for(var i=0;i<rc.length;i++){ if(rc[i].field===f) return i; } return -1; }
@@ -1847,14 +1910,14 @@ const GROUP_DECL_PATCHES: [string, string][] = [
   ],
   [
     `addEventListener('click', function(){ collapseAll(); render(); });`,
-    `addEventListener('click', function(){ state.gOpen=0; state.collapsed={}; render(); });`,
+    `addEventListener('click', function(){ if(gd||payload.groupStart){ state.gOpen=0; state.collapsed={}; } else collapseAll(); render(); });`,
   ],
   // «Limpiar todo» vuelve a lo declarado, no a plano.
   [`state.groupLevels=[]; state.collapsed={};`, `state.groupLevels=gBy.slice(); resetGroups();`],
   // Una vista guardada con niveles manda; una sin niveles deja los declarados.
   [
     `state.groupLevels = (s.groupLevels||[]).slice();`,
-    `state.groupLevels = (s.groupLevels && s.groupLevels.length) ? s.groupLevels.slice() : gBy.slice();`,
+    `state.groupLevels = vtDeclLevels(s.groupLevels, gBy, gLabel);`,
   ],
   [`    state.collapsed = {};\n    if(gs) gs.value = state.globalSearch;`, `    resetGroups();\n    if(gs) gs.value = state.globalSearch;`],
   // Ida y vuelta al detalle (#422): los niveles (aunque el lector los haya quitado todos) y el colapso vuelven como estaban.
@@ -1873,18 +1936,8 @@ const GROUP_DECL_PATCHES: [string, string][] = [
   ],
   [`var collapsed=!!state.collapsed[path];`, `var collapsed=vtGroupCollapsedAt(state.gOpen, state.collapsed, path, depth);`],
   [
-    `var labelHtml='<span class="vt-gcaret">'+caret+'</span> '+vtEsc(colLabel(node.field))+': '+vtEsc(g.key||'(vacío)')+' <span class="vt-gcount">('+g.count+')</span>';`,
-    `var gname=gLabel ? vtEsc(g.key||'(vacío)') : vtEsc(colLabel(node.field))+': '+vtEsc(g.key||'(vacío)');
-      var labelHtml='<span class="vt-gcaret">'+caret+'</span> '+gname+(gLabel ? '' : ' <span class="vt-gcount">('+g.count+')</span>');
-      var gfoot=gFoot && gHasTotal && !collapsed, gli=gLabel ? vtColIdx(rc, gLabel) : -1;`,
-  ],
-  [
-    `vtGroupHeadCells(rc, g.rows, nactions, labelHtml, depth*18+12)`,
-    `vtGroupRowCells(rc, gfoot ? null : g.rows, nactions, labelHtml, depth*18+12, gli)`,
-  ],
-  [
-    `return head + (collapsed ? '' : renderNodeTree(rc, g.child, depth+1, path+SEP));`,
-    `return head + (collapsed ? '' : renderNodeTree(rc, g.child, depth+1, path+SEP) + (gfoot ? '<tr class="vt-group-foot" data-depth="'+depth+'">'+vtGroupRowCells(rc, g.rows, nactions, '<span class="vt-gcaret"></span> '+gname, depth*18+12, gli)+'</tr>' : ''));`,
+    GROUP_BODY,
+    `return vtGroupRowsHtml(rc, g, colLabel(node.field), depth, path, collapsed, nactions, gLabel, gFoot && gHasTotal, collapsed ? '' : renderNodeTree(rc, g.child, depth+1, path+SEP));`,
   ],
   [`var rc = renderCols(), ncols = rc.length + nactions;`, `var rc = visCols(), ncols = rc.length + nactions; syncHidden();`],
   // La hoja muestra su rótulo con la sangría de su profundidad (todas las hojas cuelgan del último nivel).
@@ -1940,7 +1993,7 @@ export function tableRuntimeSource(
     glue = groupSortGlue(glue)
   }
   if (opts.groupDecl) {
-    fns.push(vtGroupCollapsedAt, vtGroupRowCells)
+    fns.push(vtGroupCollapsedAt, vtGroupRowCells, vtGroupRowsHtml, vtDeclLevels)
     glue = groupDeclGlue(glue)
   }
   return '(function(){\n' + fns.map((f) => f.toString()).join('\n') + '\n' + SAVED_VIEWS_JS + '\n' + glue + '\n})();'
