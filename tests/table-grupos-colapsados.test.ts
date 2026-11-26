@@ -224,7 +224,9 @@ delivery: { render: [{ format: html, target: web }] }
   it('group que no es un mapa, o con otra llave, se rechaza', () => {
     expect(codigo(spec(', group: collapsed'))).toBe('table-group-invalid')
     expect(codigo(spec(', group: [collapsed]'))).toBe('table-group-invalid')
-    expect(codigo(spec(', group: { start: collapsed, by: area }'))).toBe('table-group-invalid')
+    expect(codigo(spec(', group: { start: collapsed, sort: area }'))).toBe('table-group-invalid')
+    // #45 · `by` ya es una llave de `group`: su forma la valida su propia regla.
+    expect(codigo(spec(', group: { start: collapsed, by: area }'))).toBe('table-group-by-invalid')
   })
   it('collapsed en una tabla con interactive: false no tendría efecto: se rechaza', () => {
     expect(codigo(spec(', interactive: false, group: { start: collapsed }'))).toBe('table-group-static')

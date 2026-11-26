@@ -1099,47 +1099,185 @@ function validateTones(col: unknown, path: string): void {
 /** #451 · Vocabulario CERRADO de cómo nacen los grupos al agrupar una tabla. */
 export const TABLE_GROUP_STARTS: readonly string[] = ['collapsed', 'expanded']
 
+/** #45 · Las llaves que admite `table.group`. */
+export const TABLE_GROUP_KEYS: readonly string[] = ['start', 'by', 'label', 'open', 'subtotal']
+/** #45 · Vocabulario CERRADO de dónde va el subtotal de un grupo. */
+export const TABLE_GROUP_SUBTOTALS: readonly string[] = ['head', 'foot']
+
 /**
- * #451 · `table.group: { start: collapsed | expanded }` — cómo nacen los grupos cuando el lector agrupa
- * desde la bandeja. Un valor desconocido o una llave que no existe no pueden pasar en silencio (el autor
- * creería haber pedido algo que el render ignora), y tampoco `start: collapsed` en una tabla con
- * `interactive: false`: la tabla estática no agrupa, así que la opción no tendría efecto.
+ * `table.group` — cómo se agrupa una tabla interactiva. Nada de esto puede pasar en silencio, porque el
+ * autor creería haber pedido algo que el render ignora.
+ *
+ * - `start: collapsed | expanded` (#451): cómo nacen los grupos.
+ * - `by: [campo, …]` (#45): los niveles con que abre la tabla. Cada campo es una columna de la tabla y
+ *   se puede agrupar por ella (no declara `groupBy: false`); sin repetidos.
+ * - `label: campo` (#45): la columna única de rótulos. Es una columna de la tabla, no es un nivel de
+ *   `by` y no totaliza (su celda en la cabecera del grupo es el rótulo, no un número).
+ * - `open: <n | 'all'>` (#45): hasta qué profundidad nacen abiertos los grupos. Es la forma general de
+ *   `start`, así que declarar las dos es ambiguo y se rechaza.
+ * - `subtotal: head | foot` (#45): el subtotal en la cabecera del grupo o en una fila de cierre.
+ *
+ * Con `interactive: false` todo eso se rechaza (salvo `start: expanded`, el defecto, por compatibilidad):
+ * la tabla estática no agrupa.
  */
 function validateTableGroup(table: unknown, path: string): void {
   const t = table as Record<string, unknown>
   const group = t['group']
   if (group == null) return
-  if (typeof group !== 'object' || Array.isArray(group) || Object.keys(group).some((k) => k !== 'start')) {
-    throw new VergisError({
-      error: 'mira/spec-invalid',
-      code: 'table-group-invalid',
-      path: `${path}.group`,
-      value: group as never,
-      message: `La tabla declara 'group' con una forma que no se conoce: se espera un mapa con 'start'.`,
-      remediation: `Escribir 'group: { start: collapsed }' (o 'expanded', el defecto). No hay otras llaves en 'group'.`,
-    })
+  const fail = (code: string, sub: string, value: unknown, message: string, remediation: string): never => {
+    throw new VergisError({ error: 'mira/spec-invalid', code, path: `${path}.group${sub}`, value: value as never, message, remediation })
   }
-  const start = (group as Record<string, unknown>)['start']
-  if (start == null) return
-  if (typeof start !== 'string' || !TABLE_GROUP_STARTS.includes(start)) {
-    throw new VergisError({
-      error: 'mira/spec-invalid',
-      code: 'table-group-start-unknown',
-      path: `${path}.group.start`,
-      value: start as never,
-      message: `La tabla declara 'group.start: ${String(start)}', que no es una forma de partir de los grupos.`,
-      remediation: `Usar uno de: ${TABLE_GROUP_STARTS.join(', ')}.`,
-    })
+  if (typeof group !== 'object' || Array.isArray(group) || Object.keys(group).some((k) => !TABLE_GROUP_KEYS.includes(k))) {
+    fail(
+      'table-group-invalid',
+      '',
+      group,
+      `La tabla declara 'group' con una forma que no se conoce: se espera un mapa con ${TABLE_GROUP_KEYS.map((k) => `'${k}'`).join(', ')}.`,
+      `Escribir p.ej. 'group: { by: [nivel1, nivel2], label: cuenta, open: 1 }'. No hay otras llaves en 'group'.`,
+    )
   }
-  if (start === 'collapsed' && t['interactive'] === false) {
-    throw new VergisError({
-      error: 'mira/spec-invalid',
-      code: 'table-group-static',
-      path: `${path}.group.start`,
-      value: start as never,
-      message: `La tabla declara 'group.start: collapsed' e 'interactive: false': la tabla estática no agrupa, así que la opción no tendría efecto.`,
-      remediation: `Quitar 'group' o quitar 'interactive: false'.`,
-    })
+  const g = group as Record<string, unknown>
+  const start = g['start']
+  if (start != null && (typeof start !== 'string' || !TABLE_GROUP_STARTS.includes(start))) {
+    fail(
+      'table-group-start-unknown',
+      '.start',
+      start,
+      `La tabla declara 'group.start: ${String(start)}', que no es una forma de partir de los grupos.`,
+      `Usar uno de: ${TABLE_GROUP_STARTS.join(', ')}.`,
+    )
+  }
+  const estatica = t['interactive'] === false
+  if (start === 'collapsed' && estatica) {
+    fail(
+      'table-group-static',
+      '.start',
+      start,
+      `La tabla declara 'group.start: collapsed' e 'interactive: false': la tabla estática no agrupa, así que la opción no tendría efecto.`,
+      `Quitar 'group' o quitar 'interactive: false'.`,
+    )
+  }
+  for (const k of ['by', 'label', 'open', 'subtotal']) {
+    if (g[k] != null && estatica) {
+      fail(
+        'table-group-static',
+        `.${k}`,
+        g[k],
+        `La tabla declara 'group.${k}' e 'interactive: false': la tabla estática no agrupa, así que la opción no tendría efecto.`,
+        `Quitar 'group.${k}' o quitar 'interactive: false'.`,
+      )
+    }
+  }
+  const columns = Array.isArray(t['columns']) ? (t['columns'] as unknown[]) : []
+  const colOf = (f: string) =>
+    columns.find((c) => c != null && typeof c === 'object' && (c as Record<string, unknown>)['field'] === f) as Record<string, unknown> | undefined
+  const fieldsTxt = columns.map((c) => String((c as Record<string, unknown> | null)?.['field'] ?? '')).filter(Boolean).join(', ')
+
+  const by = g['by']
+  const levels: string[] = []
+  if (by != null) {
+    if (!Array.isArray(by) || by.length === 0 || by.some((f) => typeof f !== 'string' || f.trim() === '')) {
+      fail(
+        'table-group-by-invalid',
+        '.by',
+        by,
+        `La tabla declara 'group.by' que no es una lista de campos.`,
+        `Escribir 'group.by: [campo, …]' con al menos un campo de 'columns', en el orden de anidamiento.`,
+      )
+    }
+    for (const [i, f] of (by as string[]).entries()) {
+      if (levels.includes(f)) {
+        fail('table-group-by-invalid', `.by[${i}]`, f, `La tabla declara '${f}' dos veces en 'group.by'.`, `Dejar cada nivel una sola vez.`)
+      }
+      const col = colOf(f)
+      if (!col) {
+        fail(
+          'table-group-by-unknown',
+          `.by[${i}]`,
+          f,
+          `La tabla agrupa por '${f}' en 'group.by', pero '${f}' no es una columna de la tabla.`,
+          `Agregar '${f}' a 'columns' (con 'label: cuenta' se oculta igual) o corregir el nombre. Columnas: ${fieldsTxt || '(ninguna)'}.`,
+        )
+      }
+      if (col!['groupBy'] === false) {
+        fail(
+          'table-group-by-ungroupable',
+          `.by[${i}]`,
+          f,
+          `La tabla agrupa por '${f}' en 'group.by', pero la columna declara 'groupBy: false'.`,
+          `Quitar 'groupBy: false' de la columna o quitar '${f}' de 'group.by'.`,
+        )
+      }
+      levels.push(f)
+    }
+  }
+
+  const label = g['label']
+  if (label != null) {
+    if (typeof label !== 'string' || label.trim() === '') {
+      fail('table-group-label-invalid', '.label', label, `La tabla declara 'group.label' que no es el nombre de un campo.`, `Escribir 'group.label: <columna de rótulos>' (p.ej. 'cuenta').`)
+    }
+    const col = colOf(label as string)
+    if (!col) {
+      fail(
+        'table-group-label-unknown',
+        '.label',
+        label,
+        `La tabla declara 'group.label: ${String(label)}', pero no es una columna de la tabla.`,
+        `Usar una de: ${fieldsTxt || '(ninguna)'}.`,
+      )
+    }
+    if (levels.includes(label as string)) {
+      fail(
+        'table-group-label-level',
+        '.label',
+        label,
+        `La tabla declara '${String(label)}' como rótulo y como nivel de 'group.by': los niveles se ocultan con 'label', así que el rótulo desaparecería.`,
+        `El rótulo es la columna de la hoja (p.ej. la cuenta), no un nivel: quitarlo de 'group.by' o elegir otra columna.`,
+      )
+    }
+    if (col!['total'] != null && col!['total'] !== false) {
+      fail(
+        'table-group-label-total',
+        '.label',
+        label,
+        `La columna de rótulos '${String(label)}' declara 'total': en la cabecera de cada grupo esa celda lleva el rótulo, así que su subtotal no se vería.`,
+        `Quitar 'total' de '${String(label)}' o elegir otra columna de rótulos.`,
+      )
+    }
+  }
+
+  const open = g['open']
+  if (open != null) {
+    if (start != null) {
+      fail(
+        'table-group-start-open',
+        '.open',
+        open,
+        `La tabla declara 'group.start' y 'group.open' a la vez: 'open' es la forma general de 'start', y las dos juntas pueden contradecirse.`,
+        `Dejar solo 'open' ('start: collapsed' equivale a 'open: 0' y 'start: expanded' a 'open: all').`,
+      )
+    }
+    if (!(open === 'all' || (typeof open === 'number' && Number.isInteger(open) && open >= 0))) {
+      fail(
+        'table-group-open-invalid',
+        '.open',
+        open,
+        `La tabla declara 'group.open: ${String(open)}', que no es una profundidad.`,
+        `Usar un entero ≥ 0 (los grupos de profundidad menor nacen abiertos; 0 = todo cerrado) o 'all' (todo abierto).`,
+      )
+    }
+  }
+
+  const subtotal = g['subtotal']
+  if (subtotal != null && (typeof subtotal !== 'string' || !TABLE_GROUP_SUBTOTALS.includes(subtotal))) {
+    fail(
+      'table-group-subtotal-unknown',
+      '.subtotal',
+      subtotal,
+      `La tabla declara 'group.subtotal: ${String(subtotal)}', que no es una posición del subtotal.`,
+      `Usar uno de: ${TABLE_GROUP_SUBTOTALS.join(', ')} ('head', el defecto, lo pone en la cabecera del grupo).`,
+    )
   }
 }
 

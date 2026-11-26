@@ -844,6 +844,69 @@ export function vtGroupCollapsed(collapsedByDefault: boolean, flips: Record<stri
 }
 
 /**
+ * #45 · ¿Está colapsado el grupo `path`, de profundidad `depth`? Generaliza `vtGroupCollapsed` (#451) a
+ * «abre hasta el nivel N»: el DEFECTO de un grupo es cerrado si su profundidad es ≥ `openDepth`, y
+ * `flips` guarda las rutas que el lector invirtió con un clic. `openDepth = 0` es todo cerrado (el
+ * `start: collapsed` de #451); un número mayor que cualquier profundidad es todo abierto.
+ * AUTOCONTENIDA: viaja al browser vía `.toString()` en la variante de jerarquía declarada.
+ */
+export function vtGroupCollapsedAt(openDepth: number, flips: Record<string, unknown>, path: string, depth: number): boolean {
+  const flipped = !!(flips && flips[path])
+  const byDefault = depth >= openDepth
+  return byDefault ? !flipped : flipped
+}
+
+/**
+ * #45 · Celdas de una fila de grupo —cabecera o fila de cierre— con el rótulo en una columna ELEGIDA.
+ *
+ * - `labelIdx < 0` y `rows` presente: es exactamente `vtGroupHeadCells` (la cabecera de siempre, con el
+ *   rótulo en la primera columna sin total). Una tabla sin `label` no cambia ni un byte de su cabecera.
+ * - `labelIdx ≥ 0`: el rótulo va en esa columna (la de `label`), una celda por columna.
+ * - `rows = null`: las columnas con total quedan VACÍAS (la cabecera de un grupo abierto con
+ *   `subtotal: foot`, cuyo número va en la fila de cierre).
+ *
+ * AUTOCONTENIDA salvo `vtGroupHeadCells`, `vtTotals`, `vtFormat` y `vtNegCls` (en `PURE_FNS`).
+ */
+export function vtGroupRowCells(
+  cols: { field: string; label?: string; align?: string; format?: string; total?: 'sum' | 'avg' | 'count' | true; negative?: string }[],
+  rows: Record<string, unknown>[] | null,
+  nactions: number,
+  labelHtml: string,
+  padPx: number,
+  labelIdx: number,
+): string {
+  if (labelIdx < 0 && rows) return vtGroupHeadCells(cols, rows, nactions, labelHtml, padPx)
+  let li = labelIdx
+  if (li < 0) {
+    for (let i = 0; i < cols.length; i++)
+      if (cols[i] && !cols[i].total) {
+        li = i
+        break
+      }
+    if (li < 0) li = 0
+  }
+  const tot: Record<string, number | null> = rows ? vtTotals(cols, rows) : {}
+  let out = ''
+  for (let i = 0; i < cols.length; i++) {
+    const c = cols[i]
+    if (i === li) {
+      out += '<td style="padding-left:' + padPx + 'px">' + labelHtml + '</td>'
+      continue
+    }
+    if (c && c.total && rows) {
+      const v = tot[c.field]
+      const field = String(c.field).replace(/"/g, '&quot;')
+      const txt = v == null ? '—' : vtFormat(v, c.format)
+      out += '<td class="align-' + (c.align || 'left') + ' vt-gtotal' + vtNegCls(c.negative, txt, v) + '" data-total-field="' + field + '">' + txt + '</td>'
+    } else {
+      out += '<td></td>'
+    }
+  }
+  for (let a = 0; a < nactions; a++) out += '<td class="vt-actions"></td>'
+  return out
+}
+
+/**
  * Agregado al pie de UNA tabla por columna (#314) — la ÚNICA implementación del cálculo: la usan el
  * render server-side (`renderTableFoot`) y el runtime del browser (viaja en `PURE_FNS` vía
  * `.toString()`), para que el pie servido y el pie recalculado tras un filtro no puedan divergir.
@@ -1733,6 +1796,121 @@ function groupSortGlue(glue: string): string {
   return glue.replace(from, () => to)
 }
 
+/**
+ * #45 · Los puntos del cableado que cambian cuando un documento trae alguna tabla con jerarquía DECLARADA
+ * (`group.by` · `label` · `open` · `subtotal`, que viajan en `payload.groupDecl`). Cada texto de siempre
+ * aparece EXACTAMENTE una vez en `DOM_GLUE` (lo exige `groupDeclGlue` al cargar el módulo).
+ *
+ * El modelo del colapso generaliza el de #451: `state.gOpen` es la profundidad hasta la que los grupos
+ * nacen abiertos (`vtGroupCollapsedAt`) y `state.collapsed` son las rutas que el lector invirtió. Una
+ * tabla del mismo documento sin `groupDecl` parte con `gOpen` según su `groupStart` (#451: `collapsed` =
+ * 0) o todo abierto, sin niveles y sin rótulo único, que es su conducta de siempre. Por eso esta variante
+ * REEMPLAZA a la de #451 cuando las dos se piden: sus parches tocan las mismas anclas.
+ *
+ * - Niveles: la tabla abre con `groupDecl.by`; «Limpiar todo» vuelve a ellos; una vista guardada con
+ *   niveles manda; el regreso del detalle (#422) restituye los niveles y el colapso tal como estaban.
+ * - Rótulo único (`label`): las columnas que son niveles vigentes se ocultan (cabecera, celdas y pie),
+ *   la cabecera de grupo muestra solo el valor y la celda `label` de cada hoja lleva la sangría.
+ * - `subtotal: foot`: la cabecera de un grupo abierto lleva solo el rótulo y una fila de cierre
+ *   (`vt-group-foot`) lleva el rótulo y los subtotales; cerrado, el número vuelve a la cabecera.
+ */
+const GROUP_DECL_PATCHES: [string, string][] = [
+  [
+    `var state = { sort:{field:'',dir:'asc'}, globalSearch:'', colSearch:{}, facets:{}, numFilters:{}, dateFilters:{}, groupLevels:[], collapsed:{} };`,
+    `var state = { sort:{field:'',dir:'asc'}, globalSearch:'', colSearch:{}, facets:{}, numFilters:{}, dateFilters:{}, groupLevels:[], collapsed:{} };
+  /* #45 · jerarquía declarada. gOpen0 = profundidad hasta la que los grupos nacen abiertos (1e9 = todos;
+     #451 start: collapsed = 0). gBy = niveles declarados. gLabel = columna única de rótulos. */
+  var gd = payload.groupDecl || null;
+  var gBy = (gd && gd.by) ? gd.by.filter(function(f){ return cols.some(function(c){ return c.field===f; }); }) : [];
+  var gOpen0 = gd ? ((gd.open==null || gd.open==='all') ? 1e9 : (+gd.open)) : (payload.groupStart==='collapsed' ? 0 : 1e9);
+  var gLabel = (gd && gd.label) ? gd.label : '';
+  var gFoot = !!(gd && gd.subtotal==='foot');
+  var gHasTotal = cols.some(function(c){ return !!c.total; });
+  state.gOpen = gOpen0; state.groupLevels = gBy.slice();
+  function resetGroups(){ state.gOpen = gOpen0; state.collapsed = {}; }
+  function vtColIdx(rc, f){ for(var i=0;i<rc.length;i++){ if(rc[i].field===f) return i; } return -1; }
+  function visCols(){ return gLabel ? cols.filter(function(c){ return state.groupLevels.indexOf(c.field)===-1; }) : cols; }
+  function syncHidden(){
+    if(!gLabel) return;
+    var ths=root.querySelectorAll('thead tr.vt-head-row > th'), fts=totEl ? totEl.children : [];
+    for(var i=0;i<cols.length;i++){ var h=state.groupLevels.indexOf(cols[i].field)!==-1; if(ths[i]) ths[i].hidden=h; if(fts[i]) fts[i].hidden=h; }
+  }`,
+  ],
+  [`state.groupLevels.push(addSel.value); state.collapsed={};`, `state.groupLevels.push(addSel.value); resetGroups();`],
+  [
+    `state.groupLevels=state.groupLevels.filter(function(x){return x!==f;}); state.collapsed={};`,
+    `state.groupLevels=state.groupLevels.filter(function(x){return x!==f;}); resetGroups();`,
+  ],
+  [
+    `addEventListener('click', function(){ state.collapsed={}; render(); });`,
+    `addEventListener('click', function(){ state.gOpen=1e9; state.collapsed={}; render(); });`,
+  ],
+  [
+    `addEventListener('click', function(){ collapseAll(); render(); });`,
+    `addEventListener('click', function(){ state.gOpen=0; state.collapsed={}; render(); });`,
+  ],
+  // «Limpiar todo» vuelve a lo declarado, no a plano.
+  [`state.groupLevels=[]; state.collapsed={};`, `state.groupLevels=gBy.slice(); resetGroups();`],
+  // Una vista guardada con niveles manda; una sin niveles deja los declarados.
+  [
+    `state.groupLevels = (s.groupLevels||[]).slice();`,
+    `state.groupLevels = (s.groupLevels && s.groupLevels.length) ? s.groupLevels.slice() : gBy.slice();`,
+  ],
+  [`    state.collapsed = {};\n    if(gs) gs.value = state.globalSearch;`, `    resetGroups();\n    if(gs) gs.value = state.globalSearch;`],
+  // Ida y vuelta al detalle (#422): los niveles (aunque el lector los haya quitado todos) y el colapso vuelven como estaban.
+  [
+    `JSON.stringify({ s: snapshot(), y: window.scrollY, t: sb ? sb.scrollTop : 0 })`,
+    `JSON.stringify({ s: snapshot(), y: window.scrollY, t: sb ? sb.scrollTop : 0, g: { o: state.gOpen, c: state.collapsed } })`,
+  ],
+  [
+    `if(saved && saved.s){ applySnapshot(saved.s);`,
+    `if(saved && saved.s){ applySnapshot(saved.s); if(saved.g && typeof saved.g.o==='number'){ state.groupLevels=(saved.s.groupLevels||[]).slice(); state.gOpen=saved.g.o; state.collapsed=saved.g.c||{}; renderGroupUI(); render(); }`,
+  ],
+  // La fila de cierre no se selecciona (como la cabecera).
+  [
+    `if(tr.classList.contains('vt-group-head') || tr.classList.contains('vt-empty')) return;`,
+    `if(tr.classList.contains('vt-group-head') || tr.classList.contains('vt-group-foot') || tr.classList.contains('vt-empty')) return;`,
+  ],
+  [`var collapsed=!!state.collapsed[path];`, `var collapsed=vtGroupCollapsedAt(state.gOpen, state.collapsed, path, depth);`],
+  [
+    `var labelHtml='<span class="vt-gcaret">'+caret+'</span> '+vtEsc(colLabel(node.field))+': '+vtEsc(g.key||'(vacío)')+' <span class="vt-gcount">('+g.count+')</span>';`,
+    `var gname=gLabel ? vtEsc(g.key||'(vacío)') : vtEsc(colLabel(node.field))+': '+vtEsc(g.key||'(vacío)');
+      var labelHtml='<span class="vt-gcaret">'+caret+'</span> '+gname+(gLabel ? '' : ' <span class="vt-gcount">('+g.count+')</span>');
+      var gfoot=gFoot && gHasTotal && !collapsed, gli=gLabel ? vtColIdx(rc, gLabel) : -1;`,
+  ],
+  [
+    `vtGroupHeadCells(rc, g.rows, nactions, labelHtml, depth*18+12)`,
+    `vtGroupRowCells(rc, gfoot ? null : g.rows, nactions, labelHtml, depth*18+12, gli)`,
+  ],
+  [
+    `return head + (collapsed ? '' : renderNodeTree(rc, g.child, depth+1, path+SEP));`,
+    `return head + (collapsed ? '' : renderNodeTree(rc, g.child, depth+1, path+SEP) + (gfoot ? '<tr class="vt-group-foot" data-depth="'+depth+'">'+vtGroupRowCells(rc, g.rows, nactions, '<span class="vt-gcaret"></span> '+gname, depth*18+12, gli)+'</tr>' : ''));`,
+  ],
+  [`var rc = renderCols(), ncols = rc.length + nactions;`, `var rc = visCols(), ncols = rc.length + nactions; syncHidden();`],
+  // La hoja muestra su rótulo con la sangría de su profundidad (todas las hojas cuelgan del último nivel).
+  [
+    `    if(footEl) footEl.textContent = view.length`,
+    `    if(gLabel && state.groupLevels.length){
+      var lix=vtColIdx(rc, gLabel), lpad=(state.groupLevels.length*18+12)+'px';
+      if(lix>=0) Array.prototype.forEach.call(tbody.querySelectorAll('tr:not(.vt-group-head):not(.vt-group-foot):not(.vt-empty)'), function(tr){ var td=tr.children[lix]; if(td) td.style.paddingLeft=lpad; });
+    }
+    if(footEl) footEl.textContent = view.length`,
+  ],
+  // El contador de la bandeja cuenta la agrupación solo si el lector se apartó de la declarada.
+  [`if(state.groupLevels.length) n++;`, `if(state.groupLevels.join(SEP)!==gBy.join(SEP)) n++;`],
+]
+
+/** #45 · Aplica los parches de la jerarquía declarada; cada ancla debe calzar exactamente una vez. */
+function groupDeclGlue(glue: string): string {
+  let out = glue
+  for (const [from, to] of GROUP_DECL_PATCHES) {
+    const n = out.split(from).length - 1
+    if (n !== 1) throw new Error(`#45 · el ancla del cableado aparece ${n} veces (se esperaba 1): ${from.slice(0, 80)}`)
+    out = out.replace(from, () => to)
+  }
+  return out
+}
+
 /** #480 · El runtime de un documento con alguna tabla que ordena sus grupos por un campo (sin otras variantes). */
 export const TABLE_RUNTIME_SOURCE_GROUP_SORT: string = tableRuntimeSource({ groupSort: true })
 
@@ -1742,14 +1920,18 @@ export const TABLE_RUNTIME_SOURCE_GROUP_SORT: string = tableRuntimeSource({ grou
  * capacidad agrega sus funciones al final de las puras y parcha su parte del cableado, así un
  * documento sin ella no recibe ni un byte suyo.
  */
-export function tableRuntimeSource(opts: { tones?: boolean; groupsCollapsed?: boolean; groupSort?: boolean } = {}): string {
+export function tableRuntimeSource(
+  opts: { tones?: boolean; groupsCollapsed?: boolean; groupSort?: boolean; groupDecl?: boolean } = {},
+): string {
   const fns: { toString(): string }[] = [...PURE_FNS]
   let glue = DOM_GLUE
   if (opts.tones) {
     fns.push(vtToneKey, vtToneCls)
     glue = glue.replace(VT_CELL, () => VT_CELL_TONES)
   }
-  if (opts.groupsCollapsed) {
+  // #45 · la jerarquía declarada subsume a #451 (lee `groupStart` de las tablas que solo declaran eso):
+  // las dos tocan las mismas anclas, así que con las dos pedidas va solo la de #45.
+  if (opts.groupsCollapsed && !opts.groupDecl) {
     fns.push(vtGroupCollapsed)
     glue = groupsCollapsedGlue(glue)
   }
@@ -1757,8 +1939,15 @@ export function tableRuntimeSource(opts: { tones?: boolean; groupsCollapsed?: bo
     fns.push(vtGroupSortTree)
     glue = groupSortGlue(glue)
   }
+  if (opts.groupDecl) {
+    fns.push(vtGroupCollapsedAt, vtGroupRowCells)
+    glue = groupDeclGlue(glue)
+  }
   return '(function(){\n' + fns.map((f) => f.toString()).join('\n') + '\n' + SAVED_VIEWS_JS + '\n' + glue + '\n})();'
 }
+
+/** #45 · El runtime de un documento con alguna tabla con jerarquía declarada (sin otras variantes). */
+export const TABLE_RUNTIME_SOURCE_GROUP_DECL: string = tableRuntimeSource({ groupDecl: true })
 
 /** #451 · El runtime de un documento con alguna tabla que parte con los grupos colapsados (sin tonos). */
 export const TABLE_RUNTIME_SOURCE_GROUPS_COLLAPSED: string = tableRuntimeSource({ groupsCollapsed: true })
