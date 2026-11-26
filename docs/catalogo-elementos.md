@@ -574,10 +574,10 @@ declarar que nazcan **colapsados**:
   cambian el defecto vigente hasta que el lector agregue o quite un nivel, que vuelve al declarado.
 - **Ir al detalle y volver** (#422) conserva los grupos que el lector tenía abiertos.
 - **No agrupa la tabla por sí sola:** la tabla se sirve plana como siempre; agrupar sigue siendo un
-  acto del lector. Tampoco toca las vistas guardadas, que no guardan qué grupos estaban abiertos.
+  acto del lector, salvo que el spec declare los niveles con `group.by` (§4·terdecies). Tampoco toca las vistas guardadas, que no guardan qué grupos estaban abiertos.
 - `start` es `collapsed` o `expanded` (el defecto). Otro valor rechaza la spec
   (`table-group-start-unknown`), igual que un `group` que no es un mapa o trae otra llave
-  (`table-group-invalid`) y `start: collapsed` en una tabla con `interactive: false`, que no agrupa
+  (`table-group-invalid`; las llaves de `group` son `start`, `by`, `label`, `open` y `subtotal`) y `start: collapsed` en una tabla con `interactive: false`, que no agrupa
   (`table-group-static`). En papel la opción no tiene efecto.
 - **Sin `group`, nada cambia:** ni el payload de la tabla ni el runtime llevan un byte de esta
   capacidad.
@@ -626,6 +626,82 @@ valor, si el **dueño del PI** lo fija desde la bandeja (hasta dos por PI). No e
 ni se declara en él: dónde se ve un filtro es forma, y la decide el dueño en el gobierno del PI. La
 bandeja sigue teniendo todos los filtros, y el fijado es el mismo filtro (un solo estado en la URL).
 Mecánica, bordes y móvil: [`superficie-de-estado.md` §3·ter](superficie-de-estado.md). `CAP-234`.
+
+## 4·terdecies · Tabla jerárquica declarada en el spec (`group.by` · `label` · `open` · `subtotal`)
+
+Una tabla puede **abrir ya agrupada**, con la forma de un estado de resultados: una sola columna de
+rótulos con sangría, cada subtotal arriba (o abajo) de su detalle y cada nivel colapsable. El spec lo
+declara; el lector no lo arma. `CAP-235`.
+
+```yaml
+- table:
+    data: data.eerr
+    group:
+      by: [nivel1, nivel2, subgrupo]   # niveles con que abre, en orden de anidamiento
+      label: cuenta                    # una sola columna de rótulos
+      open: 1                          # abre el primer nivel; el resto nace cerrado
+      subtotal: head                   # head (defecto) | foot
+    columns:
+      - { field: nivel1, label: "Nivel 1", sortBy: nivel1_orden }
+      - { field: nivel2, label: "Nivel 2", sortBy: nivel2_orden }
+      - { field: subgrupo, label: "Subgrupo", sortBy: subgrupo_orden }
+      - { field: cuenta, label: "Cuenta" }
+      - { field: real_mes, label: "Real", format: int_0, align: right, total: sum }
+      - { field: ppto_mes, label: "Ppto", format: int_0, align: right, total: sum }
+      - { field: desv_mes, label: "Desv", format: int_0, align: right, total: sum }
+    drillthrough:
+      - { to: movimientos, by: codigo_cuenta, label: "Movimientos" }
+```
+
+Con ese spec la tabla abre así (cifras ilustrativas; los subtotales son la suma de sus cuentas, así que
+el signo tiene que venir en el dato):
+
+```
+Cuenta                              Real    Ppto   Desv
+▾ Margen Bruto                       420     510    −90
+   ▸ Ingresos por Ventas           1.900   2.000   −100
+   ▸ Costo de Ventas              −1.480  −1.490     10
+▾ Gastos Operacionales              −800    −760    −40
+   ▸ Administración                 −800    −760    −40
+Total                               −380    −250   −130
+```
+
+- **`by`: la tabla abre agrupada** por esos campos, en ese orden y con los subtotales de las columnas
+  que declaran `total` (§ subtotal por grupo, `CAP-193`). El lector puede cambiar o quitar niveles en
+  la bandeja, como siempre. **«Limpiar todo» vuelve a lo declarado**, no a plano. Una **vista guardada
+  con niveles** manda sobre lo declarado (una sin niveles deja los declarados), y **el regreso del
+  detalle** (#422) restituye los niveles y los grupos abiertos que el lector tenía. Con `sortBy` en las
+  columnas de nivel (§4·undecies), la tabla abre en el orden del campo oculto, no en el alfabético. La
+  agrupación declarada no cuenta como filtro activo en la uña de la bandeja; sí cuenta si el lector se
+  aparta de ella.
+- **`label`: una sola columna de rótulos.** Las columnas que son niveles de agrupación se ocultan
+  (cabecera, celdas y pie); si el lector quita un nivel, su columna vuelve a verse. La cabecera de cada
+  grupo muestra solo el valor —sin «Campo:» ni el conteo «(n)»—, en la columna de rótulos y con la
+  sangría de su profundidad, y cada hoja muestra en esa columna su campo `label` con la sangría de la
+  suya. El rótulo «Total» del pie va en esa misma columna. **Sin `label`**, la cabecera de grupo es la
+  de siempre (`Campo: valor (n)`) y ninguna columna se oculta.
+- **`open`: hasta qué profundidad nacen abiertos los grupos.** Los de profundidad menor que `open`
+  nacen abiertos y el resto cerrados: `0` es todo cerrado y `'all'` todo abierto (el defecto). Es la
+  forma general de `start` (§4·decies): `start: collapsed` equivale a `open: 0` y `start: expanded` a
+  `open: 'all'`. Un clic en la cabecera abre o cierra el grupo; «Expandir todo» y «Colapsar todo»
+  siguen en la bandeja.
+- **`subtotal`: dónde va el número.** `head` (el defecto) lo pone en la cabecera del grupo. `foot`
+  deja en la cabecera de un grupo abierto solo el rótulo y agrega, al final de su detalle, una fila de
+  cierre con el rótulo y los subtotales; con el grupo cerrado, el número vuelve a la cabecera. Sin
+  columnas con `total`, `foot` no agrega filas.
+- **El drill sigue saliendo de la hoja**, no de la fila de grupo.
+- **Papel, PDF y CSV no cambian:** se imprimen y se exportan planos, con todas sus columnas. La
+  jerarquía en papel y en la exportación es otra capacidad.
+- **Validación.** Cada campo de `by` es una columna de la tabla, sin repetidos y sin
+  `groupBy: false` (`table-group-by-invalid`, `table-group-by-unknown`,
+  `table-group-by-ungroupable`). `label` es una columna de la tabla (`table-group-label-invalid`,
+  `table-group-label-unknown`), no es un nivel de `by` (`table-group-label-level`) y no declara
+  `total` (`table-group-label-total`). `open` es un entero ≥ 0 o `all` (`table-group-open-invalid`),
+  y declararlo junto con `start` es ambiguo (`table-group-start-open`). `subtotal` es `head` o `foot`
+  (`table-group-subtotal-unknown`). Cualquiera de las cuatro con `interactive: false` rechaza la spec
+  (`table-group-static`): la tabla estática no agrupa.
+- **Sin estas llaves, nada cambia:** ni el HTML de la tabla, ni su payload, ni el runtime llevan un
+  byte de esta capacidad.
 
 ## 5 · El resto del catálogo: diseñado, no construido
 
