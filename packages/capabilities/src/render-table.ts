@@ -79,8 +79,13 @@ export function renderTable(node: ResolvedNode, opts: RenderOpts): string {
   if (node.groupStart === 'collapsed') opts.signals.tableGroupsCollapsed = true
   // #480 · ídem el orden de grupos por un campo: solo la tabla interactiva lo usa.
   if (groupSortOf(cols)) opts.signals.tableGroupSort = true
+  // #45 · ídem la jerarquía declarada. Con `label`, las columnas de los niveles declarados no se sirven
+  // en el cuerpo (el runtime abre la tabla agrupada y las mantiene ocultas mientras sean niveles).
+  if (node.groupDecl) opts.signals.tableGroupDecl = true
+  const hidden = labelHiddenOf(node)
+  const bodyCols = hidden ? cols.filter((c) => !hidden.has(c.field)) : cols
   const ssrComplete = rows.length <= TABLE_SSR_MAX_ROWS
-  const tbody = renderTableBody(cols, ssrComplete ? rows : rows.slice(0, TABLE_SSR_MAX_ROWS), ranges, drills, carry, node.ancla, fltQ)
+  const tbody = renderTableBody(bodyCols, ssrComplete ? rows : rows.slice(0, TABLE_SSR_MAX_ROWS), ranges, drills, carry, node.ancla, fltQ)
   return renderInteractiveTable(node, cols, rows, ranges, tbody, titleHtml, drills, carry, ssrComplete, fltQ, stateKey)
 }
 
@@ -98,19 +103,31 @@ export function renderTable(node: ResolvedNode, opts: RenderOpts): string {
  * 3. **Ninguna celda del pie lleva `--mag`**: el color de magnitud rampea valores comparables entre
  *    sí, y un total no es comparable con sus propios sumandos.
  */
-export function renderTableFoot(cols: TableColumn[], rows: Record<string, unknown>[], drills: Drill[] = []): string {
+export function renderTableFoot(
+  cols: TableColumn[],
+  rows: Record<string, unknown>[],
+  drills: Drill[] = [],
+  lbl?: { field: string; hidden: Set<string> },
+): string {
   if (!cols.some((c) => c.total)) return ''
   const totals = vtTotals(cols, rows)
+  // #45 · con `group.label`, el rótulo `Total` va en la columna de rótulos (las de nivel se ocultan).
   let labelPuesto = false
+  const enRotulo = !!lbl && cols.some((c) => c.field === lbl.field && !c.total)
   const cells = cols
     .map((c) => {
       const align = `align-${c.align ?? 'left'}`
+      if (lbl?.hidden.has(c.field)) return `<td class="${align}" hidden></td>`
+      if (enRotulo && c.field === lbl!.field) {
+        labelPuesto = true
+        return `<td class="${align} vt-total-label">Total</td>`
+      }
       if (c.total) {
         const v = totals[c.field]
         const text = v == null ? '—' : formatValue(v, c.format)
         return `<td class="${align} vt-total${vtNegCls(c.negative, text, v)}" data-total-field="${escapeHtml(c.field)}">${escapeHtml(text)}</td>`
       }
-      if (!labelPuesto) {
+      if (!labelPuesto && !enRotulo) {
         labelPuesto = true
         return `<td class="${align} vt-total-label">Total</td>`
       }
@@ -212,6 +229,8 @@ function renderInteractiveTable(
   // Cada columna filtrable lleva un ícono discreto (embudo) en su header. Al clickearlo se
   // abre un popover (estilo autofiltro): buscador que acota + selector de valores únicos.
   // Sin fila de búsqueda siempre visible.
+  // #45 · con `group.label`, las columnas de los niveles declarados nacen ocultas (el runtime las sigue).
+  const hidden = labelHiddenOf(node)
   const headCells = colMeta
     .map((c) => {
       const sortAttr = c.sortable ? ' data-sortable="1"' : ''
@@ -223,7 +242,7 @@ function renderInteractiveTable(
             `<div class="vt-col-pop" data-field="${escapeHtml(c.field)}" hidden></div>`
           : ''
       return (
-        `<th class="align-${c.align}${sortCls} vt-col" data-field="${escapeHtml(c.field)}"${sortAttr} aria-sort="none">` +
+        `<th class="align-${c.align}${sortCls} vt-col" data-field="${escapeHtml(c.field)}"${sortAttr} aria-sort="none"${hidden?.has(c.field) ? ' hidden' : ''}>` +
         `<span class="vt-th-inner"><span class="vt-th-label">${escapeHtml(c.label)}<span class="vt-sort-ind"></span></span>${filterCtrl}</span></th>`
       )
     })
@@ -243,17 +262,29 @@ function renderInteractiveTable(
   const groupStart = node.groupStart === 'collapsed' ? node.groupStart : undefined
   // `groupSort` (#480) solo viaja si alguna columna declaró `sortBy`: `{campo que agrupa: campo de orden}`.
   const groupSort = groupSortOf(cols)
-  const payload = JSON.stringify({ rows, cols: colMeta, drills, carryCtx: carry, fltQ, ssrComplete, ancla: node.ancla, stateKey, groupStart, groupSort }).replace(/</g, '\\u003c')
+  // `groupDecl` (#45) solo viaja si la tabla declaró su jerarquía.
+  const groupDecl = node.groupDecl
+  const payload = JSON.stringify({ rows, cols: colMeta, drills, carryCtx: carry, fltQ, ssrComplete, ancla: node.ancla, stateKey, groupStart, groupSort, groupDecl }).replace(/</g, '\\u003c')
 
   // Pie con el contador de filas (TX-11 WP4·3): información del documento, no control — vive en la
   // CARA de cada tabla interactiva (el runtime lo puebla) y se imprime (estado honesto).
   return (
     `<section class="table vtable">${titleHtml}${chips}` +
     `<div class="vt-scroll"><table><thead><tr class="vt-head-row">${headCells}</tr></thead>` +
-    `<tbody>${tbody}</tbody>${renderTableFoot(cols, rows, drills)}</table></div>` +
+    `<tbody>${tbody}</tbody>${renderTableFoot(cols, rows, drills, hidden && node.groupDecl?.label ? { field: node.groupDecl.label, hidden } : undefined)}</table></div>` +
     `<div class="vt-count-foot" role="status" aria-live="polite"></div>` +
     `<script type="application/json" class="vtable-data">${payload}</script></section>`
   )
+}
+
+/**
+ * #45 · Las columnas que nacen ocultas en una tabla con `group.label`: los niveles declarados (`by`),
+ * nunca la propia columna de rótulos. `undefined` sin `label` o sin niveles: la tabla de siempre.
+ */
+export function labelHiddenOf(node: ResolvedNode): Set<string> | undefined {
+  const g = node.groupDecl
+  if (!g?.label || !g.by?.length) return undefined
+  return new Set(g.by.filter((f) => f !== g.label))
 }
 
 /**

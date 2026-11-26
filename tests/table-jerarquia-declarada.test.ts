@@ -1,0 +1,282 @@
+// #45 · La tabla declara su jerarquía en el spec: `group.by` (niveles con que abre), `label` (una sola
+// columna de rótulos), `open` (hasta qué profundidad abre) y `subtotal` (head | foot). El caso que lo
+// motiva es un estado de resultados: abre armado, con cada subtotal sobre (o bajo) su detalle.
+//
+// La conducta en un navegador (abrir agrupada, ocultar columnas, sangría, clic, fila de cierre, «Limpiar
+// todo», vista guardada, ida y vuelta del detalle, composición con `sortBy`) la mide el arnés
+// `scripts/arnes-45-jerarquia.ts` en un DOM real, con su control negativo. Acá se mide lo que no necesita
+// DOM: validación, composición, el HTML servido, el runtime armado y el golden contra `main`.
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import {
+  renderHtmlPiece,
+  tableRuntimeSource,
+  vtGroupCollapsedAt,
+  vtGroupHeadCells,
+  vtGroupRowCells,
+  TABLE_RUNTIME_SOURCE,
+  TABLE_RUNTIME_SOURCE_GROUP_DECL,
+  TABLE_RUNTIME_SOURCE_GROUP_SORT,
+  type ResolvedNode,
+  type TableGroupDecl,
+} from '@vergis/capabilities'
+import { VERGIS_VERSION_LABEL } from '../packages/capabilities/src/version'
+import { groupDeclOf } from '../packages/mira/src/compose'
+import { composePiece, parseSpec, validateSpec, type MiraSpec } from '@vergis/mira'
+import { CASOS, COLS, FILAS, SPEC_YAML } from './fixtures/table-jerarquia-golden'
+
+async function html(piece: ResolvedNode, opts: { print?: boolean } = {}): Promise<string> {
+  const out = (await renderHtmlPiece.execute({ piece, title: 'X', theme: 'roble', stateKey: 'k', ...opts }, { agent: 'test' })) as { html: string }
+  return out.html
+}
+const sha = (h: string) => createHash('sha256').update(h.split(VERGIS_VERSION_LABEL).join('Vergis vX')).digest('hex')
+const payload = (h: string): Record<string, unknown> => {
+  const m = /<script type="application\/json" class="vtable-data">([\s\S]*?)<\/script>/.exec(h)
+  if (!m) throw new Error('la tabla no emitió su payload')
+  return JSON.parse(m[1]) as Record<string, unknown>
+}
+const tabla = (groupDecl?: TableGroupDecl, over: Partial<ResolvedNode> = {}): ResolvedNode => ({
+  type: 'table',
+  title: 'Resultado',
+  rows: FILAS,
+  interactive: true,
+  columnsSpec: COLS,
+  ...(groupDecl ? { groupDecl } : {}),
+  ...over,
+})
+const PYL: TableGroupDecl = { by: ['n1', 'n2'], label: 'cuenta', open: 1 }
+
+/**
+ * GOLDEN de retrocompatibilidad: el HTML COMPLETO de tablas y de un spec SIN las llaves nuevas, con la
+ * etiqueta de versión normalizada, calculado con `main` (38c8a57) ANTES del cambio, bajo vitest. Cubre la
+ * tabla con `sortBy`, plana, con `start: collapsed`, con drill y tonos, estática, en papel, y un spec
+ * completo (parse → compose → render). Si se rompe por otro cambio legítimo de la tabla, se recalcula con
+ * el `main` de ese momento — nunca con la rama.
+ */
+describe('golden · sin las llaves nuevas, el documento es el de main byte a byte', () => {
+  const GOLDEN: Record<string, string> = {
+    'interactiva-sortBy': 'ca71d8a7f5a769e0e41fcb2c5362a66820b31054dbfc68c303a24d07f4d2c60f',
+    'interactiva-plana': '8fa9c8b8b548fbcc14911074ac39b3c1fdf51566c53a0acbb3a6940742d5567d',
+    'interactiva-collapsed': 'e8b792ea9a0f89e521fc20ed7f3c77a7860c8fbdf87eeca81b7744e44de63089',
+    'interactiva-drill-tones': '052875178d47db55077bc1a607de480bb365d1d28cd546ddfa3efa0843514bdf',
+    estatica: 'e3a156fa2cc01a1be192a877b97ae2a122bca73d59ae04320920217750aa19ee',
+    papel: '5d0e7db23440ba43a00e8be1780aa6e1b56b627e3c3c60d5be9acf28fb526cc5',
+    spec: '88c1438adc234c05f315bdc944c2ff94f3cd015e91f2495918cc2ebed3728c7e',
+  }
+  it.each(CASOS)('%s', async (n, node, opts) => {
+    expect(sha(await html(node, opts))).toBe(GOLDEN[n])
+  })
+  it('spec completo con start: collapsed, sortBy, totales y drill', async () => {
+    const spec = parseSpec(SPEC_YAML) as MiraSpec
+    const el = (spec.piece as { elements: Record<string, unknown>[] }).elements[0]
+    const node = composePiece(el as never, { eerr: { rows: FILAS } } as never, spec)
+    expect(node.groupDecl).toBeUndefined()
+    expect(sha(await html(node as ResolvedNode))).toBe(GOLDEN.spec)
+  })
+  it('control negativo: con group.by el documento SÍ cambia (el golden discrimina)', async () => {
+    expect(sha(await html(tabla({ by: ['n1'] })))).not.toBe(GOLDEN['interactiva-sortBy'])
+  })
+})
+
+describe('runtime · una variante; sin ella, los bytes de siempre', () => {
+  it('sin capacidades sigue siendo TABLE_RUNTIME_SOURCE, que no conoce la jerarquía', () => {
+    expect(tableRuntimeSource()).toBe(TABLE_RUNTIME_SOURCE)
+    expect(TABLE_RUNTIME_SOURCE).not.toContain('groupDecl')
+    expect(TABLE_RUNTIME_SOURCE).not.toContain('vtGroupRowCells')
+  })
+  it('la variante trae sus funciones, lee payload.groupDecl y es JS válido', () => {
+    const v = TABLE_RUNTIME_SOURCE_GROUP_DECL
+    expect(v).toContain('function vtGroupCollapsedAt(')
+    expect(v).toContain('function vtGroupRowCells(')
+    expect(v).toContain('payload.groupDecl')
+    expect(v).toContain('state.groupLevels=gBy.slice(); resetGroups();') // «Limpiar todo» vuelve a lo declarado
+    expect(v).toContain('vt-group-foot')
+    expect(() => new Function(v)).not.toThrow()
+  })
+  it('compone con el orden de grupos (C-1): el árbol que se pinta pasa por vtGroupSortTree', () => {
+    const v = tableRuntimeSource({ groupSort: true, groupDecl: true })
+    expect(v).toContain(`renderNodeTree(rc, vtGroupSortTree(vtGroupTree(view, state.groupLevels), payload.groupSort), 0, '')`)
+    expect(v).toContain('state.groupLevels = gBy.slice();')
+    expect(() => new Function(v)).not.toThrow()
+  })
+  it('con #451 pedida a la vez, va solo la de #45, que lee groupStart', () => {
+    const v = tableRuntimeSource({ groupsCollapsed: true, groupDecl: true, tones: true, groupSort: true })
+    expect(v).not.toContain('function vtGroupCollapsed(')
+    expect(v).toContain(`payload.groupStart==='collapsed' ? 0 : 1e9`)
+    expect(v).toContain('function vtToneCls(')
+    expect(() => new Function(v)).not.toThrow()
+  })
+})
+
+describe('vtGroupCollapsedAt · abre hasta la profundidad n', () => {
+  it('los grupos de profundidad < n nacen abiertos y el resto cerrados', () => {
+    expect([0, 1, 2].map((d) => vtGroupCollapsedAt(1, {}, 'p', d))).toEqual([false, true, true])
+    expect([0, 1, 2].map((d) => vtGroupCollapsedAt(0, {}, 'p', d))).toEqual([true, true, true])
+    expect([0, 1, 2].map((d) => vtGroupCollapsedAt(1e9, {}, 'p', d))).toEqual([false, false, false])
+  })
+  it('una ruta invertida por el lector se invierte respecto de su defecto', () => {
+    expect(vtGroupCollapsedAt(1, { p: 1 }, 'p', 0)).toBe(true)
+    expect(vtGroupCollapsedAt(1, { p: 1 }, 'p', 1)).toBe(false)
+  })
+})
+
+describe('vtGroupRowCells · el rótulo en la columna elegida', () => {
+  const cols = [
+    { field: 'cuenta', label: 'Cuenta' },
+    { field: 'codigo', label: 'Código' },
+    { field: 'real', format: 'int_0', align: 'right', total: 'sum' as const },
+  ]
+  const rows = [{ real: 5 }, { real: -2 }]
+  it('sin columna elegida es exactamente la cabecera de siempre', () => {
+    expect(vtGroupRowCells(cols, rows, 1, 'X', 12, -1)).toBe(vtGroupHeadCells(cols, rows, 1, 'X', 12))
+  })
+  it('con columna elegida, el rótulo va ahí y el subtotal en su columna', () => {
+    const h = vtGroupRowCells(cols, rows, 0, 'X', 30, 1)
+    expect(h).toBe('<td></td><td style="padding-left:30px">X</td><td class="align-right vt-gtotal" data-total-field="real">3</td>')
+  })
+  it('sin filas, las columnas con total quedan vacías (cabecera de un grupo abierto con subtotal: foot)', () => {
+    expect(vtGroupRowCells(cols, null, 0, 'X', 12, 0)).toBe('<td style="padding-left:12px">X</td><td></td><td></td>')
+    expect(vtGroupRowCells(cols, null, 0, 'X', 12, -1)).toBe('<td style="padding-left:12px">X</td><td></td><td></td>')
+  })
+})
+
+describe('render · el HTML servido', () => {
+  it('by: el payload lleva groupDecl y el documento la variante (con la de #480, porque hay sortBy)', async () => {
+    const h = await html(tabla({ by: ['n1', 'n2'] }))
+    expect(payload(h)['groupDecl']).toEqual({ by: ['n1', 'n2'] })
+    expect(h).toContain(`<script>${tableRuntimeSource({ groupSort: true, groupDecl: true })}</script>`)
+    expect(h).toContain('.vtable tr.vt-group-foot td{')
+  })
+  it('sin las llaves nuevas, ni payload ni variante ni CSS', async () => {
+    const h = await html(tabla())
+    expect(payload(h)).not.toHaveProperty('groupDecl')
+    expect(h).toContain(`<script>${TABLE_RUNTIME_SOURCE_GROUP_SORT}</script>`)
+    expect(h).not.toContain('vt-group-foot')
+  })
+  it('by sin label: la cabecera, el cuerpo y el pie servidos son los de la tabla sin la opción', async () => {
+    const a = await html(tabla({ by: ['n1', 'n2'], open: 0, subtotal: 'foot' }))
+    const b = await html(tabla())
+    const parte = (h: string, re: RegExp) => re.exec(h)![1]
+    for (const re of [/<thead>([\s\S]*?)<\/thead>/, /<tbody>([\s\S]*?)<\/tbody>/, /<tfoot>([\s\S]*?)<\/tfoot>/]) expect(parte(a, re)).toBe(parte(b, re))
+  })
+  it('label: las columnas de nivel nacen ocultas en la cabecera y no se sirven en el cuerpo', async () => {
+    const h = await html(tabla(PYL))
+    expect(h).toMatch(/<th[^>]*data-field="n1"[^>]* hidden>/)
+    expect(h).toMatch(/<th[^>]*data-field="n2"[^>]* hidden>/)
+    expect(h).not.toMatch(/<th[^>]*data-field="cuenta"[^>]* hidden>/)
+    const tbody = /<tbody>([\s\S]*?)<\/tbody>/.exec(h)![1]
+    expect(tbody).not.toContain('Margen Bruto') // el valor del nivel no está en ninguna celda servida
+    expect(tbody.split('\n')[0]).toMatch(/^<tr><td class="align-left">Ventas nacionales<\/td><td class="align-right"[^>]*>1\.200<\/td><td class="align-right"[^>]*>1\.300<\/td><\/tr>$/)
+    // el meta de columnas sigue completo: el runtime necesita las columnas de nivel para agrupar
+    expect((payload(h)['cols'] as { field: string }[]).map((c) => c.field)).toEqual(['n1', 'n2', 'cuenta', 'real', 'ppto'])
+  })
+  it('label: el pie dice «Total» en la columna de rótulos y oculta las de nivel', async () => {
+    const tfoot = /<tfoot>([\s\S]*?)<\/tfoot>/.exec(await html(tabla(PYL)))![1]
+    expect(tfoot).toContain('<td class="align-left" hidden></td><td class="align-left" hidden></td><td class="align-left vt-total-label">Total</td>')
+  })
+  it('una columna de nivel que NO está en by no se oculta (con label)', async () => {
+    const h = await html(tabla({ by: ['n1'], label: 'cuenta' }))
+    expect(h).toMatch(/<th[^>]*data-field="n1"[^>]* hidden>/)
+    expect(h).not.toMatch(/<th[^>]*data-field="n2"[^>]* hidden>/)
+  })
+  it('el papel y la estática no cambian (la jerarquía en papel queda fuera de #45)', async () => {
+    const print = CASOS.find((c) => c[0] === 'papel')!
+    expect(sha(await html(tabla(PYL), { print: true }))).toBe(sha(await html(print[1], { print: true })))
+  })
+})
+
+describe('compose · group del spec al nodo', () => {
+  const spec = { data: { v: {} } } as unknown as MiraSpec
+  const nodo = (group?: unknown) => composePiece({ table: { data: 'data.v', columns: COLS, ...(group ? { group } : {}) } }, { v: { rows: FILAS } } as never, spec)
+  it('by, label, open y subtotal viajan en groupDecl', () => {
+    expect(nodo({ by: ['n1', 'n2'], label: 'cuenta', open: 1, subtotal: 'foot' }).groupDecl).toEqual({ by: ['n1', 'n2'], label: 'cuenta', open: 1, subtotal: 'foot' })
+  })
+  it('subtotal: head es el defecto y no viaja', () => {
+    expect(nodo({ by: ['n1'], subtotal: 'head' }).groupDecl).toEqual({ by: ['n1'] })
+  })
+  it('con llaves nuevas, start viaja como open (collapsed = 0, expanded = all) y groupStart no viaja', () => {
+    expect(nodo({ by: ['n1'], start: 'collapsed' })).toMatchObject({ groupDecl: { by: ['n1'], open: 0 } })
+    expect(nodo({ by: ['n1'], start: 'collapsed' }).groupStart).toBeUndefined()
+    expect(nodo({ by: ['n1'], start: 'expanded' }).groupDecl).toEqual({ by: ['n1'], open: 'all' })
+  })
+  it('solo start, o sin group: como siempre', () => {
+    expect(nodo({ start: 'collapsed' }).groupStart).toBe('collapsed')
+    expect(nodo({ start: 'collapsed' }).groupDecl).toBeUndefined()
+    expect(nodo().groupDecl).toBeUndefined()
+    expect(groupDeclOf(undefined)).toBeUndefined()
+    expect(groupDeclOf({ start: 'expanded' })).toBeUndefined()
+  })
+  it('open: all y open: 0 se conservan', () => {
+    expect(nodo({ open: 'all' }).groupDecl).toEqual({ open: 'all' })
+    expect(nodo({ open: 0 }).groupDecl).toEqual({ open: 0 })
+  })
+})
+
+describe('validador · group.by · label · open · subtotal', () => {
+  const COLS_YAML = `[{ field: n1, sortBy: n1_ord }, { field: n2 }, { field: cuenta }, { field: real, total: sum }, { field: oculto, groupBy: false }]`
+  const spec = (group: string, extra = '') => `
+mira_version: "1.0"
+identity: { id: pi-eerr, display_name: "EERR", classification: internal }
+piece:
+  layout: rows
+  elements:
+    - table: { data: data.v, columns: ${COLS_YAML}, group: ${group}${extra} }
+data:
+  v: { capability: mock-sql, params: { sql: "select 'A' as n1, 1 as n1_ord, 'B' as n2, 'C' as cuenta, 5 as real, 'x' as oculto" } }
+quality: {}
+delivery: { render: [{ format: html, target: web }] }
+`
+  const SCHEMA = JSON.parse(readFileSync(resolve(fileURLToPath(new URL('../schema/mira-spec.schema.json', import.meta.url))), 'utf8')) as object
+  const validar = (s: string) => validateSpec(parseSpec(s), { capabilities: ['mock-sql', 'render-html-piece'], schema: SCHEMA })
+  const codigo = (s: string): string => {
+    try {
+      validar(s)
+    } catch (e) {
+      return String((e as { structured?: { code?: string } }).structured?.code ?? (e as Error).message)
+    }
+    return 'ok'
+  }
+  it('el estado de resultados completo pasa', () => {
+    expect(codigo(spec('{ by: [n1, n2], label: cuenta, open: 1, subtotal: foot }'))).toBe('ok')
+  })
+  it('by: pasa con columnas de la tabla; se rechaza si no es lista, si repite, si nombra una columna que no existe o no agrupable', () => {
+    expect(codigo(spec('{ by: [n2] }'))).toBe('ok')
+    expect(codigo(spec('{ by: n1 }'))).toBe('table-group-by-invalid')
+    expect(codigo(spec('{ by: [] }'))).toBe('table-group-by-invalid')
+    expect(codigo(spec('{ by: [n1, n1] }'))).toBe('table-group-by-invalid')
+    expect(codigo(spec('{ by: [n1, nivel9] }'))).toBe('table-group-by-unknown')
+    expect(() => validar(spec('{ by: [n1, nivel9] }'))).toThrow(/'nivel9' no es una columna de la tabla/)
+    expect(codigo(spec('{ by: [oculto] }'))).toBe('table-group-by-ungroupable')
+  })
+  it('label: pasa con una columna; se rechaza si no existe, si es un nivel o si totaliza', () => {
+    expect(codigo(spec('{ by: [n1], label: cuenta }'))).toBe('ok')
+    expect(codigo(spec('{ label: cuenta }'))).toBe('ok')
+    expect(codigo(spec('{ by: [n1], label: glosa }'))).toBe('table-group-label-unknown')
+    expect(codigo(spec('{ by: [n1], label: [cuenta] }'))).toBe('table-group-label-invalid')
+    expect(codigo(spec('{ by: [n1], label: n1 }'))).toBe('table-group-label-level')
+    expect(codigo(spec('{ by: [n1], label: real }'))).toBe('table-group-label-total')
+  })
+  it('open: un entero ≥ 0 o all; junto con start, error', () => {
+    for (const o of ['0', '1', '3', 'all']) expect(codigo(spec(`{ by: [n1], open: ${o} }`))).toBe('ok')
+    for (const o of ['-1', '1.5', 'todos', 'true']) expect(codigo(spec(`{ by: [n1], open: ${o} }`))).toBe('table-group-open-invalid')
+    expect(codigo(spec('{ by: [n1], open: 1, start: collapsed }'))).toBe('table-group-start-open')
+    expect(codigo(spec('{ by: [n1], start: collapsed }'))).toBe('ok')
+  })
+  it('subtotal: head o foot', () => {
+    expect(codigo(spec('{ by: [n1], subtotal: head }'))).toBe('ok')
+    expect(codigo(spec('{ by: [n1], subtotal: foot }'))).toBe('ok')
+    expect(codigo(spec('{ by: [n1], subtotal: abajo }'))).toBe('table-group-subtotal-unknown')
+  })
+  it('con interactive: false, cada llave nueva se rechaza (la tabla estática no agrupa)', () => {
+    // (la columna con sortBy también se rechazaría en una estática; group se valida antes)
+    for (const g of ['{ by: [n1] }', '{ label: cuenta }', '{ open: 1 }', '{ subtotal: foot }']) {
+      expect(codigo(spec(g, ', interactive: false'))).toBe('table-group-static')
+    }
+  })
+  it('una llave desconocida sigue rechazándose', () => {
+    expect(codigo(spec('{ by: [n1], niveles: 2 }'))).toBe('table-group-invalid')
+  })
+})

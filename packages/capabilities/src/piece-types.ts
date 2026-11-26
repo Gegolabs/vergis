@@ -258,10 +258,32 @@ export interface ResolvedNode {
   drills?: Drill[]
   /** #451 · Tabla: al agrupar desde la bandeja, los grupos nacen colapsados. Ausente = expandidos (como siempre). */
   groupStart?: 'collapsed'
+  /**
+   * #45 · Tabla: la jerarquía DECLARADA por el spec (`group.by` · `label` · `open` · `subtotal`). Presente
+   * solo si la tabla declara alguna de esas llaves; `start` ya viene traducido a `open` (collapsed = 0,
+   * expanded = 'all'). Ausente ⇒ la tabla, su payload y su runtime son los de siempre, byte a byte.
+   */
+  groupDecl?: TableGroupDecl
   /** Tabla: llave de negocio declarada por su dataset (`anchor`) + lo ya comentado sobre las filas
    *  servidas. Presente ⇒ cada fila lleva su llave canónica y el gesto de comentar se ofrece;
    *  ausente ⇒ no se ofrece (fail-closed, D16). */
   ancla?: TablaAncla
+}
+
+/**
+ * #45 · Jerarquía declarada de una tabla interactiva.
+ * - `by`: niveles con que abre la tabla, en orden de anidamiento (el lector los cambia en la bandeja).
+ * - `label`: columna única de rótulos; las columnas que son niveles de agrupación se ocultan, la cabecera
+ *   de grupo muestra solo el valor y la hoja muestra este campo con la sangría de su profundidad.
+ * - `open`: los grupos de profundidad < `open` nacen abiertos y el resto cerrados (`'all'` = todos abiertos).
+ * - `subtotal`: `head` (el subtotal en la cabecera del grupo) o `foot` (fila de cierre bajo el detalle;
+ *   con el grupo cerrado, el número vuelve a la cabecera).
+ */
+export interface TableGroupDecl {
+  by?: string[]
+  label?: string
+  open?: number | 'all'
+  subtotal?: 'head' | 'foot'
 }
 
 /** Una acción de drill-through: a la vista `to`, pasando una o más claves de contexto `by`. */
@@ -313,4 +335,6 @@ export interface RenderSignals {
   tableGroupsCollapsed?: boolean
   /** #480 · Hay al menos una tabla interactiva con una columna `sortBy` → runtime con el orden de grupos. */
   tableGroupSort?: boolean
+  /** #45 · Hay al menos una tabla interactiva con jerarquía declarada (`group.by|label|open|subtotal`). */
+  tableGroupDecl?: boolean
 }

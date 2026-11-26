@@ -170,3 +170,17 @@ export const TABLE_TONES_CSS = `
 .table td.vt-tone-gray{background:var(--tone-gray-bg,#e2e8f0);color:var(--tone-gray-fg,#1e293b)}
 @media screen{html[data-palette="gruvbox"]{--tone-green-bg:#45501f;--tone-green-fg:#e0e39a;--tone-blue-bg:#1f4250;--tone-blue-fg:#b4dbe6;--tone-red-bg:#5a2420;--tone-red-fg:#ffbdb0;--tone-yellow-bg:#57471a;--tone-yellow-fg:#fde596;--tone-orange-bg:#5a3214;--tone-orange-fg:#ffcb9c;--tone-purple-bg:#4a2c43;--tone-purple-fg:#f0c6dd;--tone-gray-bg:#45403d;--tone-gray-fg:#ebdbb2}}
 `
+
+/**
+ * #45 · Jerarquía declarada (`group.by|label|open|subtotal`). La fila de cierre de un grupo con
+ * `subtotal: foot` (`vt-group-foot`) lleva línea superior y negrita, sin el cursor de la cabecera
+ * porque no colapsa. Las columnas que son niveles con `label` se ocultan con el atributo `hidden`, que
+ * se refuerza acá por si un tema declarara `display` en las celdas. Va solo con la señal `tableGroupDecl`.
+ */
+export const TABLE_GROUP_DECL_CSS = `
+.vtable th[hidden],.vtable td[hidden]{display:none}
+.vtable tr.vt-group-foot td{font-weight:700;font-size:12px;color:var(--fg,#1f2937);border-top:1px solid var(--border,#e2e8f0);border-bottom:2px solid var(--border,#e2e8f0)}
+.vtable tr.vt-group-foot td.vt-gtotal{font-variant-numeric:tabular-nums}
+.vtable tr.vt-group-foot td.vt-gtotal.vt-neg{color:var(--neg,#b91c1c)}
+.vtable tr.vt-group-foot[data-depth="0"] td{background:var(--panel,#f1f5f9)}
+`

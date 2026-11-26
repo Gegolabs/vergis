@@ -164,12 +164,22 @@ export interface ResolvedNode {
   drills?: Drill[]
   /** #451 · tabla: los grupos nacen colapsados al agrupar (ESPEJO de piece-types). */
   groupStart?: 'collapsed'
+  /** #45 · tabla: jerarquía declarada (`group.by|label|open|subtotal`) (ESPEJO de piece-types). */
+  groupDecl?: TableGroupDecl
   /**
    * Llave de negocio declarada por el dataset de la tabla (`data.<ds>.anchor`, D16). Es lo que
    * permite clavar un comentario en un REGISTRO. Mira la copia del spec tal cual — es DESCRIPTIVA,
    * no autoriza nada; `comentarios` lo puebla el server tras el render (Mira jamás lee una nota).
    */
   ancla?: { dataset: string; entity: string; key: string[]; display?: string; comentarios: Record<string, { count: number; porCampo: Record<string, number> }> }
+}
+
+/** #45 · Jerarquía declarada de una tabla interactiva (ESPEJO de `TableGroupDecl` de piece-types). */
+export interface TableGroupDecl {
+  by?: string[]
+  label?: string
+  open?: number | 'all'
+  subtotal?: 'head' | 'foot'
 }
 
 /** Una acción de drill-through declarada en una tabla. `by` = claves de contexto que viajan al destino. */
@@ -479,7 +489,7 @@ export function composePiece(
       title?: string
       interactive?: boolean
       drillthrough?: unknown
-      group?: { start?: string }
+      group?: { start?: string; by?: string[]; label?: string; open?: number | 'all'; subtotal?: 'head' | 'foot' }
     }
     const dataset = stripData(String(t.data ?? '')).split('.')[0]
     let rows = [...(results[dataset]?.rows ?? [])]
@@ -506,7 +516,8 @@ export function composePiece(
       title: t.title,
       interactive: t.interactive,
       // #451 · solo `collapsed` viaja: `expanded` es el defecto y una tabla sin `group` no cambia.
-      ...(t.group?.start === 'collapsed' ? { groupStart: 'collapsed' as const } : {}),
+      // #45 · con jerarquía declarada, `start` viaja traducido a `open` dentro de `groupDecl`.
+      ...(groupDeclOf(t.group) ?? (t.group?.start === 'collapsed' ? { groupStart: 'collapsed' as const } : {})),
       drills: drills.length ? drills : undefined,
       // La llave de negocio del dataset viaja con la tabla (fail-closed: sin `anchor` declarado, no
       // hay ancla y el gesto de comentar no se ofrece). `comentarios` nace vacío: quien lee el store
@@ -516,6 +527,25 @@ export function composePiece(
   }
   const key = Object.keys(node)[0] ?? 'unknown'
   return { type: key }
+}
+
+/**
+ * #45 · La jerarquía declarada de una tabla (`group.by` · `label` · `open` · `subtotal`), normalizada para
+ * el render: `start` se traduce a `open` (collapsed = 0, expanded = 'all') y `subtotal: head`, que es el
+ * defecto, no viaja. `undefined` si la tabla no declara ninguna de las llaves nuevas: así una tabla con
+ * solo `start` (o sin `group`) se compone como siempre.
+ */
+export function groupDeclOf(
+  g: { start?: string; by?: string[]; label?: string; open?: number | 'all'; subtotal?: 'head' | 'foot' } | undefined,
+): { groupDecl: TableGroupDecl } | undefined {
+  if (!g || (g.by == null && g.label == null && g.open == null && g.subtotal == null)) return undefined
+  const d: TableGroupDecl = {}
+  if (Array.isArray(g.by) && g.by.length) d.by = g.by.map(String)
+  if (typeof g.label === 'string' && g.label !== '') d.label = g.label
+  const open = g.open ?? (g.start === 'collapsed' ? 0 : g.start === 'expanded' ? 'all' : undefined)
+  if (open !== undefined) d.open = open
+  if (g.subtotal === 'foot') d.subtotal = 'foot'
+  return { groupDecl: d }
 }
 
 /**
