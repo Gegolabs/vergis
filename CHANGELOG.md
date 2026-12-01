@@ -69,7 +69,7 @@ La vista de un reporte (`/reportes/<id>`) trae un grupo **«Descargar»** con **
 
 - **`GET /reportes/<id>/pdf`**: el reporte en papel por el mismo sidecar HTML→PDF de `/<slug>/pdf`, con la cabecera «Reporte de <PI> · dato del <fecha> · creado por <dueño> el <fecha>». Sin `VERGIS_PDF_SERVICE_URL`, la ruta responde `404` y la vista no ofrece el botón, igual que en el PI. Con el sidecar caído, `503` en español, sin su URL interna.
 - **`GET /reportes/<id>/csv`**: una tabla del congelado con la regla del CSV del PI (rótulos, valores crudos, BOM UTF-8). Por omisión, la primera; con varias, `?tabla=t<k>` y un enlace por tabla en la vista. Sin tablas: `404` «Este reporte no tiene tablas».
-- **Autorización:** la de ver el reporte (su dueño, o quien lo tiene compartido y vigente). Quien no puede verlo recibe `404` en las dos rutas, el mismo que un id inexistente. No se re-consulta el dato. **Las anotaciones no viajan** en ninguna de las dos.
+- **Autorización:** la de ver el reporte (su dueño, o quien lo tiene compartido y vigente). Quien no puede verlo recibe `404` en las dos rutas, el mismo que un id inexistente (la vista sigue respondiendo `403` al vedado). Un `HEAD` autoriza igual y devuelve las cabeceras sin convertir ni auditar. No se re-consulta el dato. **Las anotaciones no viajan** en ninguna de las dos.
 - Nombre del archivo: `reporte-<slug>-<fecha del dato>-<id8>.pdf|csv` (`-t<k>` con varias tablas). Evento de auditoría nuevo `reporte-descargar`.
 - **Corrección de la vista del reporte:** su cabecera decía «corte no disponible» aunque el congelado guarda la fecha del dato; ahora muestra ese corte, en la vista y en el PDF.
 

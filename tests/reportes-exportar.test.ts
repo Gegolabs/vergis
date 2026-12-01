@@ -226,6 +226,9 @@ describe('el reporte se exporta a PDF y CSV (CAP-237)', () => {
     expect(lineas.length - 1).toBe(filasCongeladas)
     const id8 = id.replace(/-/g, '').slice(0, 8)
     expect(res.headers['content-disposition']).toContain(`filename="reporte-pi-16-2026-11-30-${id8}.csv"`)
+    expect(audit.filter((e) => e.type === 'reporte-descargar')).toEqual([
+      { type: 'reporte-descargar', reporte: id, formato: 'csv', tabla: 't0', by: 'ana@x.com' },
+    ])
   })
 
   it('varias tablas: por defecto la primera, ?tabla=t1 la segunda, una que no existe 404', async () => {
@@ -288,6 +291,26 @@ describe('el reporte se exporta a PDF y CSV (CAP-237)', () => {
       expect(head.statusCode).toBe(200)
       expect(head.headers['content-type']).toBe('text/csv; charset=utf-8')
       expect(head.body).toBe('')
+    })
+
+    it('HEAD no es una descarga: cabeceras del GET, sin cuerpo, sin convertir ni auditar; autoriza igual (control: el GET convierte y audita)', async () => {
+      const id = await crearReporte()
+      for (const fmt of ['pdf', 'csv'] as const) {
+        const head = await pedir('HEAD', `/reportes/${id}/${fmt}`, 'ana@x.com')
+        expect(head.statusCode, fmt).toBe(200)
+        expect(head.headers['content-type']).toBe(fmt === 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8')
+        expect(head.headers['content-disposition']).toMatch(new RegExp(`filename="reporte-pi-16-2026-11-30-[0-9a-f]{8}\\.${fmt}"`))
+        expect(head.body).toBe('')
+        expect(head.bytes).toBeNull()
+        expect((await pedir('HEAD', `/reportes/${id}/${fmt}`, 'caro@x.com')).statusCode, `${fmt} tercero`).toBe(404)
+      }
+      expect(htmlAlSidecar).toHaveLength(0)
+      expect(audit.filter((e) => e.type === 'reporte-descargar')).toHaveLength(0)
+      // Control: el GET sí convierte y sí audita, por el mismo handler.
+      await pedir('GET', `/reportes/${id}/pdf`, 'ana@x.com')
+      await pedir('GET', `/reportes/${id}/csv`, 'ana@x.com')
+      expect(htmlAlSidecar).toHaveLength(1)
+      expect(audit.filter((e) => e.type === 'reporte-descargar').map((e) => (e as { formato?: string }).formato)).toEqual(['pdf', 'csv'])
     })
   })
 

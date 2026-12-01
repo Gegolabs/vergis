@@ -80,10 +80,12 @@ congelado**, nunca del dato vivo: descargar mañana un reporte de ayer da lo de 
 
 **Se autorizan exactamente como la vista**: el dueño o quien lo tiene compartido y vigente. Quien no
 puede verlo (sin compartición, con la compartición revocada, sin identidad) recibe `404` en las dos,
-el mismo que un id inexistente: una descarga no delata que el reporte exista. No se re-consulta el
+el mismo que un id inexistente: la descarga no distingue un reporte vedado de uno que no existe (la
+vista, `GET /reportes/<id>`, sí lo distingue: responde `403` al vedado). No se re-consulta el
 dato: el congelado ya nació filtrado por la RLS del dueño. Las **anotaciones no viajan** en ninguna de
 las dos (son personales). El archivo se llama `reporte-<slug>-<fecha del dato>-<id8>.pdf|csv` (con
-`-t<k>` cuando el reporte tiene varias tablas). Cada descarga deja un evento `reporte-descargar`.
+`-t<k>` cuando el reporte tiene varias tablas). Cada descarga deja un evento `reporte-descargar`; un
+`HEAD` autoriza igual y responde las mismas cabeceras, pero no convierte ni audita: no es una descarga.
 
 ## 4 · El comentario del PI
 

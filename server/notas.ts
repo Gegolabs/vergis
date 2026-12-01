@@ -387,7 +387,8 @@ export function createNotas(deps: NotasDeps): NotasHandler {
   /**
    * La MISMA autorización que la vista (`exigirAcceso`), con el resultado negativo plegado a 404:
    * sin identidad, sin compartición, con la compartición revocada o con un id que no existe, la
-   * respuesta es la misma — una descarga no delata que el reporte exista.
+   * respuesta es la misma: la descarga no distingue un reporte vedado de uno inexistente (la vista,
+   * `GET /reportes/<id>`, sí: responde 403 al vedado).
    */
   async function accesoDescarga(id: string, email: string): Promise<Impresion> {
     const noEncontrado = new NotFound('Reporte no encontrado.')
@@ -405,9 +406,22 @@ export function createNotas(deps: NotasDeps): NotasHandler {
     if (op === 'pdf' && !deps.convertirPdf) throw new NotFound('Ruta no encontrada.')
     const imp = await accesoDescarga(id, email)
     const frozen = JSON.parse(imp.frozenJson) as CongeladoPi
+    // HEAD autoriza igual que GET y responde las mismas cabeceras, pero no convierte, no renderiza ni
+    // audita: no entrega nada, así que no es una descarga.
     const head = req.method === 'HEAD'
+    const cabeceras = (tipo: string, nombre: string): Record<string, string> => ({
+      'content-type': tipo,
+      'content-disposition': contentDisposition(nombre),
+      'cache-control': 'no-store',
+    })
 
     if (op === 'pdf') {
+      const nombre = nombreDescarga(imp, frozen, 'pdf')
+      if (head) {
+        res.writeHead(200, cabeceras('application/pdf', nombre))
+        res.end()
+        return
+      }
       const html = await deps.renderCongelado(frozen, { print: true })
       let pdf: Uint8Array
       try {
@@ -421,12 +435,8 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         throw e
       }
       deps.audit({ type: 'reporte-descargar', reporte: imp.id, formato: 'pdf', by: email })
-      res.writeHead(200, {
-        'content-type': 'application/pdf',
-        'content-disposition': contentDisposition(nombreDescarga(imp, frozen, 'pdf')),
-        'cache-control': 'no-store',
-      })
-      res.end(head ? undefined : Buffer.from(pdf))
+      res.writeHead(200, cabeceras('application/pdf', nombre))
+      res.end(Buffer.from(pdf))
       return
     }
 
@@ -435,14 +445,16 @@ export function createNotas(deps: NotasDeps): NotasHandler {
     const pedida = new URL(req.url ?? '/', 'http://localhost').searchParams.get('tabla')
     const k = pedida == null || pedida === '' ? 0 : indiceTabla(pedida)
     if (k == null || k >= tablas.length) throw new NotFound('Este reporte no tiene esa tabla.')
+    const nombre = nombreDescarga(imp, frozen, 'csv', tablas.length > 1 ? k : undefined)
+    if (head) {
+      res.writeHead(200, cabeceras('text/csv; charset=utf-8', nombre))
+      res.end()
+      return
+    }
     const { csv } = (await renderCsvPiece.execute({ piece: tablas[k], title: frozen.title, bom: true }, { agent: 'vergis-notas' })) as { csv: string }
     deps.audit({ type: 'reporte-descargar', reporte: imp.id, formato: 'csv', tabla: `t${k}`, by: email })
-    res.writeHead(200, {
-      'content-type': 'text/csv; charset=utf-8',
-      'content-disposition': contentDisposition(nombreDescarga(imp, frozen, 'csv', tablas.length > 1 ? k : undefined)),
-      'cache-control': 'no-store',
-    })
-    res.end(head ? undefined : csv)
+    res.writeHead(200, cabeceras('text/csv; charset=utf-8', nombre))
+    res.end(csv)
   }
 
   // ── Superficie «Mis reportes» (T8) ─────────────────────────────────────────────────────────
