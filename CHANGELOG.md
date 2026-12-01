@@ -63,6 +63,22 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### Plataforma: el reporte se descarga en PDF y en CSV (CAP-237)
+
+La vista de un reporte (`/reportes/<id>`) trae un grupo **«Descargar»** con **PDF** y **CSV**, lo mismo que exporta el PI. Los dos salen **del congelado**: descargar un reporte de ayer da lo de ayer. Doc: [capa-de-notas.md §3](docs/capa-de-notas.md).
+
+- **`GET /reportes/<id>/pdf`**: el reporte en papel por el mismo sidecar HTML→PDF de `/<slug>/pdf`, con la cabecera «Reporte de <PI> · dato del <fecha> · creado por <dueño> el <fecha>». Sin `VERGIS_PDF_SERVICE_URL`, la ruta responde `404` y la vista no ofrece el botón, igual que en el PI. Con el sidecar caído, `503` en español, sin su URL interna.
+- **`GET /reportes/<id>/csv`**: una tabla del congelado con la regla del CSV del PI (rótulos, valores crudos, BOM UTF-8). Por omisión, la primera; con varias, `?tabla=t<k>` y un enlace por tabla en la vista. Sin tablas: `404` «Este reporte no tiene tablas».
+- **Autorización:** la de ver el reporte (su dueño, o quien lo tiene compartido y vigente). Quien no puede verlo recibe `404` en las dos rutas, el mismo que un id inexistente. No se re-consulta el dato. **Las anotaciones no viajan** en ninguna de las dos.
+- Nombre del archivo: `reporte-<slug>-<fecha del dato>-<id8>.pdf|csv` (`-t<k>` con varias tablas). Evento de auditoría nuevo `reporte-descargar`.
+- **Corrección de la vista del reporte:** su cabecera decía «corte no disponible» aunque el congelado guarda la fecha del dato; ahora muestra ese corte, en la vista y en el PDF.
+
+**Medido.** `tests/reportes-exportar.test.ts` (en CI), con el render HTML y el render CSV reales: el PDF y el CSV salen del congelado (se cambia la fuente después de crear el reporte y ninguno cambia; **control:** un reporte creado después del cambio sí trae el dato nuevo), el CSV tiene tantas filas como la tabla congelada, y la matriz de autorización en las dos rutas: dueño `200`, receptor vigente `200`, revocado `404`, tercero `404`, sin identidad `404`, id inexistente `404` con el mismo cuerpo que el vedado. **Controles negativos por mutación:** con la descarga sin `exigirAcceso` caen las dos matrices; con la vista anotada metida en el PDF caen la cabecera y «las anotaciones no viajan». `scripts/arnes-reportes-exportar.ts` (fuera de CI) corre servidor HTTP real, router real y el **sidecar real (WeasyPrint 66)** levantado desde `deploy/pdf-sidecar/app.py`, y lee el PDF con `pdftotext`: 22/22, con el mismo control del reporte posterior. **Sin corroborar en una instancia.**
+
+**Qué exige al operador:** nada. Sin env nuevo ni migración; el PDF usa el sidecar que ya tenga montado para el PI. Un filtro de log por nombre de evento puede sumar `reporte-descargar`.
+
+**Fuera de esta versión:** incluir las anotaciones propias en el PDF («con mis anotaciones»); queda abierto.
+
 ## 0.51.0 — 2026-11-30
 
 Cambia la capa de comentarios: **se comenta el PI** y **se anota el reporte**, con el gesto de anotar una fila, una celda o un agregado dentro del reporte. Trae además la tabla jerárquica declarada en el spec, el orden de los grupos por un campo oculto, los filtros fijados en la cabecera y las identidades de servicio para que una máquina lea la plataforma con su propio token.
