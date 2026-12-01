@@ -11,6 +11,8 @@
  *   POST `/<slug>/comentarios/<id>/editar|borrar` el autor edita o borra lo suyo
  *   GET  `/reportes`                             mis reportes + compartidos conmigo
  *   GET  `/reportes/<id>`                        el reporte congelado, read-only, con su panel de anotaciones
+ *   GET  `/reportes/<id>/pdf`                    el reporte en PDF, desde el congelado (solo con el sidecar)
+ *   GET  `/reportes/<id>/csv[?tabla=t<k>]`       una tabla del congelado en CSV (por defecto, la primera)
  *   POST `/reportes/<id>/anotaciones`            anota (o responde) sobre el reporte
  *   POST `/reportes/<id>/compartir` · `/revocar` · `/borrar`
  *   *    `/impresiones` y `/impresiones/<id>/…`  301 a su par bajo `/reportes`
@@ -26,10 +28,15 @@
  *     `canAccess` del PI; quien no pasa recibe 404 (no se delata que el PI exista). No se consulta el
  *     dato, y el hilo no expone filas: la vista y la fecha del dato que guarda cada comentario son
  *     su contexto de lectura, no un ancla.
+ *  4. **Se descarga lo que se ve, y lo descarga quien lo ve.** El PDF y el CSV de un reporte salen del
+ *     congelado, nunca del dato vivo, y se autorizan con el mismo `exigirAcceso` que la vista. Quien
+ *     no puede verlo recibe 404 en la descarga (no se delata que el reporte exista). Las anotaciones
+ *     no viajan en ninguna de las dos: son personales.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   escapeHtml,
+  renderCsvPiece,
   NotasConflict,
   type NotasStore,
   type Impresion,
@@ -40,6 +47,7 @@ import type { MiraSpec, ResolvedNode } from '@vergis/mira'
 import type { LogEventInput } from '@vergis/botler'
 import { page, shellNav, send, redirect, readForm, requireCsrf, csrfFactory, CsrfError } from './ui'
 import { readJsonBody, fail } from './http-util'
+import { contentDisposition, PdfUnavailableError } from './pdf'
 import { indexarCongelado, validarObjetivo, describirObjetivo, filasAnotadas, mapaDelCongelado, ObjetivoInvalido, GESTO_REPORTE_SOURCE } from './reporte-objetivo'
 
 /** Lo que un render produce y un reporte congela. */
@@ -72,8 +80,13 @@ export interface NotasDeps {
     ctx: Record<string, string | string[]> | undefined,
     headers: IncomingMessage['headers'],
   ) => Promise<CongeladoPi>
-  /** Render del árbol congelado a HTML (read-only, sin controles de datos). */
-  renderCongelado: (frozen: CongeladoPi) => Promise<string>
+  /** Render del árbol congelado a HTML (read-only, sin controles de datos). `print` = el papel del PDF. */
+  renderCongelado: (frozen: CongeladoPi, opts?: { print?: boolean }) => Promise<string>
+  /**
+   * Cliente del sidecar HTML→PDF (`server/pdf.ts`). AUSENTE = la instancia no monta el sidecar: la ruta
+   * `/reportes/<id>/pdf` responde 404 y la vista no ofrece el botón, igual que en el PI.
+   */
+  convertirPdf?: (html: string) => Promise<Uint8Array>
   /** Menú de avatar de la identidad (para el shell de «Mis reportes»). */
   avatarFor: (email: string) => Promise<string>
   audit: (event: LogEventInput) => void
@@ -90,6 +103,7 @@ class NotFound extends Error {}
 class NotImplementedYet extends Error {}
 class BadRequest extends Error {}
 class Gone extends Error {}
+class Unavailable extends Error {}
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
@@ -98,6 +112,7 @@ function statusOf(e: unknown): number {
   if (e instanceof CsrfError || e instanceof Forbidden) return 403
   if (e instanceof NotFound) return 404
   if (e instanceof Gone) return 410
+  if (e instanceof Unavailable) return 503
   if (e instanceof NotImplementedYet) return 501
   if (e instanceof BadRequest || e instanceof ObjetivoInvalido) return 400
   if (e instanceof NotasConflict) return 409
@@ -295,10 +310,15 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       send(res, 200, await misReportesPage(email, token, new URL(req.url ?? '/', 'http://localhost')))
       return
     }
-    const m = path.match(/^\/reportes\/([^/]+)(?:\/(anotaciones|compartir|revocar|borrar))?$/)
+    const m = path.match(/^\/reportes\/([^/]+)(?:\/(anotaciones|compartir|revocar|borrar|pdf|csv))?$/)
     if (!m) throw new NotFound('Ruta no encontrada.')
     const id = m[1]
     const op = m[2]
+    if (op === 'pdf' || op === 'csv') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new NotFound('Ruta no encontrada.')
+      await descargar(req, res, id, op, email)
+      return
+    }
     if (!email) throw new Forbidden('Sin identidad no se accede a un reporte.')
 
     if (!op) {
@@ -361,6 +381,80 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       deps.audit({ type: 'reporte-revocar', reporte: id, receptor, by: email })
     }
     redirect(res, `/reportes/${id}`)
+  }
+
+  // ── Descargas del reporte: PDF y CSV, desde el congelado ───────────────────────────────────
+  /**
+   * La MISMA autorización que la vista (`exigirAcceso`), con el resultado negativo plegado a 404:
+   * sin identidad, sin compartición, con la compartición revocada o con un id que no existe, la
+   * respuesta es la misma: la descarga no distingue un reporte vedado de uno inexistente (la vista,
+   * `GET /reportes/<id>`, sí: responde 403 al vedado).
+   */
+  async function accesoDescarga(id: string, email: string): Promise<Impresion> {
+    const noEncontrado = new NotFound('Reporte no encontrado.')
+    if (!email) throw noEncontrado
+    try {
+      return await exigirAcceso(id, email)
+    } catch (e) {
+      if (e instanceof Forbidden || e instanceof NotFound) throw noEncontrado
+      throw e
+    }
+  }
+
+  async function descargar(req: IncomingMessage, res: ServerResponse, id: string, op: 'pdf' | 'csv', email: string): Promise<void> {
+    // Sin sidecar la ruta no existe, para todos: se responde ANTES de mirar el reporte.
+    if (op === 'pdf' && !deps.convertirPdf) throw new NotFound('Ruta no encontrada.')
+    const imp = await accesoDescarga(id, email)
+    const frozen = JSON.parse(imp.frozenJson) as CongeladoPi
+    // HEAD autoriza igual que GET y responde las mismas cabeceras, pero no convierte, no renderiza ni
+    // audita: no entrega nada, así que no es una descarga.
+    const head = req.method === 'HEAD'
+    const cabeceras = (tipo: string, nombre: string): Record<string, string> => ({
+      'content-type': tipo,
+      'content-disposition': contentDisposition(nombre),
+      'cache-control': 'no-store',
+    })
+
+    if (op === 'pdf') {
+      const nombre = nombreDescarga(imp, frozen, 'pdf')
+      if (head) {
+        res.writeHead(200, cabeceras('application/pdf', nombre))
+        res.end()
+        return
+      }
+      const html = await deps.renderCongelado(frozen, { print: true })
+      let pdf: Uint8Array
+      try {
+        pdf = await deps.convertirPdf!(conCabecera(html, cabeceraPdf(imp)))
+      } catch (e) {
+        // El detalle técnico (URL interna del sidecar, status, causa) va al LOG, nunca al cuerpo.
+        if (e instanceof PdfUnavailableError) {
+          console.error(`[vergis-notas] PDF del reporte ${imp.id} no disponible: ${e.detail}`)
+          throw new Unavailable('La generación de PDF no está disponible en este momento (el servicio de conversión no respondió). Intenta de nuevo.')
+        }
+        throw e
+      }
+      deps.audit({ type: 'reporte-descargar', reporte: imp.id, formato: 'pdf', by: email })
+      res.writeHead(200, cabeceras('application/pdf', nombre))
+      res.end(Buffer.from(pdf))
+      return
+    }
+
+    const tablas = tablasDelCongelado(frozen.resolved)
+    if (!tablas.length) throw new NotFound('Este reporte no tiene tablas.')
+    const pedida = new URL(req.url ?? '/', 'http://localhost').searchParams.get('tabla')
+    const k = pedida == null || pedida === '' ? 0 : indiceTabla(pedida)
+    if (k == null || k >= tablas.length) throw new NotFound('Este reporte no tiene esa tabla.')
+    const nombre = nombreDescarga(imp, frozen, 'csv', tablas.length > 1 ? k : undefined)
+    if (head) {
+      res.writeHead(200, cabeceras('text/csv; charset=utf-8', nombre))
+      res.end()
+      return
+    }
+    const { csv } = (await renderCsvPiece.execute({ piece: tablas[k], title: frozen.title, bom: true }, { agent: 'vergis-notas' })) as { csv: string }
+    deps.audit({ type: 'reporte-descargar', reporte: imp.id, formato: 'csv', tabla: `t${k}`, by: email })
+    res.writeHead(200, cabeceras('text/csv; charset=utf-8', nombre))
+    res.end(csv)
   }
 
   // ── Superficie «Mis reportes» (T8) ─────────────────────────────────────────────────────────
@@ -488,6 +582,8 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         }</tbody></table>`
       : ''
 
+    const descargarGrupo = grupoDescargar(imp.id, tablasDelCongelado(frozen.resolved), !!deps.convertirPdf)
+
     const banner =
       `<div class="imp-banner">Creado el ${escapeHtml(fechaCorta(imp.createdAt))} por ${escapeHtml(imp.owner)}` +
       `${imp.explicita ? '' : ' (nacido de una anotación, versión anterior)'} · solo lectura, sin drills</div>`
@@ -517,6 +613,10 @@ ul.notas li.nota{padding:11px 14px;margin:8px 0;background:var(--card);border:1p
 ul.notas li.nota[data-parent]{margin-left:26px}
 .notas-responder{display:flex;gap:8px;margin-top:8px}
 .notas-responder textarea{flex:1;min-height:38px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:7px 9px;font:inherit;font-size:13px}
+.imp-descargar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 18px}
+.imp-descargar .faceta-title{font-size:12px;font-weight:600;color:var(--muted);margin-right:4px}
+.imp-descargar a{display:inline-block;padding:7px 14px;font-size:12px;background:var(--card,#fff);color:var(--muted,#64748b);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none}
+.imp-descargar a:hover{color:var(--green,#16a34a);border-color:var(--green,#16a34a)}
 #nota-nueva{display:flex;gap:8px;max-width:640px}
 #nota-nueva textarea{flex:1;min-height:64px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font:inherit;font-size:13px}
 </style>`
@@ -527,6 +627,7 @@ ul.notas li.nota[data-parent]{margin-left:26px}
       css +
         `<p><a href="/reportes">← Mis reportes</a></p>` +
         banner +
+        descargarGrupo +
         `<div class="imp-cuerpo">${cuerpo}</div>` +
         `<h2>Anotaciones</h2>` +
         `<div id="nota-nueva"><textarea placeholder="Anota este reporte…" aria-label="Nueva anotación"></textarea>` +
@@ -566,6 +667,76 @@ export function tituloReporte(imp: Impresion): string {
   }
   const dato = imp.watermark ? fechaDia(imp.watermark) : 'sin marca de frescura'
   return `Reporte de ${pi} · dato del ${dato}`
+}
+
+/**
+ * Las tablas del congelado, en el MISMO orden en que `indexarCongelado` las numera (`t0`, `t1`, …),
+ * porque es el mismo recorrido. El `?tabla=t<k>` de la descarga nombra la misma tabla que la vista.
+ */
+export function tablasDelCongelado(tree: ResolvedNode): ResolvedNode[] {
+  return mapaDelCongelado(tree).tablas
+}
+
+/** `t<k>` → k; cualquier otra cosa → null. */
+function indiceTabla(raw: string): number | null {
+  const m = raw.trim().match(/^t(\d{1,4})$/)
+  return m ? Number(m[1]) : null
+}
+
+/** Nombre de la descarga: `reporte-<slug>-<fecha del dato>-<id8>[-t<k>].pdf|csv`. */
+export function nombreDescarga(imp: Impresion, frozen: CongeladoPi, ext: 'pdf' | 'csv', tabla?: number): string {
+  const dato = imp.watermark || frozen.watermark ? fechaDia(imp.watermark || frozen.watermark || '') : 'sin-fecha'
+  const t = tabla == null ? '' : `-t${tabla}`
+  return `reporte-${imp.piSlug}-${dato}-${imp.id.replace(/-/g, '').slice(0, 8)}${t}.${ext}`
+}
+
+/**
+ * Los parámetros de `render-html-piece` para dibujar un congelado: sin drills (es un documento), con su
+ * fecha del dato como corte as-of (el congelado solo guarda la marca de agua, así que `source` es
+ * `watermark`; sin ella, el tema dice «corte no disponible») y, con `print`, en papel: sin bandeja ni
+ * scripts y con la paleta de impresión. Lo usan la vista, el PDF y sus pruebas: un solo lugar.
+ */
+export function paramsRenderCongelado(frozen: CongeladoPi, opts?: { print?: boolean }): Record<string, unknown> {
+  return {
+    piece: sinDrills(frozen.resolved),
+    title: frozen.title,
+    theme: frozen.theme,
+    palette: frozen.palette,
+    ...(opts?.print ? { print: true } : {}),
+    meta: {
+      asOf: frozen.watermark ? { cutoff: frozen.watermark, source: 'watermark' } : undefined,
+      code: frozen.piSlug,
+    },
+  }
+}
+
+/** La cabecera del PDF: «Reporte de <PI> · dato del <fecha> · creado por <dueño> el <fecha>». */
+export function cabeceraPdf(imp: Impresion): string {
+  return `${tituloReporte(imp)} · creado por ${imp.owner} el ${fechaCorta(imp.createdAt)}`
+}
+
+/** Pone la cabecera al inicio del `<body>` del documento (o al inicio, si el HTML no lo trae). */
+export function conCabecera(html: string, texto: string): string {
+  const cab =
+    `<div class="reporte-cabecera" style="margin:0 0 14px;padding:0 0 8px;border-bottom:1px solid #cbd5e1;font-size:11px;color:#475569">` +
+    `${escapeHtml(texto)}</div>`
+  const m = html.match(/<body[^>]*>/i)
+  if (!m || m.index == null) return cab + html
+  const fin = m.index + m[0].length
+  return html.slice(0, fin) + cab + html.slice(fin)
+}
+
+/** El grupo «Descargar» de la vista: PDF (si hay sidecar) y CSV por tabla (si hay tablas). */
+function grupoDescargar(id: string, tablas: ResolvedNode[], conPdf: boolean): string {
+  const base = `/reportes/${escapeHtml(id)}`
+  const links: string[] = []
+  if (conPdf) links.push(`<a href="${base}/pdf" title="El reporte como PDF, tal como se congeló">PDF</a>`)
+  tablas.forEach((t, k) => {
+    const rotulo = tablas.length > 1 ? `CSV · ${escapeHtml(String(t.title ?? `tabla ${k + 1}`))}` : 'CSV'
+    links.push(`<a href="${base}/csv${tablas.length > 1 ? `?tabla=t${k}` : ''}" title="Las filas de la tabla congelada, valores sin formato">${rotulo}</a>`)
+  })
+  if (!links.length) return ''
+  return `<div class="faceta imp-descargar"><span class="faceta-title">Descargar</span>${links.join('')}</div>`
 }
 
 function fechaDia(iso: string): string {

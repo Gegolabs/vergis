@@ -200,7 +200,7 @@ import { readOnlyRoleOf, resolvePins, type PinsParam } from './pinned-filters'
 import { indexHtml as renderCatalog } from './catalog'
 import { createNovedadesHandler } from './novedades'
 import { createPiConfig, type PiConfigHandler } from './pi-config'
-import { createNotas, sinDrills, type CongeladoPi, type NotasHandler } from './notas'
+import { createNotas, paramsRenderCongelado, type CongeladoPi, type NotasHandler } from './notas'
 import { purgarRetencion, PURGA_INTERVALO_MS } from './notas-settings'
 import type { MirandaHandler } from './miranda'
 import { checkDeploymentConfig, reportDeploymentConfig, configCheckMode } from './deployment-check'
@@ -1555,19 +1555,14 @@ try {
     },
     // El congelado se re-renderiza SIN drills y SIN la sección de reportes y comentarios: es un
     // documento, no una vista. Navegar desde él a dato de hoy rompería la promesa de que lo que se ve es lo que se vio.
-    renderCongelado: async (frozen) => {
-      const out = (await renderHtmlPiece.execute(
-        {
-          piece: sinDrills(frozen.resolved),
-          title: frozen.title,
-          theme: frozen.theme,
-          palette: frozen.palette,
-          meta: { date: frozen.watermark ? new Date(frozen.watermark) : undefined, code: frozen.piSlug },
-        },
-        { agent: 'vergis-notas' },
-      )) as { html?: string }
+    renderCongelado: async (frozen, opts) => {
+      // Sin drills, con su fecha del dato como corte y, para el PDF del reporte (CAP-237), en papel.
+      const out = (await renderHtmlPiece.execute(paramsRenderCongelado(frozen, opts), { agent: 'vergis-notas' })) as { html?: string }
       return out.html ?? ''
     },
+    // El mismo sidecar y el mismo `config.pdf` que `/<slug>/pdf`: sin `VERGIS_PDF_SERVICE_URL` no hay
+    // cliente, y `/reportes/<id>/pdf` responde 404 como la del PI.
+    ...(config.pdf.serviceUrl ? { convertirPdf: createPdfClient({ serviceUrl: config.pdf.serviceUrl, timeoutMs: config.pdf.timeoutMs }) } : {}),
     avatarFor: async (email) => {
       const isAdmin = governance ? await governance.isAdmin(email) : false
       const hasMiranda = await hasMirandaFor(email, isAdmin)

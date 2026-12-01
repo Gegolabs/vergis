@@ -68,6 +68,25 @@ Vale para todo reporte, también para los creados antes de este gesto. Un objeti
 tiene (una fila, una columna o un indicador inexistentes) se rechaza con `400`. Las filas anotadas
 quedan marcadas en la tabla del reporte.
 
+### Descargar el reporte: PDF y CSV
+
+La vista del reporte trae un grupo **«Descargar»** con **PDF** y **CSV**. Los dos salen **del
+congelado**, nunca del dato vivo: descargar mañana un reporte de ayer da lo de ayer, igual que verlo.
+
+| Descarga | Ruta | Qué trae |
+|--|--|--|
+| PDF | `GET /reportes/<id>/pdf` | El reporte en papel (sin bandeja, sin scripts, con la paleta de impresión), por el mismo sidecar HTML→PDF que `/<slug>/pdf`. Lleva como cabecera «Reporte de <PI> · dato del <fecha> · creado por <dueño> el <fecha>». Sin `VERGIS_PDF_SERVICE_URL` la ruta responde `404` y la vista no ofrece el botón |
+| CSV | `GET /reportes/<id>/csv[?tabla=t<k>]` | Una tabla del congelado con la misma regla que el CSV del PI: encabezados = rótulos, valores crudos, BOM UTF-8. Por omisión la primera tabla; con varias, `?tabla=t0`, `t1`, … en el orden del documento, y la vista ofrece un CSV por tabla. Un reporte sin tablas responde `404` «Este reporte no tiene tablas» |
+
+**Se autorizan exactamente como la vista**: el dueño o quien lo tiene compartido y vigente. Quien no
+puede verlo (sin compartición, con la compartición revocada, sin identidad) recibe `404` en las dos,
+el mismo que un id inexistente: la descarga no distingue un reporte vedado de uno que no existe (la
+vista, `GET /reportes/<id>`, sí lo distingue: responde `403` al vedado). No se re-consulta el
+dato: el congelado ya nació filtrado por la RLS del dueño. Las **anotaciones no viajan** en ninguna de
+las dos (son personales). El archivo se llama `reporte-<slug>-<fecha del dato>-<id8>.pdf|csv` (con
+`-t<k>` cuando el reporte tiene varias tablas). Cada descarga deja un evento `reporte-descargar`; un
+`HEAD` autoriza igual y responde las mismas cabeceras, pero no convierte ni audita: no es una descarga.
+
 ## 4 · El comentario del PI
 
 Cada PI tiene **un hilo**: la conversación de todos sobre ese PI, con respuestas. La bandeja lo abre
@@ -185,6 +204,8 @@ cambian: son la persistencia, no la superficie.
 | `POST /<slug>/comentarios/<id>/editar` · `/borrar` | El autor edita o borra su comentario |
 | `GET /reportes` | Míos + compartidos conmigo |
 | `GET /reportes/<id>` | El reporte congelado, en solo lectura, con su panel de anotaciones |
+| `GET /reportes/<id>/pdf` | El reporte en PDF, desde el congelado (solo con el sidecar; si no, `404`) |
+| `GET /reportes/<id>/csv` | Una tabla del congelado en CSV (`?tabla=t<k>`; por omisión, la primera) |
 | `POST /reportes/<id>/anotaciones` | Anota o responde sobre un reporte; `objetivo`: `{tipo:'impresion'}` (la vista entera), `{tipo:'fila', tabla, fila}`, `{tipo:'celda', tabla, fila, campo}`, `{tipo:'agregado', tabla, campo}` (el total de una columna) o `{tipo:'agregado', kpi}` |
 | `POST /reportes/<id>/compartir` · `/revocar` · `/borrar` | Actos del dueño |
 | `/impresiones`, `/impresiones/<id>` y subrutas | `301` a su par bajo `/reportes` |
