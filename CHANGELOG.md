@@ -63,7 +63,21 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### Plataforma: el reporte se descarga en PDF y en CSV (CAP-237)
+## 0.52.0 — 2026-12-01
+
+El reporte se **descarga en PDF y en CSV** desde su vista, los dos desde el congelado. Corrige además la cabecera de la vista del reporte, que decía «corte no disponible» aunque el congelado guarda la fecha del dato.
+
+**Qué exige al operador, en una mirada** (el detalle está en su sección):
+
+1. **Nada obligatorio.** Sin env nuevo, sin migración y sin cambio de esquema en ningún store: volver a 0.51.x no exige restaurar nada.
+2. **El PDF del reporte usa el sidecar HTML→PDF que ya sirva al PI** (`VERGIS_PDF_SERVICE_URL`). Sin él, `/reportes/<id>/pdf` responde `404` y la vista no ofrece el botón; el CSV no lo necesita.
+3. **Auditoría:** un evento nuevo, `reporte-descargar`. Puede sumarse a un filtro de log por nombre de evento.
+4. **Plugin `vergis`:** sin cambios propios. El `vergis-ops.json` tiene la misma forma que en 0.51.0.
+5. **La ruta de transición `POST /<slug>/imprimir` sigue respondiendo igual que `/reporte` durante 0.52.x.** 0.51.0 anunció que se retiraba en la Y siguiente. El retiro pasa a 0.53.0, y un cliente que todavía la use no pierde nada con esta versión.
+
+**Sin corroborar contra una instancia:** la descarga se midió con pruebas en CI y con un arnés contra un servidor real y el sidecar real, no en una instancia viva.
+
+### Plataforma: el reporte se descarga en PDF y en CSV (CAP-237, PR #71)
 
 La vista de un reporte (`/reportes/<id>`) trae un grupo **«Descargar»** con **PDF** y **CSV**, lo mismo que exporta el PI. Los dos salen **del congelado**: descargar un reporte de ayer da lo de ayer. Doc: [capa-de-notas.md §3](docs/capa-de-notas.md).
 

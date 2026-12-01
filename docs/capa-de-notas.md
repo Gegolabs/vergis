@@ -197,7 +197,7 @@ cambian: son la persistencia, no la superficie.
 | Ruta | Qué hace |
 |--|--|
 | `POST /<slug>/reporte` | «Crear reporte»: congela la vista actual |
-| `POST /<slug>/imprimir` | Igual que `/reporte` durante 0.51.x; se retira en la Y siguiente |
+| `POST /<slug>/imprimir` | Igual que `/reporte` durante 0.51.x y 0.52.x; se retira en 0.53.0 |
 | `POST /<slug>/notas` | `410 Gone`: en el PI se comenta; se anota en un reporte |
 | `GET /<slug>/comentarios` | El hilo del PI |
 | `POST /<slug>/comentarios` | Comenta el PI, o responde (`parentId`) |

@@ -7,6 +7,10 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
 
 ## Sin publicar
 
+## 0.52.0 — 2026-12-01
+
+Sin cambios propios del plugin: sube en lockstep con el Producto. El `vergis-ops.json` no cambia de forma.
+
 ## 0.51.0 — 2026-11-30
 
 - **Las sondas entran con una identidad de servicio (CAP-231), y ninguna firma como otro.** `smoke`,
