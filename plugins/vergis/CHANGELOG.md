@@ -7,6 +7,8 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
 
 ## Sin publicar
 
+## 0.51.0 — 2026-11-30
+
 - **Las sondas entran con una identidad de servicio (CAP-231), y ninguna firma como otro.** `smoke`,
   `marks ruta`, `contract` y el verbo nuevo `leer` comparten una sola costura, `lib/acceso.mjs`: el
   programa de sonda recibe la RUTA del archivo del token (nunca el valor: ni argv, ni el entorno de un
