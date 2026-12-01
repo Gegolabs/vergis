@@ -1,7 +1,7 @@
 // D16 · declaración de LLAVES DE NEGOCIO en el DSL (`data.<dataset>.anchor`).
-// El anchor dice a qué entidad gobernada corresponden las filas de un dataset y qué columnas
-// identifican una fila — es lo que permite clavar un comentario en un REGISTRO (y que lo dicho sobre
-// la empleada 4021 sea lo mismo se mire desde el PI que se mire). Es DESCRIPTIVO: no autoriza nada.
+// El anchor decía a qué entidad gobernada corresponden las filas de un dataset y qué columnas
+// identifican una fila. Es un campo OBSOLETO y sin efecto (el comentario es del PI): el esquema lo
+// sigue aceptando y validando para que ningún spec cambie de veredicto, y la carga emite un aviso.
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,7 +36,7 @@ delivery:
 `
 
 describe('anchor · declaración válida', () => {
-  it('un dataset SIN anchor sigue siendo válido (el gesto de comentar simplemente no se ofrece)', () => {
+  it('un dataset SIN anchor sigue siendo válido (anchor es un campo obsoleto y sin efecto)', () => {
     expect(() => validate(spec(''))).not.toThrow()
     const s = parseSpec(spec('')) as { data: Record<string, { anchor?: unknown }> }
     expect(s.data['empleados'].anchor).toBeUndefined()
@@ -54,11 +54,11 @@ describe('anchor · declaración válida', () => {
 })
 
 describe('anchor · rechazos fail-loud', () => {
-  it('entidad sin esquema → rechazo (una referencia de una parte no unifica entre PIs)', () => {
+  it('entidad sin esquema → rechazo (se sigue validando aunque no tenga efecto)', () => {
     expect(() => validate(spec('    anchor: { entity: dim_empleado, key: [rut] }'))).toThrow(/calificada por esquema|schema/i)
   })
 
-  it('llave vacía → rechazo (sin llave no hay registro al que clavar el comentario)', () => {
+  it('llave vacía → rechazo (el campo obsoleto se sigue validando: el veredicto de un spec no cambia)', () => {
     expect(() => validate(spec('    anchor: { entity: dbo.dim_empleado, key: [] }'))).toThrow()
   })
 

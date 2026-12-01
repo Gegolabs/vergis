@@ -5,13 +5,12 @@ import { normalizeDrills } from '../compose'
 import { parseIsoDuration } from '../freshness'
 
 /**
- * Identidad de NEGOCIO de las filas de un dataset (D16): a qué entidad gobernada corresponden y qué
- * columnas componen su llave. Habilita el gesto de comentar un registro — un comentario se clava en
- * la entidad + la llave, no en el PI, y por eso lo dicho sobre la empleada 4021 es lo mismo se mire
- * desde el PI que se mire.
+ * Llave de negocio de un dataset (`data.<ds>.anchor`) — **campo obsoleto**. Declaraba qué registro es
+ * una fila para clavarle un comentario. El comentario es del PI, no de un registro, así que `anchor`
+ * ya no tiene efecto: el esquema lo sigue aceptando (y validando, para no romper specs) y la carga del
+ * spec emite un aviso de campo obsoleto (`anchorObsoleto`).
  *
- * Es DESCRIPTIVA, jamás autorizadora: no concede ni niega acceso (el spec sigue authz-blind). La
- * autorización de escribir un comentario se verifica contra el DATO, al escribir.
+ * Es DESCRIPTIVA, jamás autorizadora: no concede ni niega acceso (el spec sigue authz-blind).
  */
 export interface MiraAnchor {
   /** La entidad gobernada, calificada por esquema (`schema.tabla`). */
@@ -26,7 +25,7 @@ export interface MiraDataset {
   capability: string
   params?: Record<string, unknown>
   shape?: { type?: string; fields?: Record<string, string> }
-  /** Llave de negocio declarada (D16). Ausente ⇒ el gesto de comentar no se ofrece (fail-closed). */
+  /** Llave de negocio (D16) — obsoleta, sin efecto. Ver `MiraAnchor`. */
   anchor?: MiraAnchor
   /** Frescura POR-DATASET (además de la global de quality.freshness): `watermark_field` es un
    *  CAMPO del propio dataset; `max_age` (opcional, #411) una duración ISO 8601 soportada. Ver freshness.ts. */
@@ -1449,8 +1448,8 @@ export function collectDistributions(
 }
 
 /**
- * Valida las declaraciones `data.<dataset>.anchor` (D16). El `anchor` describe la identidad de
- * negocio de las filas — es lo que permite clavar un comentario en un REGISTRO y no en un PI.
+ * Valida las declaraciones `data.<dataset>.anchor` (D16), un campo OBSOLETO y sin efecto (ver
+ * `MiraAnchor`). Se sigue validando para que un spec que lo declara no cambie de veredicto.
  *
  * Se exige: `entity` calificada por esquema (`schema.tabla` — es la clave que unifica el comentario
  * entre PIs, y una referencia de una sola parte no es resoluble), `key` no vacía, y —cuando el
@@ -1471,7 +1470,7 @@ export function validateAnchors(spec: MiraSpec): void {
         path: `data.${name}.anchor.entity`,
         value: anchor.entity,
         message: `El anchor de '${name}' declara la entidad '${anchor.entity}', que no está calificada por esquema.`,
-        remediation: 'Declarar la entidad gobernada como `schema.tabla` (p.ej. `dbo.dim_empleado`): es la referencia que unifica el comentario entre PIs.',
+        remediation: 'Declarar la entidad gobernada como `schema.tabla` (p.ej. `dbo.dim_empleado`), o retirar el `anchor`: es un campo obsoleto y sin efecto.',
       })
     }
     const key = anchor.key ?? []
@@ -1481,7 +1480,7 @@ export function validateAnchors(spec: MiraSpec): void {
         code: 'anchor-key-empty',
         path: `data.${name}.anchor.key`,
         value: anchor.key,
-        message: `El anchor de '${name}' no declara llave: sin llave no hay registro al que clavar un comentario.`,
+        message: `El anchor de '${name}' no declara llave.`,
         remediation: 'Declarar en `key` las columnas del dataset que identifican unívocamente una fila.',
       })
     }
@@ -1495,7 +1494,7 @@ export function validateAnchors(spec: MiraSpec): void {
           path: `data.${name}.anchor.key`,
           value: col,
           message: `La llave del anchor de '${name}' usa la columna '${col}', que no está declarada en data.${name}.shape.fields.`,
-          remediation: `Declarar '${col}' en shape.fields o corregir la llave (un comentario anclado a una columna inexistente queda colgando en silencio).`,
+          remediation: `Declarar '${col}' en shape.fields, corregir la llave o retirar el \`anchor\` (campo obsoleto y sin efecto).`,
         })
       }
     }
@@ -1510,6 +1509,22 @@ export function validateAnchors(spec: MiraSpec): void {
       })
     }
   }
+}
+
+/**
+ * Avisos de campo obsoleto de un spec: hoy, cada `data.<ds>.anchor`. No bloquea nada — el spec se sirve
+ * igual —; dice qué declaración quedó sin efecto y qué hacer con ella.
+ */
+export function anchorObsoleto(spec: MiraSpec): string[] {
+  const out: string[] = []
+  for (const [name, ds] of Object.entries(spec.data ?? {})) {
+    if (!ds?.anchor) continue
+    out.push(
+      `data.${name}.anchor es un campo obsoleto y no tiene efecto: el comentario es del PI, no de un registro. ` +
+        'Se puede retirar del spec; para dejar constancia sobre una fila, se crea un reporte y se anota.',
+    )
+  }
+  return out
 }
 
 /** Identificador SQL admisible como columna de un filtro (`dbo.tabla.[col]`) — nunca algo del usuario. */

@@ -6,7 +6,7 @@
  * un env fake en tests — y valida los numéricos (cierra el hallazgo NaN: `PORT=abc` → `listen(NaN)`,
  * `VERGIS_INTERACTIVE_MAX_ROWS` NaN pasado a Mira sin chequeo).
  *
- * `VERGIS_ANNOTATION_SECRET` está DEPRECADO (la capa de notas no usa tokens por fila): si viene en el
+ * `VERGIS_ANNOTATION_SECRET` está DEPRECADO (reportes y comentarios no usan tokens por fila): si viene en el
  * entorno se ignora con aviso — el secreto CSRF se fija con `VERGIS_CSRF_SECRET`. Ver
  * `deprecatedEnvWarnings`.
  *
@@ -662,12 +662,12 @@ export function deprecatedEnvWarnings(env: Env = process.env): string[] {
   if ((env['VERGIS_ANNOTATION_SECRET'] ?? '') !== '') {
     out.push(
       'VERGIS_ANNOTATION_SECRET está DEPRECADO y se ignora: el esquema de tokens por fila fue retirado ' +
-        'con la capa de notas. El secreto CSRF de las superficies de gestión se fija con VERGIS_CSRF_SECRET.',
+        'y no tiene reemplazo. El secreto CSRF de las superficies de gestión se fija con VERGIS_CSRF_SECRET.',
     )
   }
   for (const k of ['VERGIS_ANNOTATIONS_DB', 'VERGIS_ANNOTATIONS_URL']) {
     if ((env[k] ?? '') !== '') {
-      out.push(`${k} está DEPRECADO y se ignora: el store de anotaciones fue reemplazado por la capa de notas (VERGIS_NOTES_DB).`)
+      out.push(`${k} está DEPRECADO y se ignora: el almacén de reportes y comentarios vive en VERGIS_NOTES_DB.`)
     }
   }
   return out

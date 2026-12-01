@@ -122,11 +122,11 @@ export const mirandaValidateCaps = (servingCaps: Iterable<string>): string[] => 
 
 /**
  * ¿Esta identidad ve la entrada «Miranda» en el menú del avatar? DEFINICIÓN ÚNICA para las TRES
- * superficies que pintan ese menú — el catálogo, `/admin` y `/impresiones`.
+ * superficies que pintan ese menú — el catálogo, `/admin` y `/reportes`.
  *
  * Existe por el defecto #307: no había tal definición. Cada marco armaba su `avatarMenu(...)` con
  * los props que tenía a mano en su propio sitio, así que `hasMiranda` —nacido en el catálogo— nunca
- * llegó a los otros dos y el ítem desaparecía al entrar a `/admin` o a `/impresiones` con el scope
+ * llegó a los otros dos y el ítem desaparecía al entrar a `/admin` o a `/reportes` con el scope
  * puesto. La causa no es el prop olvidado sino que el menú se arma N veces; con la decisión en una
  * sola función, inyectada, una superficie nueva no puede nacer con un menú distinto de las demás.
  *

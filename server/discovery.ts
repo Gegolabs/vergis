@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs'
 import { claimValues, diagnoseClaims, isPublic, type ClaimDenial, type ClaimSet, type PolicyDecl } from '@vergis/policy'
 import type { ProtoRegistry } from './proto-registry'
 import { analyzeSqlTables } from './sql-tables'
+import { RUTAS_DEL_NODO } from './static-config'
 import { createCachedScanner } from './hot-reload'
 import type { Engine } from './config'
 
@@ -182,6 +183,11 @@ export function createDiscovery(deps: DiscoveryDeps): Discovery {
         // Dos specs con el mismo slug: la 2ª es inalcanzable (el router hace `all.find` → la 1ª gana).
         // Antes pasaba en silencio; ahora se avisa. Usar un identity.code distinto.
         log(`[vergis-rls] '${p}' colisiona en slug '${slug}' con un PI ya descubierto — el segundo queda inalcanzable. Diferenciar identity.code.`)
+      }
+      if (RUTAS_DEL_NODO.includes(slug)) {
+        // Un slug que es una ruta propia del nodo (`reportes`, `impresiones`, `admin`…) queda tapado:
+        // el router despacha esa ruta antes del slug-lookup. Se avisa nombrando el choque.
+        log(`[vergis-rls] '${p}' usa el slug '${slug}', que es una ruta reservada del nodo — el PI queda inalcanzable. Usar otro identity.code.`)
       }
       const databaseRefs = [...new Set(entradas.map((d) => d.databaseRef ?? '').filter(Boolean))]
       const specName = identity.displayName ?? code

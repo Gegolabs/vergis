@@ -200,7 +200,7 @@ export function validarPerfilesConsola(profiles: Record<string, SqlConnectionPro
 
 /**
  * ¿Esta identidad ve la entrada «Consola SQL» en el menú del avatar? **Una sola definición** para
- * todas las superficies que pintan ese menú — el catálogo, `/admin` y `/impresiones`. Es la lección
+ * todas las superficies que pintan ese menú — el catálogo, `/admin` y `/reportes`. Es la lección
  * de #307: cuando cada marco arma su `avatarMenu(...)` por su cuenta, el prop nace y muere en el
  * primero, y la capacidad queda invisible donde nadie la puso. Fail-closed: sin flag o sin store de
  * gobierno no la ve nadie.

@@ -1,179 +1,208 @@
-# La capa de notas — impresiones, anotaciones y comentarios
+# Comentarios y anotaciones
 
 > **Documentación canónica del Producto.** Define cómo Mira/Vergis guarda **lo que una persona dice
-> sobre lo que ve** — para humanos que lo operan y para **agentes** que usan este Botlet.
+> sobre lo que ve**, para las personas que lo operan y para los **agentes** que usan este Botlet.
 > Comportamiento genérico, independiente de instancia. Complementa
 > [`gobierno-permisos.md`](gobierno-permisos.md).
 
 ## 1 · ¿Qué problema resuelve?
 
-Un Producto de Información responde una pregunta con datos. Pero el trabajo no termina ahí: alguien
-mira una fila y sabe algo que el dato no dice. «Este folio ya lo revisó Contabilidad». «Esta cifra
-está mal, falta la nota de crédito». «Ojo con este proveedor». Ese conocimiento es tan valioso como
-el dato, y hasta ahora no tenía dónde vivir.
+Un Producto de Información responde una pregunta con datos, pero el trabajo no termina ahí: alguien
+mira la vista y sabe algo que el dato no dice. Ese conocimiento tiene dos formas que no se parecen, y
+confundirlas produce un sistema que no sirve para ninguna:
 
-La capa de notas le da lugar, con una distinción que gobierna todo lo demás: **hay dos cosas
-distintas que la gente quiere decir**, y confundirlas produce un sistema que no sirve para ninguna.
+- **La conversación sobre el PI**, entre todos los que lo usan, para hacerlo evolucionar: «el total
+  de la semana no incluye las notas de crédito», «¿podemos sumar una columna de margen?».
+- **La constancia de lo que uno vio**, sobre una foto fija de la vista: «en este corte, el folio 762
+  no cuadra». Es la hoja impresa en la mano, con lo escrito al margen.
 
-## 2 · Las dos especies
+## 2 · ¿Cuál es la tesis?
 
-| | **Anotación** | **Comentario** |
+| | **Comentar** | **Anotar** |
 |--|--|--|
-| ¿Sobre qué? | Sobre **lo que vi**: una impresión congelada | Sobre **un registro**: la empleada 4021 |
-| ¿Cuánto dura? | Lo que dure la impresión (retención configurable) | Permanente, mientras exista el registro |
-| ¿Quién la ve? | Yo, y quien reciba la impresión compartida | Cualquiera que vea ese registro, **en cualquier PI** |
-| ¿Cuándo se autoriza? | Al **imprimir** (el congelado nace ya filtrado por RLS) | Al **escribir** (se verifica contra el dato vivo) |
-| Caso típico | «En la vista de la semana 24, este total no cuadra» | «Contabilidad: OK» pegado al folio |
+| Instrumento | El **PI**, completo | Un **reporte**, en lo concreto que contiene: una celda, una fila, un agregado o la vista entera |
+| ¿El objeto cambia? | Sí: el PI es vivo | No: el reporte está congelado con su fecha del dato y la versión de su spec |
+| ¿Para quién? | **Colaborativo** por estructura: lo lee quien puede abrir el PI | **Para uno mismo**; se comparte como acto del dueño, revocable |
+| ¿Para qué? | Hacer **evolucionar el PI** entre todos | Dejar constancia de lo que uno vio y pensó |
+| Imagen | La conversación alrededor de un documento de trabajo | El reporte impreso en la mano, con las notas al margen que te acompañan |
 
-La consecuencia práctica de la fila «¿quién la ve?»: un comentario sobre la empleada 4021 es **el
-mismo** se llegue desde el PI de Personas o desde el de Remuneraciones. La conversación sigue al
-registro, no a la pantalla donde se abrió.
+**El verbo implica el instrumento.** No existe «anotar un PI» ni «comentar un reporte», ni en la
+interfaz, ni en la API, ni en esta documentación. Un **comentario** vive en un PI y una
+**anotación** vive en un reporte.
 
-## 3 · La impresión
+La consecuencia práctica: no se comenta «el folio 762», porque el PI que lo muestra puede cambiar en
+cualquier momento. Se **anota** el folio 762 en un reporte, o se **comenta** el PI de folios.
 
-Una **impresión** es lo que viste, congelado tal como lo viste: las filas, la forma, el recorte
-(página y parámetros de navegación), la fecha del dato (`watermark`), la versión del spec y quién la
-tomó. No es un enlace a una vista: es un documento. Abrirla mañana muestra lo de ayer, que es
-exactamente lo que hace que anotarla signifique algo.
+## 3 · El reporte
 
-Nace de dos maneras:
+Un **reporte** es lo que viste, congelado tal como lo viste: las filas, la forma, el recorte (vista y
+parámetros de navegación), la fecha del dato (`watermark`), la versión del spec y quién lo creó. No
+es un enlace a una vista: es un documento. Abrirlo mañana muestra lo de ayer, que es exactamente lo
+que hace que anotarlo signifique algo.
 
-- **«Imprimir»** — un acto deliberado desde la bandeja del PI.
-- **Materialización perezosa** — la primera anotación sobre una vista hace nacer su impresión sola.
-  Nadie tiene que entender el concepto para usarlo: anota, y lo anotado queda con su contexto.
+Nace **solo** de **«Crear reporte»**, en la bandeja del PI. Crear dos veces la misma vista son dos
+reportes: es un acto deliberado, no una reutilización.
 
-**Identidad del sustrato.** Anotar tres filas de la misma vista no produce tres impresiones. Dos
-anotaciones comparten impresión si coinciden la vista, el recorte, el watermark y el spec, y si
-ocurren dentro de la misma **sesión de trabajo** (12 h desde la última actividad). Vista nueva,
-watermark nuevo o sesión nueva ⇒ impresión nueva.
+El reporte congela dato **ya filtrado por la RLS de su dueño**: nació de un render bajo su identidad,
+así que anotarlo no vuelve a preguntar nada. Se ve **en solo lectura y sin drills**: navegar desde un
+reporte a una vista viva llevaría a dato de hoy dentro del marco de un dato de ayer. Su título dice
+«Reporte de <PI> · dato del <fecha>».
 
-Se ve **read-only y sin drills**: navegar desde una impresión a una vista viva llevaría a dato de
-hoy dentro del marco de un dato de ayer.
+Dentro del reporte (`/reportes/<id>`) se **anota**, con respuestas, y quien lo recibe compartido también
+lo anota. El gesto primero, siempre a la vista, es **«Anotar el reporte completo»**: la anotación
+general sobre el reporte entero. Para anotar algo concreto se hace clic sobre ello en el reporte y
+aparece **«Anotar la selección»**:
 
-## 4 · El comentario y la llave de negocio
+| Clic sobre… | Se anota | El panel lo dice |
+|--|--|--|
+| Nada: «Anotar el reporte completo» | El **reporte entero** | «sobre el reporte completo» |
+| Una celda del cuerpo de una tabla | La **fila** (por omisión) o, a elección, esa **celda** | «sobre la fila 2 · 762» · «sobre Monto de la fila 2 · 762» |
+| El total del pie de una tabla | Un **agregado**: el total de esa columna | «sobre el total de Monto» |
+| Un indicador | Un **agregado**: ese indicador | «sobre el indicador Ventas» |
 
-Para clavar un comentario en un registro hace falta saber **qué registro es**. Eso lo declara el
-spec, en el dataset:
+**Una fila se identifica por su posición en el congelado.** El reporte es inmutable: sus filas se
+guardaron una vez, en el orden en que se sirvieron, y la posición de cada una no cambia nunca, ni al
+ordenar, filtrar o agrupar la tabla en pantalla. Por eso no hace falta ninguna llave de negocio. La
+tabla se identifica por su orden en el documento y el indicador, por el suyo entre los indicadores.
+Vale para todo reporte, también para los creados antes de este gesto. Un objetivo que el reporte no
+tiene (una fila, una columna o un indicador inexistentes) se rechaza con `400`. Las filas anotadas
+quedan marcadas en la tabla del reporte.
 
-```yaml
-data:
-  empleados:
-    capability: execute-sql-dwh
-    params: { sql: "select rut, nombre, sueldo from dbo.dim_empleado" }
-    anchor:
-      entity: dbo.dim_empleado   # la entidad gobernada — es lo que unifica el comentario ENTRE PIs
-      key: [rut]                 # columnas del dataset que identifican una fila
-      display: nombre            # (opcional) columna legible para nombrar el registro
-```
+## 4 · El comentario del PI
 
-`anchor` es **descriptivo, jamás autorizador**: dice qué es una fila, no quién puede verla. El spec
-sigue siendo authz-blind.
+Cada PI tiene **un hilo**: la conversación de todos sobre ese PI, con respuestas. La bandeja lo abre
+con **«Comentar el PI»**, que muestra el número de comentarios como insignia.
 
-**Sin `anchor` no hay gesto.** Un dataset que no declaró llave no ofrece comentar, y el endpoint
-responde 404: la capacidad no existe ahí. Es deliberado — un comentario anclado a una llave
-inventada queda colgando en silencio, que es peor que no poder comentar.
+- **Autorización.** Lee y escribe el hilo quien puede abrir el PI (el gate de artefacto, `canAccess`).
+  Quien no puede recibe `404`, al leer y al escribir, igual que si el PI no existiera. No se consulta
+  el dato, y el hilo no expone filas.
+- **Contexto de lectura.** Cada comentario guarda la vista (`page`) y la fecha del dato (`watermark`)
+  del momento en que se escribió. No son un ancla: el PI pudo cambiar después, y el hilo lo dice
+  («escrito sobre el dato del 30-11»).
+- **Edición.** El autor edita o borra lo suyo. Un comentario con respuestas se vacía en vez de
+  borrarse, para que el hilo no se rompa.
+- **El correo del autor es de la persona, no del PI.** Quien lee el hilo con identidad ve el correo y
+  el nombre visible de cada autor. Sin identidad —un PI de política pública, abierto a cualquiera— ve
+  solo el nombre visible y nunca el correo. El nombre visible sale de la parte local del correo
+  (`ana.perez@…` → «Ana Perez»), sin el dominio: la plataforma no guarda otro nombre de las personas.
+  Sin identidad no se escribe.
 
-### El gate se verifica contra el dato
+En la tabla del PI no hay marcador por fila ni acción por registro: el comentario es del PI.
 
-Al escribir un comentario, el servidor **re-ejecuta la recuperación del dataset bajo la identidad
-del autor** y exige que la fila con esa llave esté en el resultado. Si no está: 403.
+### `anchor` es un campo obsoleto
 
-Esto no es un detalle de implementación, es la decisión. Verificar contra un token firmado sería
-verificar contra lo que el servidor dijo *antes*; una autorización revocada seguiría escribiendo con
-tokens de páginas viejas. Verificar contra el dato pregunta lo que corresponde: *¿esta persona ve
-esta fila, ahora?* La lectura del hilo es igual de estricta.
+`data.<ds>.anchor` declara la llave de negocio de un dataset y no tiene efecto: el comentario es del
+PI y una fila del reporte se identifica por su posición. El esquema lo acepta —y lo valida, para que
+ningún spec cambie de veredicto— y la carga del spec emite un aviso de campo obsoleto, una vez por spec
+cargado. Se puede retirar del spec sin consecuencia.
 
-En la tabla, un registro comentado lleva un **marcador** discreto en la esquina de la celda; al
-hacer clic se abre el hilo. Solo viajan al navegador las llaves que **tienen** comentarios, y solo
-de filas que la RLS ya autorizó: el render es escaso y no delata la existencia de filas no servidas.
+### Los comentarios por registro (legado)
 
-## 5 · Compartir
+Un comentario escrito sobre un registro, sin PI, **no se borra ni se mueve a un PI**: no consta en qué
+PI se escribió, y ponerlo en uno sería inventar el lugar. Esos comentarios quedan marcados como **legado**: no aparecen en ningún hilo, y
+`/admin/plataforma` los lista con su entidad, su llave, su autor y su texto para que el operador
+decida qué hacer con cada uno. El arranque avisa en el log cuántos hay.
 
-Compartir una impresión es un **acto gobernado**: solo el dueño, con registro de quién y cuándo, y
-revocable. El receptor ve exactamente lo que el emisor vio — modelo documento, no modelo enlace.
+## 5 · Compartir un reporte
 
-La revocación es **hacia adelante**: el receptor pierde el acceso, pero las notas que ya escribió
-persisten. El trabajo humano no se borra por un cambio de permiso.
+Compartir un reporte es un **acto gobernado**: solo el dueño, con registro de quién y cuándo, y
+revocable. El receptor ve exactamente lo que el dueño vio (modelo documento, no modelo enlace).
 
-El registro de compartición **es** la fuente de «Compartidas conmigo»: el control y la funcionalidad
+La revocación es **hacia adelante**: el receptor pierde el acceso, pero las anotaciones que ya
+escribió persisten. El trabajo humano no se borra por un cambio de permiso.
+
+El registro de compartición **es** la fuente de «Compartidos conmigo»: el control y la funcionalidad
 son la misma pieza, así que no pueden desincronizarse.
 
-## 6 · «Mis impresiones»
+El hilo del PI no se comparte: lo lee quien puede abrir el PI, y eso lo decide el gobierno del PI.
 
-Superficie de plataforma, accesible desde el menú del avatar. Dos zonas: **mías** y **compartidas
-conmigo** (con quién la envió y cuándo). Filtros por PI, fecha y presencia de notas.
+## 6 · «Mis reportes»
 
-Está en el menú a propósito: una capacidad que no se ve, no existe.
+Superficie de plataforma, accesible desde el menú del avatar. Dos zonas: **míos** y **compartidos
+conmigo** (con quién lo envió y cuándo). Filtros por PI, fecha y presencia de anotaciones.
 
-Los comentarios **no** viven aquí — viven pegados a sus registros, que es donde se buscan.
+Está en el menú a propósito: una capacidad que no se ve no existe.
 
-## 7 · Lo que el motor nunca hace
+Los comentarios **no** viven aquí: viven en el hilo de su PI.
 
-**El motor jamás lee una nota.** Ninguna query, filtro, KPI, cruce ni orden depende del store de
-notas. El enriquecimiento de comentarios corre *después* de componer, sobre el resultado ya cerrado,
-y si falla el PI se sirve idéntico y sin marcadores. Las notas decoran lo que el dato dijo; no
-participan en decirlo.
+## 7 · ¿Qué no hace nunca el motor?
 
-Corolario operativo: **las notas no viajan en el export CSV**. Es dato del PI, no la conversación
-sobre él.
+**El motor jamás lee un comentario ni una anotación.** Ninguna query, filtro, KPI, cruce ni orden
+depende de este almacén. La bandeja solo recibe el número de comentarios del hilo para su insignia, y
+si el almacén falla el PI se sirve igual. Lo que la gente dice decora lo que el dato dijo; no
+participa en decirlo.
 
-## 8 · Referencias que ya no resuelven
+Corolario operativo: **ni los comentarios ni las anotaciones viajan en el export CSV**, ni en el PDF.
+Son la conversación sobre el dato, no el dato.
 
-Un registro puede desaparecer o cambiar de llave. Cuando una referencia no resuelve, la nota se
-**marca**, jamás se borra: alguien escribió eso por una razón, y perder la razón es peor que
-mostrarla junto a un aviso.
+## 8 · Configuración
 
-## 9 · Configuración
-
-| Setting (`/admin/plataforma` → Notas) | Default | Estado |
+| Setting (`/admin/plataforma` → Reportes y comentarios) | Default | Estado |
 |--|--|--|
-| `notas_retencion_impresiones` | `P12M` | **Se aplica**: purga al arranque y cada 24 h |
+| `notas_retencion_impresiones` | `P12M` | **Se aplica** a los reportes: purga al arranque y cada 24 h |
 | `notas_max_schedules_usuario` | `10` | Declarado; se aplica con los envíos programados |
 | `notas_anti_cementerio` | `on` | Declarado; se aplica con los envíos programados |
 
-La retención se mide desde la **última actividad**: anotar una impresión vieja la mantiene viva.
-Al vencer, se borra con sus notas y comparticiones, y lo purgado se loguea.
+La retención se mide desde la **última actividad**: anotar un reporte viejo lo mantiene vivo. Al
+vencer, se borra con sus anotaciones y comparticiones, y lo purgado se loguea. Los comentarios del PI
+no vencen: son la conversación del PI.
 
 La retención se valida con el mismo parser que la consume (duraciones ISO-8601: `P6M`, `P12M`,
 `P2Y`, `P1W1D`), no con un regex propio.
 
 | Variable de entorno | Qué hace |
 |--|--|
-| `VERGIS_NOTES_DB` | Archivo SQLite de la capa de notas. Default: `<VERGIS_OUT>/notas.sqlite` |
+| `VERGIS_NOTES_DB` | Archivo SQLite de comentarios y anotaciones. Default: `<VERGIS_OUT>/notas.sqlite` |
 | `VERGIS_CSRF_SECRET` | Secreto HMAC de los tokens CSRF de las superficies de gestión. Sin él se genera uno por arranque (los formularios abiertos no sobreviven un restart ni se comparten entre réplicas) |
 
 **Envs retirados.** `VERGIS_ANNOTATION_SECRET`, `VERGIS_ANNOTATIONS_DB` y `VERGIS_ANNOTATIONS_URL`
 se ignoran y emiten un aviso al arranque (nunca se imprime su valor).
 
-El store abre **no-fatal**: si falla, la capa queda deshabilitada con log y el nodo sigue sirviendo
-sus PIs. Una nota no vale una caída.
+El almacén abre **no-fatal**: si falla, la capacidad queda deshabilitada con log y el nodo sigue
+sirviendo sus PIs.
 
-## 10 · Mapa de rutas
+### Almacén
+
+El archivo lleva su versión de esquema (`PRAGMA user_version`); hoy es la **2**. Abrir un archivo del
+esquema 1 lo migra en el acto, de forma aditiva: suma a `nota` las columnas `pi_slug`, `page`,
+`watermark` y `legado`, y marca `legado = 1` los comentarios que no tienen PI. Ninguna fila se borra
+ni se reescribe; antes de migrar queda el respaldo `<archivo>.pre-2.bak`. Una versión que solo
+conoce el esquema 1 se niega a abrir en escritura un archivo del esquema 2: volver atrás exige
+restaurar ese respaldo, y eso descarta lo escrito después.
+
+Los nombres internos de las tablas (`impresion`, `comparticion`) y del setting de retención no
+cambian: son la persistencia, no la superficie.
+
+## 9 · Mapa de rutas
 
 | Ruta | Qué hace |
 |--|--|
-| `POST /<slug>/imprimir` | Congela la vista actual — «Imprimir» deliberado |
-| `POST /<slug>/notas` | Anota; materializa la impresión perezosamente si hace falta |
-| `POST /<slug>/comentarios` | Comenta un registro (gate al escribir, contra el dato) |
-| `GET /<slug>/comentarios` | El hilo de comentarios de una llave |
-| `GET /impresiones` | Mías + compartidas conmigo |
-| `GET /impresiones/<id>` | La impresión congelada, read-only, con su panel de anotaciones |
-| `POST /impresiones/<id>/notas` | Anota o responde sobre una impresión |
-| `POST /impresiones/<id>/compartir` · `/revocar` · `/borrar` | Actos del dueño |
+| `POST /<slug>/reporte` | «Crear reporte»: congela la vista actual |
+| `POST /<slug>/imprimir` | Igual que `/reporte` durante 0.51.x; se retira en la Y siguiente |
+| `POST /<slug>/notas` | `410 Gone`: en el PI se comenta; se anota en un reporte |
+| `GET /<slug>/comentarios` | El hilo del PI |
+| `POST /<slug>/comentarios` | Comenta el PI, o responde (`parentId`) |
+| `POST /<slug>/comentarios/<id>/editar` · `/borrar` | El autor edita o borra su comentario |
+| `GET /reportes` | Míos + compartidos conmigo |
+| `GET /reportes/<id>` | El reporte congelado, en solo lectura, con su panel de anotaciones |
+| `POST /reportes/<id>/anotaciones` | Anota o responde sobre un reporte; `objetivo`: `{tipo:'impresion'}` (la vista entera), `{tipo:'fila', tabla, fila}`, `{tipo:'celda', tabla, fila, campo}`, `{tipo:'agregado', tabla, campo}` (el total de una columna) o `{tipo:'agregado', kpi}` |
+| `POST /reportes/<id>/compartir` · `/revocar` · `/borrar` | Actos del dueño |
+| `/impresiones`, `/impresiones/<id>` y subrutas | `301` a su par bajo `/reportes` |
 
-## 11 · Contrato para agentes
+`reportes` e `impresiones` son segmentos reservados: un slug de PI no puede usarlos (el
+descubrimiento avisa el choque).
 
-- **No inventes el `anchor`.** Si el especificador no declaró llave de negocio en un dataset, el
-  gesto de comentar no se ofrece ahí. Declararla es una decisión del especificador sobre su spec.
-- **`anchor` no es autorización.** Nunca escribas reglas de acceso en el DSL; `entity` y `key`
-  describen identidad de negocio y nada más.
-- **No leas notas desde el motor.** Si una funcionalidad «necesita» que una query cruce el store de
-  notas, la funcionalidad está mal planteada.
-- **No borres una nota huérfana.** Márcala; el contenido humano se conserva.
-- **La llave canónica es una sola.** Store, servidor y runtime construyen la misma cadena
-  (columnas ordenadas, valores coercionados a texto). Si tocas una implementación, toca las tres.
+## 10 · Contrato para agentes
+
+- **El verbo implica el instrumento.** Comenta el PI (`/<slug>/comentarios`); anota un reporte
+  (`/reportes/<id>/anotaciones`). Para dejar constancia sobre una fila, crea un reporte y anótala.
+- **No escribas `anchor` en un spec nuevo.** Es un campo obsoleto y sin efecto.
+- **No leas comentarios ni anotaciones desde el motor.** Si una funcionalidad «necesita» que una query
+  cruce este almacén, la funcionalidad está mal planteada.
+- **No borres lo que alguien escribió.** Un comentario legado se conserva; una referencia que no
+  resuelve se marca.
 - **La voz existe en el modelo, no en la función.** `contenido_tipo` y `audio_ref` están en el
-  esquema; escribir una nota de voz responde 501 hasta que la captura exista.
+  esquema; escribir voz responde 501 hasta que la captura exista.
 
 ---
 

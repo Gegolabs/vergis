@@ -63,7 +63,7 @@ Clave→valor con autoría (`updated_by`/`updated_at`). Dos naturalezas conviven
     render del índice (`renderIndexPage` en `server/serve-rls.ts`) con fallback al env
     `VERGIS_INDEX_TITLE`. La instancia cambia su branding sin tocar el despliegue.
   - `notas_retencion_impresiones` (default `P12M`) · `notas_max_schedules_usuario` (default `10`) ·
-    `notas_anti_cementerio` (default `on`) — retención y límites de la capa de notas
+    `notas_anti_cementerio` (default `on`) — retención de los reportes y límites de comentarios y anotaciones
     (`server/notas-settings.ts`; los defaults viven en código, el setting solo el override).
 - **Memoria durable de los lazos** (escrita por el producto, no por humanos):
   - `freshness.alert_state` — el estado de alertas del lazo de frescura (dedup por transición,

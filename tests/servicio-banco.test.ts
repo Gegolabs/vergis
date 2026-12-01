@@ -260,8 +260,8 @@ describe('banco del nodo · sin VERGIS_GATE_SECRET', () => {
     expect(m.vistos.admin).toBe(antes)
   })
 
-  it('C3 · la gestión entera le está vedada: /admin, /cargar, /<slug>/config, /miranda, /consola, /impresiones', async () => {
-    const rutas = ['/admin/servicio', '/cargar', '/qw-04/config', '/miranda', '/consola', '/impresiones', '/qw-04/notas', '/qw-04/comentarios']
+  it('C3 · la gestión entera le está vedada: /admin, /cargar, /<slug>/config, /miranda, /consola, /reportes', async () => {
+    const rutas = ['/admin/servicio', '/cargar', '/qw-04/config', '/miranda', '/consola', '/reportes', '/impresiones', '/qw-04/reporte', '/qw-04/notas', '/qw-04/comentarios']
     const antes = m.vistos.admin
     for (const p of rutas) {
       expect((await pedir(m, p, bearer(m.tokens.todo.token))).status, p).toBe(403)

@@ -6,7 +6,6 @@ import {
   type InvocationContext,
 } from '@vergis/botler'
 import { composePiece, type DatasetResult, type ResolvedNode } from './compose'
-import { applyNotas, type ResolverComentarios } from './notas'
 import { expectString, expectRows } from './contract'
 import type { CtxValues, PagesNav, ControlResolved } from './mira-types'
 import { applyCtx, stripCtrlSource, resolveControlValue, resolveControlValues, buildControlOptions, labelForValue, markedDefaults } from './controls'
@@ -14,7 +13,7 @@ import { resolveActiveView, normalizeCtx, watermarkDatasetOf, isMultiControl, as
 import { contextKeys } from './dsl/validate'
 import { applyFlt, filterCarry, filterColumn, normalizeFlt, resolveFilters, stripFilterSource, type FilterResolved } from './filters'
 import { parseSpec } from './dsl/parse'
-import { collectDataRefs, collectDatasetKeys, validateSpec, type MiraControl, type MiraDataset, type MiraPage, type MiraSpec } from './dsl/validate'
+import { anchorObsoleto, collectDataRefs, collectDatasetKeys, validateSpec, type MiraControl, type MiraDataset, type MiraPage, type MiraSpec } from './dsl/validate'
 import { checkFreshness, type FreshnessVerdict } from './freshness'
 import { resolveTheme } from './theme-config'
 
@@ -78,6 +77,9 @@ export interface MiraOutput {
  * Todo su código es genérico; la especialización vive en la configuración (DSL).
  * Pipeline: validar → recuperar → calidad → componer/render → distribuir → log.
  */
+/** Specs cuyo aviso de campo obsoleto ya se emitió (el objeto parseado, memoizado por mtime). */
+const AVISADOS = new WeakSet<object>()
+
 export class MiraBotlet implements Botlet {
   readonly type = 'mira'
   readonly id: string
@@ -89,6 +91,12 @@ export class MiraBotlet implements Botlet {
 
   validate(ctx: { capabilities: string[] }): void {
     this.validated = validateSpec(this.spec, { capabilities: ctx.capabilities, schema: this.opts.schema })
+    // Campo obsoleto: aviso, nunca rechazo (un spec que lo declara se sirve igual). Una vez por spec
+    // cargado: `validate()` corre por request y el spec parseado se memoiza por mtime.
+    if (!AVISADOS.has(this.spec)) {
+      AVISADOS.add(this.spec)
+      for (const aviso of anchorObsoleto(this.validated)) console.warn(`[mira] ${this.id}: ${aviso}`)
+    }
   }
 
   async invoke(ctx: InvocationContext, host: BotletHost): Promise<MiraOutput> {
@@ -203,24 +211,20 @@ export class MiraBotlet implements Botlet {
     // su `from`. Solo con el carry, las claves del drill se perdían y la vista caía en la pieza-guía.
     const fltNav = { ctx: { ...ctxValues, ...carryCtx }, from: back.length ? fromParam : undefined }
 
-    // 5·bis · CAPA DE NOTAS (presentación): si el llamador provee el resolver, cada tabla anclada
-    // recibe el conteo de lo comentado sobre las filas que ya se van a servir — para el marcador.
-    // Corre DESPUÉS de componer y no toca el camino del dato (D7: el motor no lee notas).
-    const notasCtx = ctx.params?.['notas'] as { render?: unknown; resolver?: ResolverComentarios } | undefined
-    // El contexto que se publica al cliente lleva el ctx EFECTIVO, no el de la URL (#185). El llamador
-    // arma ese bloque ANTES de invocar a Mira, así que solo puede conocer la query de navegación; un
-    // control de alcance con `default:` se resuelve acá dentro. Con la URL pelada el bloque salía sin
-    // la llave `ctx`, el POST del comentario viajaba sin alcance, y el gate del servidor re-buscaba la
-    // fila con el param bindeado en blanco → 0 filas → 403 «no visible para esta identidad» sobre una
-    // fila que la identidad SÍ ve. `ctxValues` es el MISMO mapa con que corrieron las queries de esta
-    // página: publicar cualquier otra cosa sería publicar un alcance que nadie sirvió.
-    const notasRender = withEffectiveCtx(notasCtx?.render, ctxValues)
+    // 5·bis · COMENTARIOS Y ANOTACIONES (presentación): el contexto que la bandeja necesita para
+    // «Crear reporte» y «Comentar el PI». Mira no lo lee ni lo calcula (D7: el motor no lee notas).
+    const notasCtx = ctx.params?.['notas'] as { render?: unknown } | undefined
+    // El contexto que se publica al cliente lleva el ctx EFECTIVO, no el de la URL (#185): un control
+    // de alcance con `default:` se resuelve acá dentro, y el reporte tiene que congelar el MISMO
+    // alcance con que corrieron las queries de esta página — otro sería un alcance que nadie sirvió.
+    // Y la fecha del dato de ESTA página: el comentario la guarda como contexto de lectura («escrito
+    // sobre el dato del …»), sin re-ejecutar nada para obtenerla.
+    const notasRender = withWatermark(withEffectiveCtx(notasCtx?.render, ctxValues), freshness.watermark?.toISOString())
 
     // CORTE AS-OF por INGESTA (issue #108 · D6): lo deriva la PLATAFORMA (el server sabe qué procesos
     // producen las tablas del PI y cuándo corrieron por última vez) y viaja como param, igual que las
     // notas. Mira no lo consulta ni lo calcula: solo resuelve la precedencia contra su watermark.
     const asOfParam = ctx.params?.['asOf'] as PiAsOfParam | undefined
-    if (notasCtx?.resolver) await applyNotas(resolved, notasCtx.resolver)
 
     // MODO PRINT (issue #65 · D4): el mismo render, para PAPEL. Lo pide el llamador (el endpoint
     // `/<slug>/pdf` del serving), nunca el spec — el PDF es un canal de descarga de la plataforma.
@@ -611,7 +615,7 @@ export class MiraBotlet implements Botlet {
 }
 
 /**
- * Sella el ctx EFECTIVO en el contexto de la capa de notas (#185): el que el llamador armó con la
+ * Sella el ctx EFECTIVO en el contexto de la bandeja de reportes y comentarios (#185): el que el llamador armó con la
  * query de navegación se reemplaza por el que de verdad corrió las queries de esta página.
  *
  * NO decide precedencia — `ctxValues` ya la aplicó: un `ctx.<param>` explícito de la URL gana sobre
@@ -623,6 +627,12 @@ function withEffectiveCtx(render: unknown, ctxValues: CtxValues): unknown {
   if (!render || typeof render !== 'object') return render
   const ctx: CtxValues = { ...ctxValues }
   return Object.keys(ctx).length > 0 ? { ...(render as Record<string, unknown>), ctx } : render
+}
+
+/** Sella la fecha del dato de la página en el contexto de la bandeja (contexto de lectura del comentario). */
+function withWatermark(render: unknown, watermark: string | undefined): unknown {
+  if (!render || typeof render !== 'object' || !watermark) return render
+  return { ...(render as Record<string, unknown>), watermark }
 }
 
 /** Crea un Botlet Mira a partir del texto YAML del DSL. */

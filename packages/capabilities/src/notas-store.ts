@@ -9,25 +9,28 @@ import {
 } from './sqlite'
 
 /**
- * `NotasStore` — el store de la CAPA DE NOTAS (vergis#84): la familia de lo que una persona dice
- * SOBRE lo que ve. Dos especies, un solo modelo:
+ * `NotasStore` — el store de COMENTARIOS Y ANOTACIONES (vergis#84): lo que una persona dice sobre lo
+ * que ve. Dos verbos, dos instrumentos, que no se cruzan:
  *
- *  - **impresión** — el objeto congelado: lo que se vio, tal como se vio (filas + forma + recorte +
- *    procedencia + watermark + autoría). Nace de un «Imprimir» deliberado o de la materialización
- *    perezosa que dispara la primera anotación.
- *  - **anotación** — nota anclada a una impresión (a una celda, fila, agregado, elemento o a la
- *    impresión entera). Su autorización se resolvió AL IMPRIMIR: el congelado ya nació RLS-filtrado.
- *  - **comentario** — nota anclada a un REGISTRO gobernado (`entity_ref` + llave de negocio), no a
- *    una impresión. Permanente, público en su alcance, y unifica lo dicho sobre ese registro ENTRE
- *    PIs. Su gate se verifica AL ESCRIBIR contra el dato, jamás contra un token por fila.
+ *  - **reporte** — el objeto congelado: lo que se vio, tal como se vio (filas + forma + recorte +
+ *    procedencia + watermark + autoría). Nace SOLO de un «Crear reporte» deliberado. El almacén lo
+ *    guarda en la tabla `impresion` (nombre interno; ver `docs/capa-de-notas.md` §«Almacén»).
+ *  - **anotación** — nota anclada a un REPORTE (a una celda, fila, agregado, elemento o al reporte
+ *    entero). Personal; se comparte como acto del dueño. Su autorización se resolvió al congelar.
+ *  - **comentario** — nota anclada a un PI (`pi_slug`): la conversación de todos sobre ese PI, con
+ *    respuestas. Lleva la vista (`page`) y la fecha del dato (`watermark`) del momento en que se
+ *    escribió como CONTEXTO DE LECTURA, jamás como ancla: el PI pudo cambiar después.
+ *
+ * Los comentarios por REGISTRO de los esquemas anteriores (`entity_ref` + `llave_json`, sin PI) se
+ * conservan marcados `legado=1`: no aparecen en ningún hilo y se listan para el operador. Ponerlos en
+ * un PI sería inventar el lugar.
  *
  * Reglas que el modelo hace cumplir por construcción:
  *  - El motor JAMÁS lee una nota: nada de acá entra a una query, filtro, KPI o cruce.
  *  - La compartición es un acto gobernado, auditado y revocable — el registro ES la fuente de
- *    «compartidas conmigo» (control y funcionalidad en una sola pieza).
- *  - Una referencia que no resuelve se MARCA (`ref_rota`), jamás se borra: el trabajo humano
- *    sobrevive al cambio del dato.
- *  - La voz nace en el modelo (`contenido_tipo`, `audio_ref`) sin función: v1 solo escribe texto.
+ *    «compartidos conmigo» (control y funcionalidad en una sola pieza).
+ *  - Una referencia que no resuelve se MARCA (`ref_rota`), jamás se borra.
+ *  - La voz nace en el modelo (`contenido_tipo`, `audio_ref`) sin función: solo se escribe texto.
  *
  * Impl. embebida (SQLite vía WASM, sin binarios nativos) sobre `sqlite.ts`; la interfaz es el seam
  * para swappear a Postgres sin tocar el resto.
@@ -36,6 +39,7 @@ import {
 // ── Modelo ─────────────────────────────────────────────────────────────────────────────────────
 export type NotaEspecie = 'anotacion' | 'comentario'
 export type NotaContenidoTipo = 'texto' | 'voz'
+/** Objetivo de una anotación dentro del reporte. `impresion` = el reporte entero (valor interno). */
 export type NotaObjetivoTipo = 'celda' | 'fila' | 'agregado' | 'elemento' | 'impresion'
 /** Canal de entrega. v1/v2-enlace: nada viaja como contenido — solo el enlace (decisión A6). */
 export type EntregaCanal = 'enlace'
@@ -55,9 +59,10 @@ export interface Impresion {
   specVersion?: string
   /** Frescura del dato al imprimir (ISO). */
   watermark?: string
-  /** sha256(piSlug|page|ctxJson|watermark|specVersion) — la regla D4 de identidad del sustrato. */
+  /** sha256(piSlug|page|ctxJson|watermark|specVersion) — procedencia del congelado. */
   substrateHash: string
-  /** `true` = «Imprimir» deliberado; `false` = materialización perezosa. */
+  /** `true` en todo reporte creado con «Crear reporte»; `false` solo en los materializados por la
+   *  anotación perezosa de los esquemas anteriores (se conservan tal cual). */
   explicita: boolean
   /** Congelado completo: árbol resuelto + título + tema + comentarios visibles. */
   frozenJson: string
@@ -80,14 +85,21 @@ export interface Nota {
   objetivoTipo?: NotaObjetivoTipo
   /** Referencia dentro del congelado (dataset+key+campo, id de elemento…). */
   objetivoJson?: string
-  /** Ancla de un COMENTARIO: tabla gobernada normalizada `schema.tabla`. */
+  /** Ancla de un COMENTARIO: el PI (slug). Requerido si `especie='comentario'` y no es legado. */
+  piSlug?: string
+  /** Contexto de lectura de un comentario: la vista y la fecha del dato al escribirlo. NO es ancla. */
+  page?: string
+  watermark?: string
+  /** Legado (esquemas anteriores): comentario por REGISTRO de una tabla gobernada `schema.tabla`. */
   entityRef?: string
-  /** Valores de la llave de negocio, canónico (claves ordenadas). */
+  /** Legado: valores de la llave de negocio, canónico (claves ordenadas). */
   llaveJson?: string
-  /** Comentario de celda: el campo. Ausente = comentario de fila. */
+  /** Legado: el campo comentado. */
   campo?: string
   /** Referencia no resuelta: se marca, jamás se borra. */
   refRota: boolean
+  /** Comentario por registro de un esquema anterior: sin PI conocido, fuera de todo hilo. */
+  legado: boolean
 }
 
 export interface Comparticion {
@@ -108,8 +120,8 @@ export interface Entrega {
   enviadoPor?: string
 }
 
-/** Datos del sustrato de una impresión: lo que define su identidad (D4) + el congelado. */
-export interface AbrirImpresionInput {
+/** Datos de un reporte nuevo: su recorte, su procedencia y el congelado. */
+export interface CrearReporteInput {
   piSlug: string
   owner: string
   page?: string
@@ -119,8 +131,6 @@ export interface AbrirImpresionInput {
   watermark?: string
   /** El congelado: se serializa tal cual. */
   frozen: unknown
-  /** `true` = «Imprimir» deliberado. */
-  explicita?: boolean
 }
 
 export interface CrearNotaInput {
@@ -133,27 +143,18 @@ export interface CrearNotaInput {
   impresionId?: string
   objetivoTipo?: NotaObjetivoTipo
   objetivo?: unknown
-  entityRef?: string
-  llave?: Record<string, unknown>
-  campo?: string
-}
-
-/** Resumen de lo comentado sobre una llave (lo que el marcador de la tabla necesita). */
-export interface ComentarioResumen {
-  /** Llave canónica (la misma que `canonicalKey` produce). */
-  llave: string
-  /** Total de comentarios sobre esa llave (fila + celdas). */
-  count: number
-  /** Conteo por campo comentado; la clave `''` agrupa los comentarios de FILA. */
-  porCampo: Record<string, number>
+  /** Comentario: el PI. */
+  piSlug?: string
+  /** Comentario: contexto de lectura (vista y fecha del dato al escribir). */
+  page?: string
+  watermark?: string
 }
 
 export class NotasConflict extends Error {}
 
 export interface NotasStore {
-  /** Abre (o reutiliza) la impresión del sustrato. Dedupe por `substrate_hash`+`owner` dentro de
-   *  `sessionWindowMs`: misma vista, mismo watermark y misma sesión ⇒ la MISMA impresión (D4). */
-  abrirImpresion(input: AbrirImpresionInput, opts?: { sessionWindowMs?: number; now?: number }): Promise<Impresion>
+  /** Crea un reporte: SIEMPRE uno nuevo — «Crear reporte» es un acto deliberado, no una reutilización. */
+  crearReporte(input: CrearReporteInput, opts?: { now?: number }): Promise<Impresion>
   getImpresion(id: string): Promise<Impresion | null>
   listImpresiones(owner: string): Promise<Impresion[]>
   /** Impresiones compartidas VIGENTES con este correo (una compartición revocada no aparece). */
@@ -170,10 +171,12 @@ export interface NotasStore {
   borrarNota(id: string, autor: string): Promise<{ vaciada: boolean }>
   /** El hilo de una nota: su raíz + toda la descendencia, en orden de creación. */
   hiloDe(notaId: string): Promise<Nota[]>
-  /** Comentarios sobre estas llaves de una entidad — el insumo de los marcadores. */
-  comentariosDe(entityRef: string, llaves: Record<string, unknown>[]): Promise<ComentarioResumen[]>
-  /** Comentarios (el hilo completo) sobre UNA llave de una entidad. */
-  comentariosDeLlave(entityRef: string, llave: Record<string, unknown>): Promise<Nota[]>
+  /** El hilo de un PI: sus comentarios (raíces y respuestas), en orden de creación. Sin legado. */
+  comentariosDelPi(piSlug: string): Promise<Nota[]>
+  /** Cuántos comentarios tiene el hilo de un PI (la insignia de «Comentar el PI»). */
+  contarComentariosDelPi(piSlug: string): Promise<number>
+  /** Los comentarios por registro de esquemas anteriores (`legado=1`), para que el operador decida. */
+  comentariosLegado(): Promise<Nota[]>
   /** Marca una referencia como no resuelta. Jamás borra. */
   marcarRefRota(notaId: string): Promise<void>
   compartir(impresionId: string, emisor: string, receptor: string): Promise<Comparticion>
@@ -192,9 +195,6 @@ export interface NotasStore {
 
 // ── Helpers puros ──────────────────────────────────────────────────────────────────────────────
 
-/** Ventana de sesión de trabajo por defecto (regla D4): 12 h. */
-export const SESSION_WINDOW_MS = 12 * 60 * 60 * 1000
-
 const now = (): string => new Date().toISOString()
 const normalizar = (email: string): string => email.trim().toLowerCase()
 
@@ -208,36 +208,7 @@ export function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`
 }
 
-/** Llave de negocio canónica (el índice D6 y los marcadores se indexan por esta cadena). */
-export function canonicalKey(llave: Record<string, unknown>): string {
-  return canonicalJson(llave)
-}
-
-/**
- * Llave de negocio de una fila, según las columnas declaradas en el `anchor`.
- *
- * Los valores se COERCIONAN A STRING a propósito: la misma llave se construye en el servidor (desde
- * las filas servidas) y en el navegador (desde el payload de la tabla), y un `4021` numérico contra
- * un `"4021"` textual produciría dos llaves distintas para el mismo registro — el marcador
- * aparecería, o no, según por dónde se pregunte. La coerción a texto lo hace determinista.
- */
-export function llaveDeFila(row: Record<string, unknown>, key: string[]): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const k of [...key].sort()) out[k] = row[k] == null ? '' : String(row[k])
-  return out
-}
-
-/** Normaliza una referencia de entidad gobernada a `schema.tabla` en minúscula (misma convención
- *  que `server/sql-tables.ts`: es la que unifica el comentario ENTRE PIs). */
-export function normalizeEntityRef(ref: string): string {
-  return ref
-    .split('.')
-    .map((p) => p.trim().replace(/^[["']|[\]"']$/g, '').trim().toLowerCase())
-    .filter(Boolean)
-    .join('.')
-}
-
-/** Hash del SUSTRATO (regla D4): nueva vista, nuevo watermark o spec distinto ⇒ impresión nueva. */
+/** Hash del SUSTRATO de un reporte: su procedencia (PI, vista, recorte, watermark, spec). */
 export function substrateHash(parts: {
   piSlug: string
   page?: string
@@ -280,7 +251,11 @@ const NOTA_DDL = `CREATE TABLE IF NOT EXISTS nota (
   entity_ref TEXT,
   llave_json TEXT,
   campo TEXT,
-  ref_rota INTEGER NOT NULL DEFAULT 0
+  ref_rota INTEGER NOT NULL DEFAULT 0,
+  pi_slug TEXT,
+  page TEXT,
+  watermark TEXT,
+  legado INTEGER NOT NULL DEFAULT 0
 );`
 const NOTA_LLAVE_DDL = `CREATE TABLE IF NOT EXISTS nota_llave (
   nota_id TEXT NOT NULL, llave TEXT NOT NULL, valor TEXT NOT NULL,
@@ -296,12 +271,22 @@ const ENTREGA_DDL = `CREATE TABLE IF NOT EXISTS entrega (
   destinatario TEXT NOT NULL, canal TEXT NOT NULL CHECK (canal IN ('enlace')),
   enviado_at TEXT, enviado_por TEXT
 );`
-// Índices de los accesos calientes: dedupe de impresión, «mis impresiones», marcadores por llave.
+/**
+ * Columnas que el esquema 2 suma a `nota` (comentario del PI). Migración ADITIVA: un archivo del
+ * esquema 1 las recibe por `ALTER TABLE … ADD COLUMN` al abrir; nada se borra ni se reescribe salvo
+ * la marca `legado` de los comentarios por registro, que no tienen PI.
+ */
+const NOTA_COLUMNAS_V2: readonly [string, string][] = [
+  ['pi_slug', 'pi_slug TEXT'],
+  ['page', 'page TEXT'],
+  ['watermark', 'watermark TEXT'],
+  ['legado', 'legado INTEGER NOT NULL DEFAULT 0'],
+]
+// Índices de los accesos calientes: «mis reportes», anotaciones de un reporte, hilo de un PI.
 const INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_impresion_owner ON impresion (owner, last_activity)`,
-  `CREATE INDEX IF NOT EXISTS idx_impresion_substrate ON impresion (substrate_hash, owner)`,
   `CREATE INDEX IF NOT EXISTS idx_nota_impresion ON nota (impresion_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_nota_entidad ON nota (entity_ref, llave_json)`,
+  `CREATE INDEX IF NOT EXISTS idx_nota_pi ON nota (pi_slug, especie, legado)`,
   `CREATE INDEX IF NOT EXISTS idx_nota_parent ON nota (parent_id)`,
   `CREATE INDEX IF NOT EXISTS idx_comparticion_receptor ON comparticion (receptor)`,
 ]
@@ -310,7 +295,7 @@ const INDEXES = [
  * Versión del esquema de este store, escrita como `PRAGMA user_version`. Toda migración que altere el
  * esquema la incrementa EN EL MISMO COMMIT; abrir un archivo con una versión mayor se niega.
  */
-export const NOTAS_SCHEMA_VERSION = 1
+export const NOTAS_SCHEMA_VERSION = 2
 
 // ── Impl. SQLite ───────────────────────────────────────────────────────────────────────────────
 export class SqliteNotasStore implements NotasStore {
@@ -347,6 +332,7 @@ export class SqliteNotasStore implements NotasStore {
     db.run(NOTA_LLAVE_DDL)
     db.run(COMPARTICION_DDL)
     db.run(ENTREGA_DDL)
+    migrarNotaV2(db)
     for (const ix of INDEXES) db.run(ix)
     return db
   }
@@ -369,28 +355,12 @@ export class SqliteNotasStore implements NotasStore {
     return out
   }
 
-  // ── Impresiones ──
-  async abrirImpresion(input: AbrirImpresionInput, opts: { sessionWindowMs?: number; now?: number } = {}): Promise<Impresion> {
+  // ── Reportes ──
+  async crearReporte(input: CrearReporteInput, opts: { now?: number } = {}): Promise<Impresion> {
     const owner = normalizar(input.owner)
     const ctxJson = input.ctx && Object.keys(input.ctx).length ? canonicalJson(input.ctx) : undefined
     const hash = substrateHash({ piSlug: input.piSlug, page: input.page, ctxJson, watermark: input.watermark, specVersion: input.specVersion })
-    const nowMs = opts.now ?? Date.now()
-    const windowMs = opts.sessionWindowMs ?? SESSION_WINDOW_MS
-    const ts = new Date(nowMs).toISOString()
-    // Dedupe (D4): misma vista + mismo watermark + misma sesión de trabajo ⇒ la MISMA impresión.
-    // Una explícita nueva SIEMPRE nace: «Imprimir» es un acto deliberado, no una reutilización.
-    if (!input.explicita) {
-      const cutoff = new Date(nowMs - windowMs).toISOString()
-      const hit = this.rows(
-        `SELECT * FROM impresion WHERE substrate_hash = ? AND owner = ? AND last_activity >= ? ORDER BY last_activity DESC LIMIT 1`,
-        [hash, owner, cutoff],
-      )[0]
-      if (hit) {
-        this.db.run(`UPDATE impresion SET last_activity = ? WHERE id = ?`, [ts, String(hit['id'])])
-        this.persist()
-        return { ...impresionRow(hit), lastActivity: ts }
-      }
-    }
+    const ts = new Date(opts.now ?? Date.now()).toISOString()
     const imp: Impresion = {
       id: randomUUID(),
       piSlug: input.piSlug,
@@ -402,13 +372,13 @@ export class SqliteNotasStore implements NotasStore {
       specVersion: input.specVersion,
       watermark: input.watermark,
       substrateHash: hash,
-      explicita: input.explicita === true,
+      explicita: true,
       frozenJson: JSON.stringify(input.frozen ?? null),
     }
     this.db.run(
       `INSERT INTO impresion (id, pi_slug, owner, created_at, last_activity, page, ctx_json, spec_version, watermark, substrate_hash, explicita, frozen_json)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [imp.id, imp.piSlug, imp.owner, imp.createdAt, imp.lastActivity, imp.page ?? null, imp.ctxJson ?? null, imp.specVersion ?? null, imp.watermark ?? null, imp.substrateHash, imp.explicita ? 1 : 0, imp.frozenJson],
+      [imp.id, imp.piSlug, imp.owner, imp.createdAt, imp.lastActivity, imp.page ?? null, imp.ctxJson ?? null, imp.specVersion ?? null, imp.watermark ?? null, imp.substrateHash, 1, imp.frozenJson],
     )
     this.persist()
     return imp
@@ -458,17 +428,25 @@ export class SqliteNotasStore implements NotasStore {
   // ── Notas ──
   async crearNota(input: CrearNotaInput): Promise<Nota> {
     const especie = input.especie
-    if (especie === 'anotacion' && !input.impresionId) {
-      throw new NotasConflict('Una anotación exige una impresión (impresionId).')
+    // El verbo implica el instrumento: se ANOTA un reporte, se COMENTA un PI. Nunca al revés.
+    if (especie === 'anotacion') {
+      if (!input.impresionId) throw new NotasConflict('Una anotación vive en un reporte (impresionId).')
+      if (input.piSlug) throw new NotasConflict('Una anotación vive en un reporte, no en un PI: en el PI se comenta.')
     }
-    if (especie === 'comentario' && !input.entityRef) {
-      throw new NotasConflict('Un comentario exige una entidad gobernada (entityRef).')
+    if (especie === 'comentario') {
+      if (!input.piSlug) throw new NotasConflict('Un comentario vive en un PI (piSlug).')
+      if (input.impresionId) throw new NotasConflict('Un comentario vive en un PI, no en un reporte: el reporte se anota.')
     }
     const contenidoTipo: NotaContenidoTipo = input.contenidoTipo ?? 'texto'
-    const entityRef = input.entityRef ? normalizeEntityRef(input.entityRef) : undefined
-    const llaveJson = input.llave && Object.keys(input.llave).length ? canonicalKey(input.llave) : undefined
-    if (especie === 'comentario' && !llaveJson) {
-      throw new NotasConflict('Un comentario exige la llave de negocio del registro (llave).')
+    if (input.parentId) {
+      // Una respuesta vive en el MISMO instrumento que su raíz: el hilo no salta de un PI a otro ni de
+      // un reporte a un PI.
+      const padre = await this.getNota(input.parentId)
+      if (!padre) throw new NotasConflict('El comentario o la anotación a la que respondes no existe.')
+      const mismo = especie === 'comentario'
+        ? padre.especie === 'comentario' && !padre.legado && padre.piSlug === input.piSlug
+        : padre.especie === 'anotacion' && padre.impresionId === input.impresionId
+      if (!mismo) throw new NotasConflict('La respuesta tiene que ir en el mismo hilo que la nota a la que responde.')
     }
     const nota: Nota = {
       id: randomUUID(),
@@ -479,26 +457,25 @@ export class SqliteNotasStore implements NotasStore {
       contenido: input.contenido,
       audioRef: input.audioRef,
       parentId: input.parentId,
-      impresionId: input.impresionId,
-      objetivoTipo: input.objetivoTipo,
-      objetivoJson: input.objetivo === undefined ? undefined : canonicalJson(input.objetivo),
-      entityRef,
-      llaveJson,
-      campo: input.campo,
+      impresionId: especie === 'anotacion' ? input.impresionId : undefined,
+      objetivoTipo: especie === 'anotacion' ? input.objetivoTipo : undefined,
+      objetivoJson: especie === 'anotacion' && input.objetivo !== undefined ? canonicalJson(input.objetivo) : undefined,
+      piSlug: especie === 'comentario' ? input.piSlug : undefined,
+      page: especie === 'comentario' ? input.page : undefined,
+      watermark: especie === 'comentario' ? input.watermark : undefined,
       refRota: false,
+      legado: false,
     }
     this.db.run(
       `INSERT INTO nota (id, especie, autor, created_at, edited_at, contenido_tipo, contenido, audio_ref, parent_id,
-                         impresion_id, objetivo_tipo, objetivo_json, entity_ref, llave_json, campo, ref_rota)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+                         impresion_id, objetivo_tipo, objetivo_json, entity_ref, llave_json, campo, ref_rota,
+                         pi_slug, page, watermark, legado)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,0,?,?,?,0)`,
       [nota.id, nota.especie, nota.autor, nota.createdAt, null, nota.contenidoTipo, nota.contenido, nota.audioRef ?? null, nota.parentId ?? null,
-       nota.impresionId ?? null, nota.objetivoTipo ?? null, nota.objetivoJson ?? null, nota.entityRef ?? null, nota.llaveJson ?? null, nota.campo ?? null],
+       nota.impresionId ?? null, nota.objetivoTipo ?? null, nota.objetivoJson ?? null,
+       nota.piSlug ?? null, nota.page ?? null, nota.watermark ?? null],
     )
-    // Índice D6 («¿qué se ha dicho sobre la empleada 4021?»): se puebla en AMBAS especies.
-    for (const [llave, valor] of Object.entries(input.llave ?? {})) {
-      this.db.run(`INSERT OR REPLACE INTO nota_llave (nota_id, llave, valor) VALUES (?,?,?)`, [nota.id, llave, String(valor ?? '')])
-    }
-    // Toda nota refresca la actividad de su impresión: la retención cuenta desde el último uso.
+    // Toda anotación refresca la actividad de su reporte: la retención cuenta desde el último uso.
     if (nota.impresionId) this.db.run(`UPDATE impresion SET last_activity = ? WHERE id = ?`, [nota.createdAt, nota.impresionId])
     this.persist()
     return nota
@@ -567,30 +544,20 @@ export class SqliteNotasStore implements NotasStore {
     return out.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
   }
 
-  async comentariosDe(entityRef: string, llaves: Record<string, unknown>[]): Promise<ComentarioResumen[]> {
-    const ref = normalizeEntityRef(entityRef)
-    const wanted = new Set(llaves.map(canonicalKey))
-    if (wanted.size === 0) return []
-    const out = new Map<string, ComentarioResumen>()
-    // Solo viajan las llaves ANOTADAS (render escaso): se consulta por entidad y se filtra contra
-    // las llaves de las filas YA servidas bajo RLS — nunca se expone una llave que el lector no vio.
-    for (const r of this.rows(`SELECT llave_json, campo FROM nota WHERE especie = 'comentario' AND entity_ref = ?`, [ref])) {
-      const llave = String(r['llave_json'] ?? '')
-      if (!wanted.has(llave)) continue
-      const campo = r['campo'] == null ? '' : String(r['campo'])
-      const hit = out.get(llave) ?? { llave, count: 0, porCampo: {} }
-      hit.count += 1
-      hit.porCampo[campo] = (hit.porCampo[campo] ?? 0) + 1
-      out.set(llave, hit)
-    }
-    return [...out.values()]
+  async comentariosDelPi(piSlug: string): Promise<Nota[]> {
+    return this.rows(
+      `SELECT * FROM nota WHERE especie = 'comentario' AND legado = 0 AND pi_slug = ? ORDER BY created_at ASC`,
+      [piSlug],
+    ).map(notaRow)
   }
 
-  async comentariosDeLlave(entityRef: string, llave: Record<string, unknown>): Promise<Nota[]> {
-    return this.rows(
-      `SELECT * FROM nota WHERE especie = 'comentario' AND entity_ref = ? AND llave_json = ? ORDER BY created_at ASC`,
-      [normalizeEntityRef(entityRef), canonicalKey(llave)],
-    ).map(notaRow)
+  async contarComentariosDelPi(piSlug: string): Promise<number> {
+    const r = this.rows(`SELECT COUNT(*) AS n FROM nota WHERE especie = 'comentario' AND legado = 0 AND pi_slug = ?`, [piSlug])[0]
+    return Number(r?.['n'] ?? 0)
+  }
+
+  async comentariosLegado(): Promise<Nota[]> {
+    return this.rows(`SELECT * FROM nota WHERE legado = 1 ORDER BY created_at ASC`).map(notaRow)
   }
 
   async marcarRefRota(notaId: string): Promise<void> {
@@ -696,11 +663,32 @@ function notaRow(r: Record<string, unknown>): Nota {
     impresionId: r['impresion_id'] == null ? undefined : String(r['impresion_id']),
     objetivoTipo: r['objetivo_tipo'] == null ? undefined : (String(r['objetivo_tipo']) as NotaObjetivoTipo),
     objetivoJson: r['objetivo_json'] == null ? undefined : String(r['objetivo_json']),
+    piSlug: r['pi_slug'] == null ? undefined : String(r['pi_slug']),
+    page: r['page'] == null ? undefined : String(r['page']),
+    watermark: r['watermark'] == null ? undefined : String(r['watermark']),
     entityRef: r['entity_ref'] == null ? undefined : String(r['entity_ref']),
     llaveJson: r['llave_json'] == null ? undefined : String(r['llave_json']),
     campo: r['campo'] == null ? undefined : String(r['campo']),
     refRota: Number(r['ref_rota']) === 1,
+    legado: Number(r['legado'] ?? 0) === 1,
   }
+}
+
+/**
+ * Migración del esquema 1 al 2 (idempotente): suma las columnas del comentario del PI y marca
+ * `legado=1` los comentarios por REGISTRO que no tienen PI. No borra ni reescribe nada más: los
+ * reportes, sus anotaciones y sus comparticiones quedan byte a byte. El respaldo pre-migración lo deja
+ * `sqlite.ts` (`<archivo>.pre-2.bak`) al abrir en escritura.
+ */
+function migrarNotaV2(db: SqlDb): void {
+  const res = db.exec(`PRAGMA table_info(nota)`)
+  const cols = new Set((res[0]?.values ?? []).map((v) => String(v[1])))
+  for (const [nombre, def] of NOTA_COLUMNAS_V2) {
+    if (!cols.has(nombre)) db.run(`ALTER TABLE nota ADD COLUMN ${def}`)
+  }
+  db.run(`UPDATE nota SET legado = 1 WHERE especie = 'comentario' AND pi_slug IS NULL AND legado = 0`)
+  db.run(`DROP INDEX IF EXISTS idx_impresion_substrate`)
+  db.run(`DROP INDEX IF EXISTS idx_nota_entidad`)
 }
 
 function comparticionRow(r: Record<string, unknown>): Comparticion {

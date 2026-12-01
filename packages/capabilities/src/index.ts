@@ -89,12 +89,8 @@ export {
   openNotasStore,
   SqliteNotasStore,
   NotasConflict,
-  SESSION_WINDOW_MS,
   canonicalJson,
-  canonicalKey,
-  normalizeEntityRef,
   substrateHash,
-  llaveDeFila,
   NOTAS_SCHEMA_VERSION,
 } from './notas-store'
 export type {
@@ -107,9 +103,8 @@ export type {
   NotaContenidoTipo,
   NotaObjetivoTipo,
   EntregaCanal,
-  AbrirImpresionInput,
+  CrearReporteInput,
   CrearNotaInput,
-  ComentarioResumen,
 } from './notas-store'
 export {
   openSqliteDb,

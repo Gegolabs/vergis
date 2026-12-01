@@ -1,163 +1,180 @@
-// La SUPERFICIE de la capa de notas en un PI servido: la bandeja, las llaves de fila y el marcador.
+// La SUPERFICIE de reportes y comentarios en un PI servido.
 //
-// Lo que se defiende acá:
-//  · los actos (Imprimir · Anotar) viven en la BANDEJA, no sueltos en el cuerpo;
-//  · una tabla sin `anchor` no emite llaves ni ofrece el gesto (fail-closed, D16);
-//  · la llave de fila del servidor y la del runtime son la MISMA cadena (si divergen, el marcador
-//    aparece o no según por dónde se pregunte);
-//  · solo viajan las llaves CON comentarios (render escaso: el payload no delata filas no servidas);
-//  · sin contexto de notas, el PI se sirve exactamente como antes.
-import { describe, it, expect } from 'vitest'
-import {
-  renderHtmlPiece,
-  llaveCanonicaDeFila,
-  canonicalKey,
-  llaveDeFila,
-  NOTAS_RUNTIME_SOURCE,
-  renderCsvPiece,
-  type ResolvedNode,
-  type NotasRenderContext,
-} from '@vergis/capabilities'
+// Lo que se defiende acá (diseño §5.4):
+//  · la bandeja tiene EXACTAMENTE dos controles: «Crear reporte» y «Comentar el PI» (con su insignia);
+//  · el PI vivo NO dibuja marcadores por fila ni «Comentar el registro», aunque el spec declare `anchor`
+//    (control: el mismo spec sin `anchor` sale igual; `anchor` quedó sin efecto);
+//  · ningún control dice «Anotar» en el PI vivo, ni «Imprimir» como acto de la capa;
+//  · el reporte, en cambio, se anota: «Anotar el reporte completo» y la selección (lo miden
+//    `notas-handler.test.ts` y, en el navegador, `scripts/arnes-reportes-anotar.ts`);
+//  · sin contexto de la bandeja, el PI se sirve sin la sección.
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, vi } from 'vitest'
+import { renderHtmlPiece, NOTAS_RUNTIME_SOURCE, renderCsvPiece, type ResolvedNode, type NotasRenderContext } from '@vergis/capabilities'
+import { runSpec } from '@vergis/cli'
+import { anchorObsoleto, parseSpec, type MiraSpec } from '@vergis/mira'
+import type { Capability } from '@vergis/botler'
 
 const NOTAS: NotasRenderContext = {
-  imprimirUrl: '/pi-16/imprimir',
-  notasUrl: '/pi-16/notas',
+  crearReporteUrl: '/pi-16/reporte',
   comentariosUrl: '/pi-16/comentarios',
-  impresionesUrl: '/impresiones',
+  reportesUrl: '/reportes',
+  comentarios: 3,
   csrf: 'tok-123',
   page: 'principal',
-}
-
-const tabla = (ancla?: ResolvedNode['ancla']): ResolvedNode => ({
-  type: 'table',
-  dataset: 'empleados',
-  interactive: true,
-  columnsSpec: [
-    { field: 'rut', label: 'RUT' },
-    { field: 'nombre', label: 'Nombre' },
-  ],
-  rows: [
-    { rut: 4021, nombre: 'Ana' },
-    { rut: 9999, nombre: 'Beto' },
-  ],
-  ancla,
-})
-
-const ANCLA = {
-  dataset: 'empleados',
-  entity: 'dbo.dim_empleado',
-  key: ['rut'],
-  comentarios: { [llaveCanonicaDeFila({ rut: 4021 }, ['rut'])]: { count: 2, porCampo: { '': 1, nombre: 1 } } },
 }
 
 const render = (params: Record<string, unknown>): Promise<string> =>
   renderHtmlPiece.execute(params, { agent: 'test' }).then((o) => (o as { html: string }).html)
 
-/** Solo el `<tbody>` servido: las filas, sin el código del runtime que las decora después. */
-function cuerpoTabla(html: string): string {
-  const m = /<tbody>([\s\S]*?)<\/tbody>/.exec(html)
-  return m ? m[1] : ''
+/** La sección de la bandeja, aislada del resto del documento. */
+function seccion(html: string): string {
+  const i = html.indexOf('<div class="faceta vt-notas-kit">')
+  if (i < 0) return ''
+  const j = html.indexOf('<div class="notas-hilo-pi"', i)
+  return html.slice(i, j)
 }
 
-/** El payload JSON embebido de la tabla (lo que el runtime hidrata). */
-function payloadDe(html: string): Record<string, unknown> {
-  const m = /<script type="application\/json" class="vtable-data">([\s\S]*?)<\/script>/.exec(html)
-  if (!m) throw new Error('la tabla no embebió su payload')
-  return JSON.parse(m[1].replace(/\\u003c/g, '<')) as Record<string, unknown>
+const TABLA: ResolvedNode = {
+  type: 'table',
+  dataset: 'folios',
+  interactive: true,
+  columnsSpec: [{ field: 'folio', label: 'Folio' }, { field: 'monto', label: 'Monto' }],
+  rows: [{ folio: '762', monto: 100 }, { folio: '763', monto: 200 }],
 }
 
-describe('capa de notas · la bandeja', () => {
-  it('con contexto de notas, la bandeja ofrece Imprimir y Anotar', async () => {
-    const html = await render({ piece: tabla(ANCLA), notas: NOTAS })
-    expect(html).toContain('vt-notas-kit')
-    expect(html).toContain('notas-imprimir')
-    expect(html).toContain('notas-anotar')
-    // Y viven DENTRO del panel de la bandeja, no sueltos en el cuerpo.
-    expect(html.indexOf('tray-panel-controles')).toBeLessThan(html.indexOf('vt-notas-kit'))
+describe('bandeja · reportes y comentarios', () => {
+  it('trae EXACTAMENTE «Crear reporte» y «Comentar el PI», con la insignia del hilo', async () => {
+    const sec = seccion(await render({ piece: TABLA, title: 'Folios', notas: NOTAS }))
+    const botones = [...sec.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1].replace(/<span[^>]*>.*?<\/span>/, '').trim())
+    expect(botones).toEqual(['Crear reporte', 'Comentar el PI'])
+    expect(sec).toContain('<span class="notas-badge" aria-label="3 comentarios">3</span>')
+    expect(sec).toContain('title="Crear reporte: congela esta vista tal como se ve, para anotarla"')
+    expect(sec).toContain('title="Comentar el PI: la conversación de todos sobre este PI"')
+  })
+
+  it('ningún control del PI vivo dice «Anotar», «Imprimir» como acto de la capa, ni «nota» a secas', async () => {
+    const sec = seccion(await render({ piece: TABLA, title: 'Folios', notas: NOTAS }))
+    // «para anotarla» es la ayuda de «Crear reporte» (el reporte se anota); ningún CONTROL dice Anotar.
+    expect(sec).not.toMatch(/>\s*Anotar\s*</)
+    expect(sec).not.toMatch(/notas-anotar/)
+    expect(sec).not.toMatch(/Imprimir/)
+    expect(sec).not.toMatch(/\bNotas?\b/)
+    // El runtime tampoco ofrece anotar ni comentar un registro.
+    expect(NOTAS_RUNTIME_SOURCE).not.toMatch(/notas-anotar|Comentar el registro|vt-nmark|vt-ncomentar|data-nkey/)
+    expect(NOTAS_RUNTIME_SOURCE).not.toMatch(/Escribe tu nota|Guardar nota/)
   })
 
   it('el contexto viaja como JSON, no interpolado en el script (el recorte lo escribe el usuario)', async () => {
-    const html = await render({ piece: tabla(ANCLA), notas: { ...NOTAS, ctx: { area: '</script><script>alert(1)</script>' } } })
-    expect(html).toContain('id="vergis-notas"')
-    expect(html).not.toContain('<script>alert(1)</script>')
-    expect(html).toContain('\\u003c')
+    const html = await render({ piece: TABLA, title: 'Folios', notas: { ...NOTAS, page: '</script><script>alert(1)</script>' } })
+    expect(html).not.toContain('</script><script>alert(1)')
   })
 
-  it('sin contexto de notas, el PI se sirve sin superficie de notas', async () => {
-    const html = await render({ piece: tabla(ANCLA) })
+  it('sin contexto, el PI se sirve sin la sección (y sin su runtime)', async () => {
+    const html = await render({ piece: TABLA, title: 'Folios' })
     expect(html).not.toContain('vt-notas-kit')
     expect(html).not.toContain('id="vergis-notas"')
-    expect(html).not.toContain('NOTAS-RUNTIME')
   })
 
-  it('el runtime de notas se inyecta DESPUÉS del de tabla (decora un tbody que ya existe)', async () => {
-    const html = await render({ piece: tabla(ANCLA), notas: NOTAS })
-    expect(html.indexOf('vtBootstrap')).toBeLessThan(html.indexOf("getElementById('vergis-notas')"))
+  it('el export CSV no lleva comentarios ni reportes: es dato del PI, no la conversación sobre él', async () => {
+    const out = (await renderCsvPiece.execute({ piece: TABLA, title: 'Folios', notas: NOTAS }, { agent: 'test' })) as { csv?: string; text?: string }
+    const txt = JSON.stringify(out)
+    expect(txt).not.toMatch(/comentario|reporte\/|tok-123/)
   })
 })
 
-describe('capa de notas · llaves de fila y marcadores', () => {
-  it('una tabla ANCLADA emite la llave canónica de cada fila', async () => {
-    const html = await render({ piece: tabla(ANCLA), notas: NOTAS })
-    expect(html).toContain(`data-nkey="{&quot;rut&quot;:&quot;4021&quot;}"`)
-    expect(html).toContain('data-ndataset="empleados"')
+// ── El PI servido por el camino real (compose → render): `anchor` no produce gesto alguno ──────────
+const yaml = (anchor: string): string => `
+mira_version: "1.0"
+identity: { id: pi-sup, display_name: "Folios", classification: internal }
+piece:
+  table:
+    data: data.folios
+    interactive: true
+    columns: [{ field: folio, label: "Folio" }, { field: monto, label: "Monto" }]
+data:
+  folios:
+    capability: mock-sql
+    params: { sql: "SELECT folio, monto FROM dbo.folios" }
+${anchor}
+quality: {}
+delivery: { render: [{ format: html, target: web }] }
+`
+const ANCHOR = '    anchor: { entity: dbo.folios, key: [folio] }'
+
+const mockSql: Capability = {
+  name: 'mock-sql',
+  async execute(): Promise<unknown> {
+    return { rows: [{ folio: '762', monto: 100 }, { folio: '763', monto: 200 }] }
+  },
+}
+
+async function servir(spec: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'vergis-sup-'))
+  const specPath = join(dir, 'spec.yaml')
+  writeFileSync(specPath, spec)
+  const out = await runSpec({ specPath, baseDir: dir, extraCapabilities: [mockSql], notas: { render: { ...NOTAS, crearReporteUrl: '/pi-sup/reporte', comentariosUrl: '/pi-sup/comentarios' } } })
+  expect(out.ok).toBe(true)
+  return out.html ?? ''
+}
+
+describe('PI vivo · sin marcadores por fila ni comentario por registro', () => {
+  it('un spec CON anchor no emite llaves de fila, ancla en el payload, ni acción por registro', async () => {
+    const html = await servir(yaml(ANCHOR))
+    expect(html).toContain('762')
+    // (El código del runtime de tabla conserva el soporte de `ancla` para los reportes congelados con
+    // versiones anteriores; lo que se mide es lo que el PI SIRVE: filas y payload.)
+    expect(html).not.toMatch(/<tr[^>]*data-nkey/)
+    const payload = /<script type="application\/json" class="vtable-data">([\s\S]*?)<\/script>/.exec(html)
+    expect(payload).not.toBeNull()
+    expect(JSON.parse(payload![1].replace(/\\u003c/g, '<'))).not.toHaveProperty('ancla')
+    expect(html).not.toContain('Comentar el registro')
+    expect(html).not.toContain('vt-nmark')
   })
 
-  it('una tabla SIN anchor no emite llaves: el gesto no se ofrece (fail-closed)', async () => {
-    const html = await render({ piece: tabla(undefined), notas: NOTAS })
-    // Ninguna FILA lleva llave. Se mira el tbody, no el documento: el runtime menciona `data-nkey`
-    // en sus selectores, y eso es código, no una llave servida.
-    expect(cuerpoTabla(html)).not.toContain('data-nkey')
-    expect(payloadDe(html).ancla).toBeUndefined()
-    // Con anchor, en cambio, el mismo tbody sí las lleva.
-    expect(cuerpoTabla(await render({ piece: tabla(ANCLA), notas: NOTAS }))).toContain('data-nkey')
+  it('control: el mismo spec SIN anchor sale idéntico en lo que importa (anchor no tiene efecto)', async () => {
+    const con = await servir(yaml(ANCHOR))
+    const sin = await servir(yaml(''))
+    const tabla = (h: string): string => (/<table[\s\S]*?<\/table>/.exec(h) ?? [''])[0]
+    expect(tabla(con)).toBe(tabla(sin))
+    expect(seccion(con)).toBe(seccion(sin))
   })
 
-  it('solo viajan las llaves CON comentarios (render escaso)', async () => {
-    const html = await render({ piece: tabla(ANCLA), notas: NOTAS })
-    const ancla = payloadDe(html).ancla as { comentarios: Record<string, { count: number }> }
-    // La 4021 tiene comentarios; la 9999 no aparece — el payload no delata filas sin conversación.
-    expect(Object.keys(ancla.comentarios)).toEqual([llaveCanonicaDeFila({ rut: 4021 }, ['rut'])])
-    expect(ancla.comentarios[llaveCanonicaDeFila({ rut: 4021 }, ['rut'])].count).toBe(2)
-  })
-
-  it('la llave del SERVIDOR y la del STORE coinciden exactamente', () => {
-    const fila = { rut: 4021, nombre: 'Ana' }
-    expect(llaveCanonicaDeFila(fila, ['rut'])).toBe(canonicalKey(llaveDeFila(fila, ['rut'])))
-    // Coerción a texto: `4021` numérico y `"4021"` textual son la MISMA llave.
-    expect(llaveCanonicaDeFila({ rut: 4021 }, ['rut'])).toBe(llaveCanonicaDeFila({ rut: '4021' }, ['rut']))
-    // Llave compuesta: el orden de las columnas no cambia la llave.
-    expect(llaveCanonicaDeFila({ a: 1, b: 2 }, ['b', 'a'])).toBe(llaveCanonicaDeFila({ a: 1, b: 2 }, ['a', 'b']))
-  })
-
-  it('el runtime de tabla construye la llave con el MISMO algoritmo que el servidor', async () => {
-    // vtNKey es la implementación cliente; se evalúa aislada y se compara con la del servidor.
-    const src = /function vtNKey\(r, key\)\{[\s\S]*?\n\}/.exec(NOTAS_RUNTIME_SOURCE + '')
-    // vtNKey vive en el runtime de TABLA; se importa desde ahí para compararlo.
-    const { TABLE_RUNTIME_SOURCE } = await import('@vergis/capabilities')
-    const m = /function vtNKey\(r, key\)\{[\s\S]*?\n\}/.exec(TABLE_RUNTIME_SOURCE)
+  it('el CFG de la bandeja lleva la fecha del dato de la página (contexto de lectura del comentario)', async () => {
+    const html = await servir(yaml(''))
+    const m = /<script type="application\/json" id="vergis-notas">([\s\S]*?)<\/script>/.exec(html)
     expect(m).not.toBeNull()
-    const vtNKey = new Function(`${m![0]}; return vtNKey;`)() as (r: Record<string, unknown>, k: string[]) => string
-    for (const fila of [{ rut: 4021 }, { rut: '4021' }, { a: 1, b: 'x' }] as Record<string, unknown>[]) {
-      const key = Object.keys(fila)
-      expect(vtNKey(fila, key)).toBe(llaveCanonicaDeFila(fila, key))
-    }
-    expect(src).toBeNull() // el runtime de notas NO duplica el algoritmo: lo consume del de tabla
+    const cfg = JSON.parse(m![1].replace(/\\u003c/g, '<')) as Record<string, unknown>
+    expect(cfg).toMatchObject({ crearReporteUrl: '/pi-sup/reporte', comentariosUrl: '/pi-sup/comentarios', reportesUrl: '/reportes' })
+    expect(cfg).not.toHaveProperty('notasUrl')
+    expect(cfg).not.toHaveProperty('imprimirUrl')
   })
 })
 
-describe('capa de notas · lo que NO viaja', () => {
-  it('el export CSV no lleva llaves ni comentarios: es dato del PI, no la conversación sobre él', async () => {
-    const out = (await renderCsvPiece.execute({ piece: tabla(ANCLA) }, { agent: 'test' })) as { csv: string }
-    expect(out.csv).toBe('RUT,Nombre\n4021,Ana\n9999,Beto\n')
-    expect(out.csv).not.toContain('nkey')
-    expect(out.csv).not.toContain('comentario')
+describe('anchor · campo obsoleto', () => {
+  it('un spec con anchor recibe un aviso por dataset; sin anchor, ninguno', () => {
+    const con = parseSpec(yaml(ANCHOR)) as MiraSpec
+    const sin = parseSpec(yaml('')) as MiraSpec
+    expect(anchorObsoleto(con)).toHaveLength(1)
+    expect(anchorObsoleto(con)[0]).toMatch(/data\.folios\.anchor es un campo obsoleto/)
+    expect(anchorObsoleto(sin)).toEqual([])
   })
 
-  it('el marcador se dibuja solo sobre llaves servidas: el runtime lee el payload, no consulta el store', () => {
-    // El runtime jamás pide «todos los comentarios de la entidad»: usa `payload.ancla.comentarios`,
-    // que el server pobló con las llaves de las filas ya RLS-filtradas.
-    expect(NOTAS_RUNTIME_SOURCE).toContain('payload.ancla')
-    expect(NOTAS_RUNTIME_SOURCE).toContain('(ancla.comentarios||{})[llaveTxt]')
+  it('el aviso sale al cargar el spec, una sola vez, y el PI se sirve igual', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const dir = mkdtempSync(join(tmpdir(), 'vergis-sup-'))
+      const specPath = join(dir, 'spec.yaml')
+      writeFileSync(specPath, yaml(ANCHOR))
+      const a = await runSpec({ specPath, baseDir: dir, extraCapabilities: [mockSql] })
+      const b = await runSpec({ specPath, baseDir: dir, extraCapabilities: [mockSql] })
+      expect(a.ok && b.ok).toBe(true)
+      const avisos = warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('anchor es un campo obsoleto'))
+      expect(avisos).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

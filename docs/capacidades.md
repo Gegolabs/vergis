@@ -75,7 +75,7 @@ una versión ya cortada.
 | `CAP-14` | Columnas de tabla declaradas | `columns[]`: `field`, `label`, `format`, `align` | ≤0.9 | [arquitectura-multi-reporte.md §3](arquitectura-multi-reporte.md) |
 | `CAP-15` | Override por columna de las afordancias automáticas | `sortable`, `searchable`, `filter` (booleano; string `vals \| num \| date` → CAP-191), `groupBy`, `colorscale` | 0.18.0 | [catalogo-elementos.md §4·bis](catalogo-elementos.md) |
 | `CAP-16` | Tabla estática (sin runtime de interacción) | `table.interactive: false`; `single_row` como display puro | 0.8.0 | [CHANGELOG 0.8.0](../CHANGELOG.md) |
-| `CAP-17` | Ancla de negocio de un dataset (habilita comentar una fila) | `data.<ds>.anchor` = `{ entity, key[], display }` | 0.13.0 | [capa-de-notas.md §4](capa-de-notas.md) |
+| `CAP-17` | Ancla de negocio de un dataset — **obsoleta y sin efecto** (el comentario es del PI): el esquema la sigue aceptando y la carga del spec emite un aviso de campo obsoleto | `data.<ds>.anchor` = `{ entity, key[], display }` | 0.13.0 | [capa-de-notas.md §4](capa-de-notas.md) |
 | `CAP-18` | Identidad del PI | `identity.id`, `identity.display_name`, `identity.description`, `identity.owner`, `identity.tags` | ≤0.9 | [schema/mira-spec.schema.json](../schema/mira-spec.schema.json) |
 | `CAP-19` | Clasificación del PI | `identity.classification`: `public` · `internal` · `confidential` · `regulated` | ≤0.9 | [schema/mira-spec.schema.json](../schema/mira-spec.schema.json) |
 | `CAP-20` | Versión del PI, visible en el pie de la bandeja | `identity.version` | 0.2.1 | [CHANGELOG 0.2.1](../CHANGELOG.md) |
@@ -179,18 +179,17 @@ una versión ya cortada.
 | `CAP-216` | **Rótulo de columna de tabla derivado del dato**, resuelto por request con el `ctx` vigente desde la primera fila del dataset; resuelto vacío cae al literal sin llaves o al `field`, nunca a un `{{data.…}}` crudo | `table.columns[].label: "{{data.<dataset>.<campo>}}"` | 0.40.0 (#377) | [catalogo-elementos.md §4·sexies](catalogo-elementos.md) |
 | `CAP-220` | **Posición de la leyenda declarable por spec**: arriba en filas por defecto (CV-05) o a la derecha y vertical, con rótulos enteros hasta 25 caracteres; vocabulario cerrado, un valor fuera de él rechaza el spec | `distribution.legend` · `series.legend`: `top` (default) · `right` | 0.45.0 (#365) | [catalogo-elementos.md §2 · «¿Dónde va la leyenda?»](catalogo-elementos.md) |
 
-## Notas
+## Comentarios y anotaciones
 
 | ID | Capacidad | Cómo se llama / se declara | Desde | Dónde se explica |
 |--|--|--|--|--|
-| `CAP-77` | **Impresión**: congelar un documento (filas, forma, recorte, versión del spec, autoría) | `POST /<slug>/imprimir`, `GET /impresiones` | 0.13.0 | [capa-de-notas.md §3](capa-de-notas.md) |
-| `CAP-78` | **Anotación** sobre una impresión (read-only, sin drills) | rutas `/impresiones/…`; sesión de trabajo de 12 h | 0.13.0 | [capa-de-notas.md §2](capa-de-notas.md) |
-| `CAP-79` | **Comentario** anclado a un registro por su llave de negocio, unificado entre PIs | `/<slug>/comentarios`; exige `anchor` en el dataset (fail-closed) | 0.13.0 | [capa-de-notas.md §4](capa-de-notas.md) |
-| `CAP-80` | Compartir una impresión: solo el dueño, auditado y revocable hacia adelante | `/impresiones/…/compartir` | 0.13.0 | [capa-de-notas.md §5](capa-de-notas.md) |
-| `CAP-81` | «Mis impresiones» en el menú del avatar | entrada del menú + `GET /impresiones` | 0.13.0 | [capa-de-notas.md §6](capa-de-notas.md) |
-| `CAP-82` | Retención y purga de impresiones | setting de plataforma (`P12M`; purga al arranque y cada 24 h) | 0.13.0 | [capa-de-notas.md §9](capa-de-notas.md) |
-| `CAP-83` | Configuración de la capa de notas | `VERGIS_NOTES_DB`, `VERGIS_CSRF_SECRET` | 0.13.0 | [capa-de-notas.md §9](capa-de-notas.md) |
-| `CAP-84` | El gate del comentario se verifica **contra el dato**, con el ctx efectivo del PI | bloque `ctx` publicado a la capa de notas | 0.17.0 (#185) | [capa-de-notas.md §4 · «El gate se verifica contra el dato»](capa-de-notas.md) |
+| `CAP-77` | **Reporte**: congelar la vista tal como se ve (filas, forma, recorte, fecha del dato, versión del spec, autoría), solo con «Crear reporte» | `POST /<slug>/reporte` (`POST /<slug>/imprimir` responde igual durante 0.51.x), `GET /reportes` | 0.13.0 | [capa-de-notas.md §3](capa-de-notas.md) |
+| `CAP-78` | **Anotación** sobre un reporte, con respuestas: clic en una celda anota su fila (o esa celda), en un total o un indicador anota ese agregado, sin selección la vista entera; la fila se identifica por su posición en el congelado; las filas anotadas se marcan | `POST /reportes/<id>/anotaciones` con `objetivo` `impresion` · `fila` · `celda` · `agregado` | 0.13.0 | [capa-de-notas.md §3](capa-de-notas.md) |
+| `CAP-80` | Compartir un reporte: solo el dueño, auditado y revocable hacia adelante | `/reportes/<id>/compartir` · `/revocar` | 0.13.0 | [capa-de-notas.md §5](capa-de-notas.md) |
+| `CAP-81` | «Mis reportes» en el menú del avatar | entrada del menú + `GET /reportes` (`/impresiones…` responde 301 a `/reportes…`) | 0.13.0 | [capa-de-notas.md §6](capa-de-notas.md) |
+| `CAP-82` | Retención y purga de reportes | setting de plataforma `notas_retencion_impresiones` (`P12M`; purga al arranque y cada 24 h) | 0.13.0 | [capa-de-notas.md §8](capa-de-notas.md) |
+| `CAP-83` | Configuración de comentarios y anotaciones | `VERGIS_NOTES_DB`, `VERGIS_CSRF_SECRET` | 0.13.0 | [capa-de-notas.md §8](capa-de-notas.md) |
+| `CAP-236` | **Comentario del PI**: un hilo por PI, con respuestas, que lee y escribe quien puede abrir el PI (quien no, 404); cada comentario guarda la vista y la fecha del dato en que se escribió como contexto de lectura, no como ancla; el autor edita o borra lo suyo. La bandeja del PI vivo trae exactamente «Crear reporte» y «Comentar el PI» (con el número de comentarios); no hay marcador por fila ni gesto de anotar en el PI vivo (`POST /<slug>/notas` responde 410). Los comentarios por registro de versiones anteriores quedan como legado, listados en `/admin/plataforma` | `GET` · `POST /<slug>/comentarios`; `POST /<slug>/comentarios/<id>/editar` · `/borrar`; esquema de notas 2 (`nota.pi_slug`, `page`, `watermark`, `legado`) | sin publicar | [capa-de-notas.md §4](capa-de-notas.md) |
 
 ## Autorización
 
@@ -211,7 +210,7 @@ una versión ya cortada.
 | `CAP-97` | Herencia de gobierno vista→base | vista-contrato `WITH SCHEMABINDING` sobre tablas gobernadas | 0.4.0 (#54) | [gobierno-permisos.md §6·bis](gobierno-permisos.md) |
 | `CAP-98` | Fail-closed **por PI**: el PI que no verifica su RLS responde 503 con motivo; los demás siguen | `piBlocked` → 503 | 0.4.0 (#52) | [arquitectura-multi-reporte.md §3](arquitectura-multi-reporte.md) |
 | `CAP-99` | Gate del proxy por token, con comparación en tiempo constante | `VERGIS_GATE_SECRET` / header `x-gate-token` | 0.12.0 | [gobierno-permisos.md §4](gobierno-permisos.md) |
-| `CAP-231` | **Identidades de servicio: una máquina lee la plataforma con un token propio, sin suplantar a nadie ante el proxy.** Un admin declara `servicio:<nombre>` con patrocinador, PIs que abre (o `*`), superficies (`healthz`, `novedades`, `contrato`, `estatico:<prefijo>`), claims de RLS explícitos (sin claims, cero filas gobernadas) y vencimiento ≤ 90 días; emite tokens `vgs_<instancia>_<id>_<secreto>` (el secreto se muestra una vez; el store guarda su hash) y los revoca. El borde desvía `^Bearer\s+vgs_` al conmutador sin pasar por el SSO, borrando toda `X-Forwarded-*` y `X-Gate-Token`; el nodo verifica el token **antes de toda ruta**, `/healthz` incluido: inválido, vencido o revocado = 401, nunca la caída a las cabeceras; más de una cabecera `Authorization` = 401. Solo lectura (403 a todo no-GET/HEAD antes del handler), nunca gestión (`/admin`, `/cargar`, config por PI, Miranda, Consola, notas: 403), alcance por PI y por superficie (403); un token válido es la otra vía del gate A10. Cada request queda en un registro encadenado por anillo | `VERGIS_SERVICE_IDENTITIES=<instancia>`; `Authorization: Bearer vgs_…`; `/admin/servicio`; `servicio-accesos.<anillo>.log`; `/contrato.servicio`; bloque `>>> servicio` de `deploy/Caddyfile.reference` | sin publicar | [gobierno-permisos.md §5·bis](gobierno-permisos.md) |
+| `CAP-231` | **Identidades de servicio: una máquina lee la plataforma con un token propio, sin suplantar a nadie ante el proxy.** Un admin declara `servicio:<nombre>` con patrocinador, PIs que abre (o `*`), superficies (`healthz`, `novedades`, `contrato`, `estatico:<prefijo>`), claims de RLS explícitos (sin claims, cero filas gobernadas) y vencimiento ≤ 90 días; emite tokens `vgs_<instancia>_<id>_<secreto>` (el secreto se muestra una vez; el store guarda su hash) y los revoca. El borde desvía `^Bearer\s+vgs_` al conmutador sin pasar por el SSO, borrando toda `X-Forwarded-*` y `X-Gate-Token`; el nodo verifica el token **antes de toda ruta**, `/healthz` incluido: inválido, vencido o revocado = 401, nunca la caída a las cabeceras; más de una cabecera `Authorization` = 401. Solo lectura (403 a todo no-GET/HEAD antes del handler), nunca gestión (`/admin`, `/cargar`, config por PI, Miranda, Consola, reportes y comentarios: 403), alcance por PI y por superficie (403); un token válido es la otra vía del gate A10. Cada request queda en un registro encadenado por anillo | `VERGIS_SERVICE_IDENTITIES=<instancia>`; `Authorization: Bearer vgs_…`; `/admin/servicio`; `servicio-accesos.<anillo>.log`; `/contrato.servicio`; bloque `>>> servicio` de `deploy/Caddyfile.reference` | sin publicar | [gobierno-permisos.md §5·bis](gobierno-permisos.md) |
 | `CAP-232` | **Cabeceras de agente por el gate (G3)**: el nodo cuenta las requests que llegan por el camino del proxy con un `X-Forwarded-Email` de una lista de agentes —direcciones que no son usuarios del IdP—, deja un evento `cabecera-de-agente` y publica el conteo. Mide, no bloquea | `VERGIS_AGENT_EMAILS`; `/contrato.servicio.cabecerasDeAgente` | sin publicar | [gobierno-permisos.md §5·bis](gobierno-permisos.md) |
 | `CAP-100` | Identidad de desarrollo inyectable, inerte si el gate está activo | `VERGIS_DEV_IDENTITY` (`email` o `email:grupo1,grupo2`) | 0.12.0 | [gobierno-permisos.md §4 · «Identidad de desarrollo»](gobierno-permisos.md) |
 | `CAP-101` | Custodios de un dominio, admitiendo grupos | `stewards:` (`ana@ga.test` o `group:<grupo>`) + `VERGIS_DEFAULT_STEWARD_GROUPS` | 0.17.0 (#183) | [gestion-de-dominio.md §1](gestion-de-dominio.md) |
@@ -383,12 +382,12 @@ una versión ya cortada.
 ## Capacidades retiradas
 
 Un número retirado **conserva su fila**: la cita vieja tiene que poder resolverse a «esto existió y
-ya no». Hoy no hay ninguna — la tabla existe para que el primer retiro no tenga que inventar la
-forma.
+ya no».
 
 | ID | Capacidad | Estado | Qué la reemplaza |
 |--|--|--|--|
-| — | — | — | — |
+| `CAP-79` | Comentario anclado a un registro por su llave de negocio (`anchor`), unificado entre PIs, con marcador por fila | retirada | `CAP-236` — el comentario es del PI; para dejar constancia sobre una fila se crea un reporte y se anota (`CAP-78`). Lo escrito antes queda como legado en `/admin/plataforma` |
+| `CAP-84` | El gate del comentario por registro se verifica contra el dato, con el ctx efectivo del PI | retirada | `CAP-236` — el hilo del PI se autoriza con el gate del PI y no consulta el dato |
 
 ---
 

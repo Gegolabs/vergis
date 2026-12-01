@@ -130,7 +130,7 @@ document.addEventListener('click',function(e){var d=document.querySelector('deta
 export const THEME_TOGGLE_JS = "(function(){var t=document.documentElement.getAttribute('data-theme')==='blanco'?'oscuro':'blanco';document.documentElement.setAttribute('data-theme',t);try{localStorage.setItem('vergis:index-theme',t)}catch(e){}})()"
 
 /** Avatar de identidad (menú arriba-derecha) — COMPARTIDO por admin y el catálogo. `<details>` puro,
- * sin JS. El menú gradúa según el rol: Perfil y Mis impresiones siempre · Gestión si gestiona
+ * sin JS. El menú gradúa según el rol: Perfil y Mis reportes siempre · Gestión si gestiona
  * dominios · Configuración si admin. `signoutRd` = a dónde volver tras cerrar sesión. Requiere
  * AVATAR_CSS en la página.
  *
@@ -164,9 +164,9 @@ export function avatarMenu(opts: {
   if (opts.hasCargas) m += it('/cargar', 'Cargar archivos')
   m += `<div class="sep"></div>`
   m += it('/admin/perfil', 'Perfil')
-  // «Mis impresiones» es universal: la capacidad de anotar existió meses con cero uso porque nadie
+  // «Mis reportes» es universal: la capacidad de anotar existió meses con cero uso porque nadie
   // la veía. Si no está en el menú, no existe (D9).
-  m += it('/impresiones', 'Mis impresiones')
+  m += it('/reportes', 'Mis reportes')
   if (opts.hasMiranda) m += it('/miranda', 'Miranda')
   if (opts.hasConsola) m += it('/consola', 'Consola SQL')
   if (hasDomains) m += it('/admin', 'Gestión')

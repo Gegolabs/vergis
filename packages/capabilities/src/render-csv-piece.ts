@@ -16,7 +16,7 @@ import { vtCsvCell } from './table-runtime'
  *    cliente (GH #61 / D4); acá se la invoca con separador `,`. La neutralización antepone `'` a un
  *    string que empieza con `= @`, tab o CR, o con `+`/`-` sin ser número: un string numérico con
  *    signo (`-2644239500`, como entregan los drivers los BIGINT) ya NO se corrompe (GH #61 / D5).
- *  - Las NOTAS (impresiones, anotaciones, comentarios) NUNCA viajan en el export: son la capa de
+ *  - Los COMENTARIOS y las ANOTACIONES (y los reportes) NUNCA viajan en el export: son la capa de
  *    notas, no dato del PI.
  *  - VARIAS tablas → un solo CSV concatenado por SECCIONES: cada tabla precedida por una fila-título
  *    (`# <título>`, una sola celda) y separada de la anterior por una línea en blanco. Un CSV por

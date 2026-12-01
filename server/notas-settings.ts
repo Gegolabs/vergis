@@ -1,5 +1,5 @@
 /**
- * Settings de plataforma de la CAPA DE NOTAS (A7) y la purga por retención.
+ * Settings de plataforma de REPORTES Y COMENTARIOS (A7) y la purga de reportes por retención.
  *
  * La decisión de fondo: retención y límites son CONFIGURABLES, no constantes horneadas. Impresiones
  * × usuarios × semanas crece sin techo, y el techo correcto depende de la instancia — no del código.

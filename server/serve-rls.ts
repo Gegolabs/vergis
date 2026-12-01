@@ -72,7 +72,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import { parse as parseYaml } from 'yaml'
 import { runSpec } from '@vergis/cli'
 import { AppendOnlyLog, withResultCache, DEFAULT_GATE_MAPPING, type Capability, type GateHeaders, type IdentityContext, type LetInvocation, type LogEventInput, type ProtoBotlet } from '@vergis/botler'
-import { applyCtx, createMiraProto, parseSpec as parseMiraSpec, validateSpec as validateMiraSpec, type MiraSpec, type ResolverComentarios } from '@vergis/mira'
+import { createMiraProto, parseSpec as parseMiraSpec, validateSpec as validateMiraSpec, type MiraSpec } from '@vergis/mira'
 import {
   createMiranda,
   createMirandaUnavailable,
@@ -121,8 +121,6 @@ import {
   openNotasStore,
   openEvaluacionesStore,
   SqliteEvaluacionesStore,
-  llaveDeFila,
-  canonicalKey,
   canOpen,
   deriveIngestionMap,
   deriveEntityFreshness,
@@ -1007,7 +1005,7 @@ let identityTrustBroken = false
 // El 3er argumento (dev identity) es null salvo en dev sin gate real — imposible de activar en prod.
 const identityFor = createIdentity(gateClaims, identityProjection, config.devIdentity, serviceProjection).identityFor
 
-// CAPA DE NOTAS (vergis#84): impresiones + anotaciones + comentarios + compartición. Store embebido
+// COMENTARIOS Y ANOTACIONES (vergis#84): reportes + anotaciones + comentarios del PI + compartición. Store embebido
 // propio (`VERGIS_NOTES_DB`), abierto no-fatal: si falla, la capa queda deshabilitada con log y el
 // serving sigue intacto — una nota no vale una caída.
 let notasStore: NotasStore | null = null
@@ -1079,13 +1077,13 @@ if (!process.env['VERGIS_CSRF_SECRET']) {
 /**
  * Corre un PI bajo la identidad del request. Es el ÚNICO punto de render: sirve tanto la página del
  * PI como el congelado de una impresión (que no es otra cosa que este mismo resultado, guardado).
- * `notas` viaja solo cuando la capa de notas está disponible — sin ella el PI se sirve idéntico.
+ * `notas` viaja solo cuando el almacén de reportes y comentarios está disponible — sin él el PI se sirve idéntico.
  */
 async function runPi(
   report: Report,
   headers: GateHeaders,
   nav: NavQuery = {},
-  notas?: { render?: NotasRenderContext; resolver?: ResolverComentarios },
+  notas?: { render?: NotasRenderContext },
   opts?: { print?: boolean; pins?: PinsParam },
 ): Promise<Awaited<ReturnType<typeof runSpec>>> {
   const identity = identityFor(headers)
@@ -1141,7 +1139,7 @@ async function pinsFor(report: Report, headers: GateHeaders): Promise<PinsParam 
 }
 
 async function renderReport(report: Report, headers: GateHeaders, nav: NavQuery = {}): Promise<string> {
-  const out = await runPi(report, headers, nav, notasWiring(report, headers, nav), { pins: await pinsFor(report, headers) })
+  const out = await runPi(report, headers, nav, await notasWiring(report, headers, nav), { pins: await pinsFor(report, headers) })
   return out.html ?? ''
 }
 
@@ -1209,8 +1207,8 @@ async function invokeLet(report: Report, req: IncomingMessage, res: ServerRespon
  * de siempre. El mismo `config.pdf.serviceUrl` puebla el `pdfUrl` del render, así que botón y endpoint
  * no pueden desalinearse.
  *
- * El PDF va SIN capa de notas (D13): las notas tienen su propio artefacto congelado (`/impresiones`),
- * con otras garantías; marcadores vivos en un papel prometerían una interacción que no existe.
+ * El PDF va SIN la sección de reportes y comentarios (D13): lo congelado para anotar es el reporte
+ * (`/reportes`), con otras garantías; un control vivo en un papel prometería una interacción que no existe.
  */
 const renderPdf = config.pdf.serviceUrl
   ? async (report: Report, headers: GateHeaders, nav: NavQuery): Promise<{ pdf: Uint8Array; filename: string }> => {
@@ -1226,38 +1224,35 @@ const renderPdf = config.pdf.serviceUrl
 if (config.pdf.serviceUrl) console.log(`[vergis-rls] PDF server-side activo → ${config.pdf.serviceUrl}`)
 
 /**
- * Contexto de notas de un render: los endpoints + CSRF que la bandeja necesita, y el resolver de
- * comentarios para los marcadores. Null cuando el store no abrió (la capa queda deshabilitada sin
- * afectar el serving) o cuando no hay identidad — inferirla está prohibido.
+ * Contexto de la bandeja de un render: los endpoints + CSRF de «Crear reporte» y «Comentar el PI», y
+ * el número de comentarios del hilo del PI (la insignia). Undefined cuando el store no abrió (la capa
+ * queda deshabilitada sin afectar el serving) o cuando no hay identidad — inferirla está prohibido.
+ * El conteo es del PI, no del dato: no hay nada por fila que preguntar.
  */
-function notasWiring(
+async function notasWiring(
   report: Report,
   headers: GateHeaders,
   nav: NavQuery,
-): { render?: NotasRenderContext; resolver?: ResolverComentarios } | undefined {
+): Promise<{ render?: NotasRenderContext } | undefined> {
   if (!notasStore) return undefined
   const email = (identityFor(headers).user ?? '').trim().toLowerCase()
   if (!email) return undefined
-  const store = notasStore
+  let comentarios = 0
+  try {
+    comentarios = await notasStore.contarComentariosDelPi(report.slug)
+  } catch {
+    // La insignia es decoración: si el store falla, el PI se sirve igual con 0.
+  }
   const render: NotasRenderContext = {
-    imprimirUrl: `/${report.slug}/imprimir`,
-    notasUrl: `/${report.slug}/notas`,
+    crearReporteUrl: `/${report.slug}/reporte`,
     comentariosUrl: `/${report.slug}/comentarios`,
-    impresionesUrl: '/impresiones',
+    reportesUrl: '/reportes',
+    comentarios,
     csrf: csrfFactory(CSRF_SECRET)(email),
     page: nav.page,
     ctx: nav.ctx,
   }
-  // Render ESCASO y fail-closed: se preguntan solo las llaves de las filas ya RLS-filtradas, y solo
-  // viajan las que tienen comentarios — el payload nunca delata la existencia de una fila no servida.
-  const resolver: ResolverComentarios = async (entity, key, rows) => {
-    const llaves = rows.map((r) => llaveDeFila(r, key))
-    const resumen = await store.comentariosDe(entity, llaves)
-    const out: Record<string, { count: number; porCampo: Record<string, number> }> = {}
-    for (const r of resumen) out[r.llave] = { count: r.count, porCampo: r.porCampo }
-    return out
-  }
-  return { render, resolver }
+  return { render }
 }
 
 /**
@@ -1330,7 +1325,7 @@ const indexHtml = (reports: Report[], title: string, avatar = '', gov?: GovByCod
 
 // ¿Esta identidad ve la entrada «Miranda» en el menú del avatar? UNA sola definición para las TRES
 // superficies que pintan ese menú — el catálogo, `/admin` (`createAdmin({ hasMiranda })`) y
-// `/impresiones` (`avatarFor`). El #307 fue exactamente esto al revés: el prop nacía y moría en el
+// `/reportes` (`avatarFor`). El #307 fue exactamente esto al revés: el prop nacía y moría en el
 // catálogo porque cada marco armaba su `avatarMenu(...)` por su cuenta. La decisión vive en
 // `./miranda` (testeable; este módulo no es importable) y acá solo se cierra sobre el estado vivo
 // —`config.miranda` y `governance`, leídos a request-time, no capturados—.
@@ -1508,16 +1503,15 @@ const server = createServer(
 )
 
 
-// ── CAPA DE NOTAS (vergis#84) — impresiones · anotaciones · comentarios · compartición ────────────
+// ── COMENTARIOS Y ANOTACIONES (vergis#84) — reportes · anotaciones · comentarios del PI · compartición ────────────
 // Apertura NO-FATAL (mismo patrón que el resto de los stores embebidos): si el archivo no abre, la
 // capa queda deshabilitada con log y el nodo sigue sirviendo sus PIs. Una nota no vale una caída.
 try {
   notasSqlite = await openNotasStore(contract.env('VERGIS_OUT') ?? tmpdir(), storeControl())
   notasStore = notasSqlite
   const store = notasStore
-  // Spec parseada por slug: la necesita el gate del comentario (para leer el `anchor` del dataset y
-  // re-ejecutar su recuperación). Se lee a request-time desde el descubrimiento vivo — un spec
-  // editado en caliente entra sin restart, igual que en el serving.
+  // PI por slug, leído a request-time desde el descubrimiento vivo — un spec editado en caliente entra
+  // sin restart, igual que en el serving.
   const resolvePi = (slug: string): { code: string; name: string; slug: string; spec: MiraSpec } | undefined => {
     const r = discover().find((x) => x.slug === slug)
     if (!r) return undefined
@@ -1536,25 +1530,13 @@ try {
       if (!r) return false
       return canOpenPi(r, identityFor(h as GateHeaders))
     },
-    // EL GATE DEL COMENTARIO: se re-ejecuta la recuperación del dataset bajo la identidad del autor.
-    // Lo que devuelve es exactamente lo que esa identidad ve — comentar una llave ausente es 403.
-    retrieve: async (slug, dataset, ctx, headers) => {
-      const r = discover().find((x) => x.slug === slug)
-      if (!r) throw new Error(`Producto de Información no encontrado: ${slug}`)
-      const spec = parseMiraSpec(readFileSync(r.specPath, 'utf8')) as MiraSpec
-      const ds = spec.data?.[dataset]
-      if (!ds) throw new Error(`El dataset '${dataset}' no existe en este Producto de Información.`)
-      const params = applyCtx(ds.params, (ctx ?? {}) as Record<string, string | string[]>)
-      const out = (await servingCap.execute(params, identityFor(headers as GateHeaders))) as { rows?: Record<string, unknown>[] }
-      return out.rows ?? []
-    },
     // Congelar = renderizar bajo la identidad del autor y quedarse con el árbol resuelto. El
     // congelado nace RLS-filtrado: por eso anotarlo después no vuelve a preguntar nada.
     congelar: async (slug, pageParam, ctx, headers) => {
       const r = discover().find((x) => x.slug === slug)
       if (!r) throw new Error(`Producto de Información no encontrado: ${slug}`)
       const nav: NavQuery = { page: pageParam, ctx }
-      const out = await runPi(r, headers as GateHeaders, nav, notasWiring(r, headers as GateHeaders, nav))
+      const out = await runPi(r, headers as GateHeaders, nav)
       const spec = parseMiraSpec(readFileSync(r.specPath, 'utf8')) as MiraSpec
       const specVersion = [spec.identity?.['version'], createHash('sha256').update(readFileSync(r.specPath, 'utf8')).digest('hex').slice(0, 8)]
         .filter(Boolean)
@@ -1571,8 +1553,8 @@ try {
         resolved: out.resolved ?? { type: 'markdown_block', content: '(sin contenido)' },
       } satisfies CongeladoPi
     },
-    // El congelado se re-renderiza SIN drills y SIN superficie de notas viva: es un documento, no una
-    // vista. Navegar desde él a dato de hoy rompería la promesa de que lo que se ve es lo que se vio.
+    // El congelado se re-renderiza SIN drills y SIN la sección de reportes y comentarios: es un
+    // documento, no una vista. Navegar desde él a dato de hoy rompería la promesa de que lo que se ve es lo que se vio.
     renderCongelado: async (frozen) => {
       const out = (await renderHtmlPiece.execute(
         {
@@ -1595,14 +1577,16 @@ try {
     secret: CSRF_SECRET,
     brandTitle: INDEX_TITLE,
   })
-  console.log('[vergis-rls] capa de notas: store embebido listo (/impresiones)')
+  console.log('[vergis-rls] reportes y comentarios: store embebido listo (/reportes)')
+  const legado = (await store.comentariosLegado()).length
+  if (legado) console.warn(`[vergis-notas] ${legado} comentario(s) por registro de versiones anteriores quedaron como legado: revísalos en /admin/plataforma`)
   // RETENCIÓN (A7): al arranque y cada 24 h. La configuración vive en platform settings; el default
   // (P12M) está en código. Se loguea SIEMPRE lo purgado — borrar en silencio es como no borrar.
   const purga = async (): Promise<void> => {
     if (!governance) return // los settings viven en el store de gobierno; sin él, el default no se aplica solo
     try {
       const { corte, purgados } = await purgarRetencion(store, governance)
-      if (purgados.length) console.log(`[vergis-notas] retención: ${purgados.length} impresión(es) purgada(s) con actividad anterior a ${corte} — ${purgados.join(', ')}`)
+      if (purgados.length) console.log(`[vergis-notas] retención: ${purgados.length} reporte(s) purgado(s) con actividad anterior a ${corte} — ${purgados.join(', ')}`)
     } catch (e2) {
       console.error(`[vergis-notas] purga de retención falló: ${e2 instanceof Error ? e2.message : String(e2)}`)
     }
@@ -1612,7 +1596,7 @@ try {
   // armar — tras el bootstrap del gobierno, no compitiendo con él.
   loops.register({ name: 'purga-retención', everyMs: PURGA_INTERVALO_MS, firstDelayMs: 5000, tick: purga })
 } catch (e) {
-  console.error(`[vergis-rls] capa de notas deshabilitada: ${e instanceof Error ? e.message : String(e)}`)
+  console.error(`[vergis-rls] reportes y comentarios deshabilitados: ${e instanceof Error ? e.message : String(e)}`)
 }
 
 // ── STORE `evaluaciones` (doc 013 · H2) — instrumentos, intentos, respuestas, revisiones, reportes ──
@@ -2492,6 +2476,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
         : undefined,
       groupStore: govStore,
       settingStore: govStore,
+      comentariosLegado: async () => (notasStore ? notasStore.comentariosLegado() : []),
       // Publicación de data maestra (#262). Un solo publicador para las dos deps: comparte el pool por
       // `database_ref`, así el conteo de la pantalla no abre conexiones aparte.
       ...(connections ? masterDataPublishing(createDwhPublisher(connections), mdStore) : {}),

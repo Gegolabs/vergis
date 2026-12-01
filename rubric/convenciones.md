@@ -314,12 +314,14 @@ hito H2 del diseño `work/004-cluster-disenos-backlog-2026-08-07/05-111-rubrica-
 - **Borde (qué SÍ puede ser defecto):** que una tabla declarada interactiva no traiga su kit.
 - **Casos aplicados:**
 
-## CV-10 · La plataforma no captura datos estructurados; la única tinta al margen es la anotación
+## CV-10 · La plataforma no captura datos estructurados; la única tinta es el comentario y la anotación
 
 - **Convención:** la plataforma es de **consumo** de información, no de captura: no ofrece campos
-  editables nombrados, catálogos de valores, formularios ni estados de workflow. La única excepción son
-  las **anotaciones**: texto libre anclado al contenido (celda o fila), multi-usuario, que el motor
-  jamás lee ni interpreta — ningún filtro, KPI o cruce puede depender de ellas. Existe porque el dato
+  editables nombrados, catálogos de valores, formularios ni estados de workflow. Las únicas excepciones
+  son texto libre que el motor jamás lee ni interpreta —ningún filtro, KPI o cruce puede depender de
+  ellas—: el **comentario**, que vive en el PI (la conversación de todos sobre ese PI), y la
+  **anotación**, que vive en un **reporte** congelado (sobre una celda, una fila, un agregado o la
+  vista entera, para uno mismo y compartible por su dueño). Existe porque el dato
   transaccional necesita **una sola verdad, con dueño**: un dato que el negocio lee o filtra pertenece
   a un sistema de registro, con su validación y su ciclo de vida, y abrir captura campo a campo en el
   instrumento de consumo crea una segunda verdad sin gobierno. **Es una decisión de gobierno de esta
@@ -332,19 +334,20 @@ hito H2 del diseño `work/004-cluster-disenos-backlog-2026-08-07/05-111-rubrica-
   correcciones».
 - **Respuesta canónica:** «La plataforma consume información; no captura datos estructurados (campos
   nombrados, catálogos, estados) — esos datos pertenecen a un sistema de registro, y allá tienen dueño
-  y validación. Lo que sí existe son las anotaciones: texto libre anclado a la celda o la fila, visible
-  para todos, que el motor no lee. Si eso cubre la necesidad, la spec puede declararlo así: "el campo X
-  se realiza como anotaciones de plataforma (texto libre anclado al registro), sin columna ni campo
+  y validación. Lo que sí existe es texto libre que el motor no lee: comentar el PI, para la
+  conversación de todos sobre él, o crear un reporte y anotarlo, para dejar constancia sobre una celda o
+  una fila tal como se vio. Si eso cubre la necesidad, la spec puede declararlo así: "el campo X se
+  realiza como anotaciones de plataforma sobre un reporte (texto libre), sin columna ni campo
   dedicado". Si se necesita que el dato ingresado sea filtrable o computable, conversémoslo como flujo
   hacia el sistema de registro que corresponda.»
 - **Redirige a:** **no hay vía dentro de la plataforma.** A diferencia de las demás entradas, acá la
-  intención no queda satisfecha en otro lugar: la anotación es un sucedáneo **condicionado** (sirve
+  intención no queda satisfecha en otro lugar: el comentario y la anotación son sucedáneos **condicionados** (sirven
   solo si quien consume acepta la forma libre), no un equivalente, y elegirlo es una decisión de
   contrato que debe quedar escrita. Lo que no procede es dejar entrar la captura al spec como si la
   plataforma fuera a satisfacerla.
-- **Borde (qué SÍ puede ser defecto):** el contenido de una anotación es libre; la frontera dura es la
-  **referencia estructural** — en cuanto alguien necesita filtrar o computar sobre lo anotado, ya no es
-  anotación: es un dato que pertenece a un sistema de registro.
+- **Borde (qué SÍ puede ser defecto):** el contenido de un comentario o de una anotación es libre; la
+  frontera dura es la **referencia estructural** — en cuanto alguien necesita filtrar o computar sobre
+  lo escrito, ya no es comentario ni anotación: es un dato que pertenece a un sistema de registro.
 - **Casos aplicados:**
 
 ## CV-11 · La frescura del dato no es materia del contrato funcional

@@ -1,11 +1,9 @@
-// #185 · El CFG de la capa de notas publica el ctx EFECTIVO, no el de la URL.
+// #185 · El CFG de la bandeja (reportes y comentarios) publica el ctx EFECTIVO, no el de la URL.
 //
-// El defecto: con un control de alcance `default:` resuelto server-side, abrir el PI sin query dejaba
-// el bloque `script#vergis-notas` SIN la llave `ctx`. El runtime del cliente propaga fielmente lo que
-// le dan, así que el POST del comentario viajaba sin alcance; el gate del servidor re-buscaba la fila
-// con el param bindeado en blanco, obtenía 0 filas y respondía 403 «no visible para esta identidad»
-// sobre una fila que la identidad SÍ ve. La suite probaba el gate con ctx presente — por eso el
-// defecto sobrevivió. Acá se mide el eslabón que faltaba: qué alcance se publica al cliente.
+// Con un control de alcance `default:` resuelto server-side, abrir el PI sin query dejaba el bloque
+// `script#vergis-notas` SIN la llave `ctx`. El runtime propaga fielmente lo que le dan, así que
+// «Crear reporte» congelaba otro alcance que el que se veía, y el comentario guardaba un contexto de
+// lectura que nadie sirvió. Acá se mide qué alcance se publica al cliente.
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,10 +35,9 @@ delivery: { render: [{ format: html, target: web }] }
 `
 
 const NOTAS_RENDER = {
-  imprimirUrl: '/pi-notas-ctx/imprimir',
-  notasUrl: '/pi-notas-ctx/notas',
+  crearReporteUrl: '/pi-notas-ctx/reporte',
   comentariosUrl: '/pi-notas-ctx/comentarios',
-  impresionesUrl: '/impresiones',
+  reportesUrl: '/reportes',
   csrf: 'token-de-prueba',
 } as const
 
@@ -57,7 +54,7 @@ const mockSql: Capability = {
 /** El bloque JSON que el runtime de notas hidrata en el cliente — el CFG del que salió el 403. */
 function cfgDeNotas(html: string): Record<string, unknown> {
   const m = /<script type="application\/json" id="vergis-notas">([\s\S]*?)<\/script>/.exec(html)
-  if (!m) throw new Error('el PI no publicó el contexto de la capa de notas')
+  if (!m) throw new Error('el PI no publicó el contexto de la bandeja')
   return JSON.parse(m[1].replace(/\\u003c/g, '<')) as Record<string, unknown>
 }
 

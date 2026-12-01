@@ -33,7 +33,7 @@
  * **`path` es un PREFIJO RESERVADO y se valida al cargar**, no al servir. Se rechaza si está vacío,
  * si no matchea `^[a-z0-9][a-z0-9-]*$` (un prefijo con mayúsculas, puntos o barras convierte el
  * despacho en una adivinanza) o si choca con una ruta propia del nodo (`healthz`, `contrato`,
- * `admin`, `oauth2`, `config`, `miranda`, `impresiones`). La colisión que importa de verdad es con el
+ * `admin`, `oauth2`, `config`, `miranda`, `reportes`, `impresiones`). La colisión que importa de verdad es con el
  * **slug de un Let servido**, y ésa no se puede decidir acá porque el catálogo es vivo: se resuelve
  * en `omitirPorLets`, donde **gana el Let** —el dato gobernado manda— y la colección se omite
  * nombrando el choque. Un prefijo que tapa un PI sería una fuga de superficie: el PI deja de
@@ -81,9 +81,11 @@ export interface StaticCollectionState extends StaticCollection {
  * Prefijos que el nodo despacha por su cuenta, y que por eso una colección no puede reclamar. Es la
  * lista de las rutas propias del router (`server/routes.ts`) más `oauth2`, que es del proxy de
  * identidad y nunca llega al nodo: una colección llamada `oauth2` no rompería el login, pero
- * declararla es una confusión que conviene atajar donde se escribe, no donde se depura.
+ * declararla es una confusión que conviene atajar donde se escribe, no donde se depura. Es también la
+ * lista de segmentos que un slug de PI no puede usar (el descubrimiento avisa el choque): `impresiones`
+ * sigue reservado porque redirige a `reportes`.
  */
-export const RUTAS_DEL_NODO: readonly string[] = ['healthz', 'contrato', 'admin', 'cargar', 'oauth2', 'config', 'miranda', 'impresiones']
+export const RUTAS_DEL_NODO: readonly string[] = ['healthz', 'contrato', 'admin', 'cargar', 'oauth2', 'config', 'miranda', 'reportes', 'impresiones']
 
 /** Un prefijo público admisible: minúsculas, dígitos y guiones, empezando por alfanumérico. */
 const PREFIJO_VALIDO = /^[a-z0-9][a-z0-9-]*$/

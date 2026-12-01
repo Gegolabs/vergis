@@ -167,9 +167,8 @@ export interface ResolvedNode {
   /** #45 · tabla: jerarquía declarada (`group.by|label|open|subtotal`) (ESPEJO de piece-types). */
   groupDecl?: TableGroupDecl
   /**
-   * Llave de negocio declarada por el dataset de la tabla (`data.<ds>.anchor`, D16). Es lo que
-   * permite clavar un comentario en un REGISTRO. Mira la copia del spec tal cual — es DESCRIPTIVA,
-   * no autoriza nada; `comentarios` lo puebla el server tras el render (Mira jamás lee una nota).
+   * Llave de negocio de las filas. Mira ya no la emite (el comentario es del PI); el campo se
+   * conserva porque los reportes congelados con versiones anteriores la traen en su árbol.
    */
   ancla?: { dataset: string; entity: string; key: string[]; display?: string; comentarios: Record<string, { count: number; porCampo: Record<string, number> }> }
 }
@@ -496,10 +495,9 @@ export function composePiece(
     rows = sortRows(rows, t.sort)
     if (typeof t.limit === 'number') rows = rows.slice(0, t.limit)
     const drills = normalizeDrills(t.drillthrough)
-    const anchor = spec.data?.[dataset]?.anchor
     return {
       type: 'table',
-      dataset, // permite direccionar la tabla por su dataset (p.ej. el ancla de comentarios)
+      dataset, // permite direccionar la tabla por su dataset
       rows,
       // COPIA del arreglo de columnas (no la referencia al spec): el spec está MEMOIZADO por mtime
       // (run.ts) y cualquier enriquecimiento posterior sobre la referencia mutaría el spec cacheado.
@@ -519,10 +517,9 @@ export function composePiece(
       // #45 · con jerarquía declarada, `start` viaja traducido a `open` dentro de `groupDecl`.
       ...(groupDeclOf(t.group) ?? (t.group?.start === 'collapsed' ? { groupStart: 'collapsed' as const } : {})),
       drills: drills.length ? drills : undefined,
-      // La llave de negocio del dataset viaja con la tabla (fail-closed: sin `anchor` declarado, no
-      // hay ancla y el gesto de comentar no se ofrece). `comentarios` nace vacío: quien lee el store
-      // de notas es el server, jamás Mira (D7 — el motor no lee una nota).
-      ancla: anchor ? { dataset, entity: anchor.entity, key: anchor.key, display: anchor.display, comentarios: {} } : undefined,
+      // `data.<ds>.anchor` ya no viaja con la tabla: el comentario es del PI, no de un registro, y la
+      // tabla del PI vivo no lleva marcadores por fila. El esquema lo sigue aceptando (aviso de
+      // campo obsoleto en `anchorObsoleto`).
     }
   }
   const key = Object.keys(node)[0] ?? 'unknown'

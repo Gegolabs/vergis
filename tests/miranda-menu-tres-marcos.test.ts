@@ -1,15 +1,15 @@
 // EL ÍTEM «MIRANDA» DEL MENÚ DEL AVATAR ESTÁ EN LAS TRES SUPERFICIES QUE PINTAN ESE MENÚ (#307).
 //
 // El defecto: el menú de identidad se armaba N veces —una por marco: el catálogo en
-// `renderIndexPage`, `/admin` en `buildAvatar`, `/impresiones` en el `avatarFor` que `notas.ts`
+// `renderIndexPage`, `/admin` en `buildAvatar`, `/reportes` en el `avatarFor` que `notas.ts`
 // recibe— y cada sitio pasaba a `avatarMenu(...)` los props que tenía a mano. `hasMiranda` nació en
 // el catálogo y no llegó a los otros dos, así que la entrada DESAPARECÍA al entrar a `/admin` o a
-// `/impresiones` teniendo el scope. La causa no es el prop olvidado: es que no había una sola
+// `/reportes` teniendo el scope. La causa no es el prop olvidado: es que no había una sola
 // definición de «¿ve Miranda?» que las tres compartieran, y por eso el test de abajo no mira solo el
 // ítem — mira que ninguna llamada a `avatarMenu` de un marco pueda volver a omitirlo.
 //
 // Alcance de cada prueba: `mirandaMenuScope` y el marco de `/admin` se miden EJECUTANDO las piezas
-// reales (`createAdmin`). El catálogo y `/impresiones` viven en `server/serve-rls.ts`, que tiene
+// reales (`createAdmin`). El catálogo y `/reportes` viven en `server/serve-rls.ts`, que tiene
 // top-level `await` y no se puede importar desde un test, así que —igual que
 // `tests/menu-hot-reload.test.ts` (7-bis)— se anclan a su TEXTO. Si un ancla no se encuentra, el
 // test falla nombrándola en vez de aprobar por omisión.
@@ -61,10 +61,10 @@ describe('mirandaMenuScope · una sola definición de «¿esta identidad ve Mira
 
 describe('avatarMenu · el ítem «Miranda»', () => {
   const base = { email: 'ana@ga.test', isAdmin: true, hasDomains: true, signoutRd: '/' }
-  it('(2) con scope aparece entre «Mis impresiones» y «Gestión»; sin scope no está', () => {
+  it('(2) con scope aparece entre «Mis reportes» y «Gestión»; sin scope no está', () => {
     const con = avatarMenu({ ...base, hasMiranda: true })
     expect(con).toContain('<a href="/miranda">Miranda</a>')
-    expect(con.indexOf('/miranda')).toBeGreaterThan(con.indexOf('/impresiones'))
+    expect(con.indexOf('/miranda')).toBeGreaterThan(con.indexOf('/reportes'))
     expect(con.indexOf('/miranda')).toBeLessThan(con.indexOf('>Gestión</a>'))
     expect(avatarMenu(base)).not.toContain('/miranda')
   })
@@ -153,7 +153,7 @@ describe('#307 · la causa raíz: el menú se arma en varios marcos y ninguno pu
       const calls = llamadasAvatarMenu(src)
       expect(calls.length, `no se encontró ninguna llamada a avatarMenu en ${nombre}`).toBeGreaterThan(0)
       for (const c of calls) {
-        // REFUTARÍA: una llamada sin el prop — el estado de `main`, donde `/admin` y `/impresiones`
+        // REFUTARÍA: una llamada sin el prop — el estado de `main`, donde `/admin` y `/reportes`
         // lo omitían y el ítem desaparecía sin que nada lo notara.
         expect(c, `una llamada a avatarMenu en ${nombre} arma el menú sin hasMiranda:\n${c}`).toMatch(/hasMiranda/)
       }
@@ -169,11 +169,11 @@ describe('#307 · la causa raíz: el menú se arma en varios marcos y ninguno pu
     const i = SERVE.indexOf('menuSections: INSTANCE_CFG.menuSections,')
     expect(i, 'no se encontró el cableado de createAdmin en serve-rls.ts').toBeGreaterThan(-1)
     expect(SERVE.slice(i, i + 600)).toMatch(/hasMiranda: hasMirandaFor,/)
-    // …y `/impresiones` (el `avatarFor` que recibe `createNotas`) la usa también.
+    // …y `/reportes` (el `avatarFor` que recibe `createNotas`) la usa también.
     const j = SERVE.indexOf('avatarFor: async (email) => {')
     expect(j, 'no se encontró `avatarFor` en serve-rls.ts').toBeGreaterThan(-1)
     const cuerpo = SERVE.slice(j, SERVE.indexOf('},', j))
-    expect(cuerpo, '/impresiones arma su avatar sin resolver el scope de Miranda').toMatch(/hasMirandaFor\(email, isAdmin\)/)
+    expect(cuerpo, '/reportes arma su avatar sin resolver el scope de Miranda').toMatch(/hasMirandaFor\(email, isAdmin\)/)
     // Y el catálogo tampoco re-deriva el predicado a mano: lo pide a la misma función.
     const k = SERVE.indexOf('const renderIndexPage =')
     expect(k, 'no se encontró `renderIndexPage` en serve-rls.ts').toBeGreaterThan(-1)

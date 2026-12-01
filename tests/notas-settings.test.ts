@@ -1,4 +1,4 @@
-// Settings de plataforma de la capa de notas (A7) y la purga por retención.
+// Settings de plataforma de reportes y comentarios (A7) y la purga por retención.
 // La decisión de fondo: retención y límites son CONFIGURABLES, no constantes horneadas — y la
 // retención se valida con el MISMO parser que la consume, no con un regex propio.
 import { describe, it, expect } from 'vitest'
@@ -64,11 +64,11 @@ describe('notas · purga por retención', () => {
     const notas = await SqliteNotasStore.open(null)
     const ahora = Date.parse('2026-07-01T00:00:00.000Z')
 
-    const vieja = await notas.abrirImpresion(
+    const vieja = await notas.crearReporte(
       { piSlug: 'pi-16', owner: 'ana@x.com', page: 'vieja', frozen: {} },
       { now: Date.parse('2024-01-01T00:00:00.000Z') },
     )
-    const reciente = await notas.abrirImpresion({ piSlug: 'pi-16', owner: 'ana@x.com', page: 'reciente', frozen: {} }, { now: ahora })
+    const reciente = await notas.crearReporte({ piSlug: 'pi-16', owner: 'ana@x.com', page: 'reciente', frozen: {} }, { now: ahora })
 
     // Sin retención vencida no se purga nada.
     expect((await purgarRetencion(notas, gov, Date.parse('2024-02-01T00:00:00.000Z'))).purgados).toEqual([])
@@ -79,10 +79,10 @@ describe('notas · purga por retención', () => {
     expect(await notas.getImpresion(reciente.id)).not.toBeNull()
   })
 
-  it('la retención se mide desde la ÚLTIMA ACTIVIDAD: anotar una impresión vieja la mantiene viva', async () => {
+  it('la retención se mide desde la ÚLTIMA ACTIVIDAD: anotar un reporte viejo la mantiene viva', async () => {
     const gov = await SqliteGovernanceStore.open(null)
     const notas = await SqliteNotasStore.open(null)
-    const imp = await notas.abrirImpresion(
+    const imp = await notas.crearReporte(
       { piSlug: 'pi-16', owner: 'ana@x.com', frozen: {} },
       { now: Date.parse('2024-01-01T00:00:00.000Z') },
     )
@@ -92,10 +92,10 @@ describe('notas · purga por retención', () => {
     expect(await notas.getImpresion(imp.id)).not.toBeNull()
   })
 
-  it('al purgar, las notas de la impresión se van con ella', async () => {
+  it('al purgar, las anotaciones del reporte se van con él', async () => {
     const gov = await SqliteGovernanceStore.open(null)
     const notas = await SqliteNotasStore.open(null)
-    const imp = await notas.abrirImpresion({ piSlug: 'pi-16', owner: 'ana@x.com', frozen: {} }, { now: Date.now() })
+    const imp = await notas.crearReporte({ piSlug: 'pi-16', owner: 'ana@x.com', frozen: {} }, { now: Date.now() })
     const n = await notas.crearNota({ especie: 'anotacion', autor: 'ana@x.com', contenido: 'x', impresionId: imp.id })
     // Corte en el futuro: todo está vencido.
     const out = await purgarRetencion(notas, gov, Date.now() + 400 * 24 * 3600_000)
@@ -108,7 +108,7 @@ describe('notas · purga por retención', () => {
     const notas = await SqliteNotasStore.open(null)
     const ahora = Date.parse('2026-07-01T00:00:00.000Z')
     const hace3meses = ahora - 90 * 24 * 3600_000
-    const imp = await notas.abrirImpresion({ piSlug: 'pi-16', owner: 'ana@x.com', frozen: {} }, { now: hace3meses })
+    const imp = await notas.crearReporte({ piSlug: 'pi-16', owner: 'ana@x.com', frozen: {} }, { now: hace3meses })
 
     // Con el default (12 meses) sigue viva…
     expect((await purgarRetencion(notas, gov, ahora)).purgados).toEqual([])

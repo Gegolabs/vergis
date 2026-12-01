@@ -383,6 +383,12 @@ export interface AdminDeps {
   datadoc?: DatadocOps
   /** Settings de plataforma (título del catálogo, etc.). Opcional. */
   settingStore?: PlatformSettingStore
+  /**
+   * Los comentarios por registro de versiones anteriores, que quedaron como legado (sin PI conocido).
+   * Se listan en Plataforma para que el operador decida qué hacer con cada uno. Opcional: sin la dep
+   * (o sin store de reportes y comentarios) la sección no existe.
+   */
+  comentariosLegado?: () => Promise<{ id: string; autor: string; createdAt: string; contenido: string; entityRef?: string; llaveJson?: string; campo?: string; parentId?: string }[]>
   /** Identidad del consumidor desde las cabeceras del gate. */
   identityOf: (headers: IncomingMessage['headers']) => { user?: string }
   /** Sumidero de auditoría (append-only log del nodo). */
@@ -696,7 +702,7 @@ export function createAdmin(deps: AdminDeps): AdminHandler {
         }
         return true
       }
-      // Settings de plataforma de la CAPA DE NOTAS (A7): retención + límites, validados con el
+      // Settings de plataforma de reportes y comentarios (A7): retención + límites, validados con el
       // MISMO parser que los consume (un valor inválido se rechaza acá, no al momento de purgar).
       if (deps.settingStore && path === '/admin/settings/notas' && req.method === 'POST') {
         if (!isAdmin) return denyPlatform()
@@ -1387,20 +1393,20 @@ ${avisos}
 async function platformPage(deps: AdminDeps, nav: Chrome, token: string, msg?: string): Promise<string> {
   const curTitle = deps.settingStore ? (await deps.settingStore.getSetting('index_title')) ?? '' : ''
   const n = deps.settingStore ? await leerNotasSettings(deps.settingStore) : null
-  // Capa de NOTAS (A7): la retención se APLICA hoy; el límite de envíos programados y el
+  // Reportes y comentarios (A7): la retención se APLICA hoy; el límite de envíos programados y el
   // anti-cementerio se declaran acá y se hacen cumplir cuando los envíos programados existan.
   const notasSettings = n
-    ? `<h2>Notas</h2>
+    ? `<h2>Reportes y comentarios</h2>
        <form method="post" action="/admin/settings/notas" class="grid">
          <input type="hidden" name="_csrf" value="${token}">
-         <label class="fld"><span>Retención de impresiones (duración ISO-8601)</span>
+         <label class="fld"><span>Retención de reportes (duración ISO-8601)</span>
            <input name="${NOTAS_SETTINGS.retencionImpresiones.key}" value="${escapeHtml(n.retencion)}" placeholder="P12M"></label>
          <label class="fld"><span>Envíos programados por usuario</span>
            <input name="${NOTAS_SETTINGS.maxSchedulesUsuario.key}" value="${escapeHtml(n.maxSchedules)}" placeholder="10"></label>
          <label class="fld"><input type="checkbox" name="${NOTAS_SETTINGS.antiCementerio.key}" value="on"${n.antiCementerio === 'on' ? ' checked' : ''}> Desactivar solos los envíos que nadie abre</label>
          <button class="add">Guardar</button>
        </form>
-       <p class="sub">Una impresión vive desde su última actividad: anotarla o responder en ella la mantiene viva. Vencida, se borra con sus notas.</p>
+       <p class="sub">Un reporte vive desde su última actividad: anotarlo o responder en él lo mantiene vivo. Vencido, se borra con sus anotaciones.</p>
        <p class="sub">El límite de envíos programados y el apagado automático se aplican cuando los envíos programados estén disponibles.</p>`
     : ''
   const settings = deps.settingStore
@@ -1423,8 +1429,36 @@ async function platformPage(deps: AdminDeps, nav: Chrome, token: string, msg?: s
      }</ul>
      ${msg ? `<p class="msg err">${escapeHtml(msg)}</p>` : ''}
      ${settings}
-     ${notasSettings}`,
+     ${notasSettings}
+     ${await legadoSection(deps)}`,
   )
+}
+
+/**
+ * Comentarios por registro de versiones anteriores (legado). No tienen PI —el almacén de entonces no
+ * lo guardaba— y por eso no aparecen en ningún hilo: ponerlos en un PI sería inventar el lugar. Se
+ * listan con su entidad, llave, autor y texto para que el operador decida qué hacer con cada uno.
+ */
+async function legadoSection(deps: AdminDeps): Promise<string> {
+  if (!deps.comentariosLegado) return ''
+  let rows: Awaited<ReturnType<NonNullable<AdminDeps['comentariosLegado']>>> = []
+  try {
+    rows = await deps.comentariosLegado()
+  } catch (e) {
+    return `<h2>Comentarios por registro (legado)</h2><p class="msg err">No se pudo leer el legado: ${escapeHtml(e instanceof Error ? e.message : String(e))}</p>`
+  }
+  if (!rows.length) return ''
+  const filas = rows
+    .map(
+      (c) =>
+        `<tr><td>${escapeHtml(c.entityRef ?? '—')}</td><td><code>${escapeHtml(c.llaveJson ?? '—')}</code>${c.campo ? `<div class="sub">campo ${escapeHtml(c.campo)}</div>` : ''}</td>` +
+        `<td>${escapeHtml(c.autor)}<div class="sub">${escapeHtml((c.createdAt ?? '').slice(0, 16).replace('T', ' '))}${c.parentId ? ' · respuesta' : ''}</div></td>` +
+        `<td>${escapeHtml(c.contenido || '(retirado)')}</td></tr>`,
+    )
+    .join('')
+  return `<h2 id="comentarios-legado">Comentarios por registro (legado)</h2>
+     <p class="sub">${rows.length} comentario(s) escritos sobre un registro en versiones anteriores. El comentario ahora es del PI, y estos no guardaban en qué PI se escribieron: no aparecen en ningún hilo y no se borran. Decide con quien corresponda qué hacer con cada uno (por ejemplo, volver a escribirlo en el hilo del PI, o crear un reporte y anotarlo).</p>
+     <table><thead><tr><th>Entidad</th><th>Llave</th><th>Autor</th><th>Texto</th></tr></thead><tbody>${filas}</tbody></table>`
 }
 
 /** Fuentes (Gestión de PLATAFORMA): registro técnico — cada fuente, su oferta, su dominio y la topología

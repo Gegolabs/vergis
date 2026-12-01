@@ -50,7 +50,7 @@ describe('avatarMenu · secciones declaradas por la instancia', () => {
     expect(ayuda).toBeGreaterThan(cfg)
     expect(tema).toBeGreaterThan(ayuda)
     // La instancia agrega: los ítems del Producto siguen todos ahí.
-    for (const item of ['Catálogo de PIs', 'Perfil', 'Mis impresiones', '>Gestión</a>', '>Configuración</a>', 'Cerrar sesión'])
+    for (const item of ['Catálogo de PIs', 'Perfil', 'Mis reportes', '>Gestión</a>', '>Configuración</a>', 'Cerrar sesión'])
       expect(html).toContain(item)
   })
 

@@ -8,7 +8,7 @@
  * convertiría un artefacto de UNA instancia en superficie del motor genérico.
  *
  * **La instancia AGREGA, no reemplaza.** Los ítems propios del Producto (Catálogo de PIs, Perfil,
- * Mis impresiones, Miranda, Gestión, Configuración, tema y salir) no son configurables y no se mueven:
+ * Mis reportes, Miranda, Gestión, Configuración, tema y salir) no son configurables y no se mueven:
  * lo declarado acá se renderiza *entre* los ítems de identidad y el separador del tema.
  *
  * **Semántica de fallas — dos niveles, a propósito:**

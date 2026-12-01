@@ -55,7 +55,8 @@ specs o al recargar gobierno (`discovery.rebuild()`, validate-before-swap).
 
 El router (`createRequestHandler`, `server/routes.ts`) despacha en este orden: `/healthz` (sin gate) →
 gate `x-gate-token` (A10, opt-in por `VERGIS_GATE_SECRET`) → `/admin` → `/<slug>/config` →
-`/miranda` → `/impresiones` → gate `ready` (solo arranque en frío) → rutas de notas por-PI →
+`/miranda` → `/reportes` (y `/impresiones`, que responde 301 a `/reportes`) → gate `ready` (solo arranque
+en frío) → rutas por-PI de reportes y comentarios (`/<slug>/reporte`, `/<slug>/comentarios`) →
 **índice `/`** → `/<slug>/pdf` → **slug-lookup**: `all.find((r) => r.slug === slug)` sobre el
 catálogo descubierto. El índice tiene un atajo: si la identidad ve **exactamente un** PI, `/`
 renderiza ese PI directo, sin catálogo.
@@ -173,7 +174,8 @@ gobierno, con `default-deny` y sin inferir identidad.
 
 **`path` es un prefijo reservado, validado al cargar**: minúsculas, dígitos y guiones
 (`^[a-z0-9][a-z0-9-]*$`), sin chocar con una ruta propia del nodo (`healthz`, `contrato`, `admin`,
-`oauth2`, `config`, `miranda`, `impresiones`) ni repetirse. Lo que no pasa se **omite con aviso
+`oauth2`, `config`, `miranda`, `reportes`, `impresiones`) ni repetirse. Esa misma lista es la de los
+segmentos que un slug de PI no puede usar: el descubrimiento avisa el choque nombrando el spec. Lo que no pasa se **omite con aviso
 nombrado** y el nodo levanta igual, misma graduación que el menú.
 
 **La colisión con el slug de un Let es la peligrosa, y la gana el Let.** El dato gobernado manda: una

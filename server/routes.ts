@@ -1,7 +1,7 @@
 /**
  * Router del servidor RLS — módulo del refactor createApp() (A14). `createRequestHandler(deps)` es el
  * RequestListener PURO: hace el dispatch (healthz · gate opt-in · admin · config-por-PI · gate ready ·
- * capa de notas · índice per-consumidor · PI) con todas sus dependencias INYECTADAS. Los getters
+ * reportes y comentarios · índice per-consumidor · PI) con todas sus dependencias INYECTADAS. Los getters
  * (`isReady`/`getAdmin`/`getPiConfig`) se leen en call-time → reflejan el estado mutable del server
  * (admin/piConfig se asignan durante el bootstrap async). Testeable con req/res fakes.
  */
@@ -54,7 +54,7 @@ export interface RouteDeps {
   /** Handler de la CONSOLA SQL (#306) o null con el flag `VERGIS_CONSOLA_ENABLED` apagado (default).
    *  null ⇒ `/consola*` cae al 404 normal: con el flag apagado la superficie es idéntica a hoy. */
   getConsola?: () => ConsolaHandler | null
-  /** Handler de la CAPA DE NOTAS (impresiones, anotaciones, comentarios, compartición) o null si el
+  /** Handler de COMENTARIOS Y ANOTACIONES (reportes, anotaciones, comentarios, compartición) o null si el
    *  store no abrió: sin él, sus rutas caen al 404 normal y el resto del serving sigue intacto. */
   getNotas?: () => NotasHandler | null
   discover: () => Report[]
@@ -419,12 +419,12 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
         .catch((e) => fail(res, 500, `Error en la Consola SQL: ${errMsg(e)}`))
       return
     }
-    // CAPA DE NOTAS — `/impresiones*` y `/<slug>/{imprimir,notas,comentarios}`. Va DESPUÉS del gate
-    // `ready` (abajo) no: va acá arriba porque `/impresiones` no sirve dato gobernado — lo que sirve
-    // es dato YA congelado bajo la RLS de quien imprimió. Las rutas por-PI sí resuelven el PI dentro
-    // del handler (que aplica su propio gate de artefacto).
+    // REPORTES — `/reportes*` (y `/impresiones*`, que redirige 301). No va tras el gate `ready`:
+    // `/reportes` no sirve dato gobernado — sirve dato YA congelado bajo la RLS de quien creó el
+    // reporte. Las rutas por-PI (`/<slug>/{reporte,imprimir,notas,comentarios}`) van más abajo.
     const notas = deps.getNotas?.() ?? null
-    if (notas && (url === '/impresiones' || url.startsWith('/impresiones/'))) {
+    const esReportes = url === '/reportes' || url.startsWith('/reportes/') || url === '/impresiones' || url.startsWith('/impresiones/')
+    if (notas && esReportes) {
       if (gestionVedada()) return
       if (mutacionSinControl(req, res)) return
       notas
@@ -432,7 +432,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
         .then((handled) => {
           if (!handled) fail(res, 404, 'Ruta no encontrada')
         })
-        .catch((e) => fail(res, 500, `Error en la capa de notas: ${errMsg(e)}`))
+        .catch((e) => fail(res, 500, `Error en reportes y comentarios: ${errMsg(e)}`))
       return
     }
     // Gate GLOBAL solo para el ARRANQUE EN FRÍO (nada evaluado aún). Después, la servibilidad es
@@ -491,8 +491,9 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
         return void stream.pipe(res)
       }
     }
-    // Rutas de notas ATADAS A UN PI: necesitan el PI descubierto (por eso van tras el gate `ready`).
-    const notasPiMatch = url.match(/^\/([^/]+)\/(?:imprimir|notas|comentarios)$/)
+    // Rutas ATADAS A UN PI (crear reporte, hilo del PI, el 410 de la anotación retirada): necesitan el
+    // PI descubierto (por eso van tras el gate `ready`).
+    const notasPiMatch = url.match(/^\/([^/]+)\/(?:reporte|imprimir|notas|comentarios(?:\/[^/]+\/(?:editar|borrar))?)$/)
     if (notas && notasPiMatch && !esDeOtraFamilia(notasPiMatch[1])) {
       if (gestionVedada()) return
       if (mutacionSinControl(req, res)) return
@@ -501,7 +502,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
         .then((handled) => {
           if (!handled) fail(res, 404, 'Ruta no encontrada')
         })
-        .catch((e) => fail(res, 500, `Error en la capa de notas: ${errMsg(e)}`))
+        .catch((e) => fail(res, 500, `Error en reportes y comentarios: ${errMsg(e)}`))
       return
     }
     const identity = deps.identityFor(req.headers as GateHeaders)

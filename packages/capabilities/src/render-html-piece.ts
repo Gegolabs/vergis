@@ -109,7 +109,7 @@ export const renderHtmlPiece: Capability = {
     if (!print) {
       // El shell de la bandeja se compone SIEMPRE (una sola vez). Las facetas de dashboard van al tab
       // Controles solo cuando `interactive`; si no, `''` (y el tab muestra su empty-state).
-      body = renderTrayShell(facets, theme.palettes, palette, piLabel, controlesHasMachinery, hasTable, !!notas, signals.magnitude) + body
+      body = renderTrayShell(facets, theme.palettes, palette, piLabel, controlesHasMachinery, hasTable, notas ? (notas.comentarios ?? 0) : undefined, signals.magnitude) + body
       if (interactive) tail += renderInteractiveScript(interactive)
     }
     // CSS al TOPE del body, ANTES del contenido (evita FOUC: en tablas grandes el navegador
@@ -936,7 +936,8 @@ function renderTrayShell(
   piLabel?: string,
   controlesHasMachinery = true,
   hasTable = false,
-  hasNotas = false,
+  /** Presente ⇒ la sección «Reportes y comentarios» con la insignia del hilo del PI. */
+  notasComentarios: number | undefined = undefined,
   hasMagnitude = false,
 ): string {
   const active = activePalette || (palettes && palettes[0]?.id) || ''
@@ -977,7 +978,7 @@ function renderTrayShell(
     (piLabel ? `<div class="tray-version tray-piversion">${escapeHtml(piLabel)}</div>` : '') +
     // La versión ENLAZA a `/novedades` (issue #308): el número dejó de ser un callejón sin salida —
     // el CHANGELOG viaja dentro de la imagen y el nodo lo publica. Ruta absoluta: el pie se emite
-    // igual bajo `/<slug>` y bajo una impresión, y una relativa apuntaría a otro lado en cada una.
+    // igual bajo `/<slug>` y bajo un reporte, y una relativa apuntaría a otro lado en cada una.
     `<div class="tray-version"><a href="/novedades">${escapeHtml(VERGIS_VERSION_LABEL)}</a></div>` +
     `<div class="tray-credit">Powered by Vergis · © 2026 Gegolabs · AGPL-3.0 · https://agencydomains.org/</div>` +
     `</div>`
@@ -995,9 +996,9 @@ function renderTrayShell(
   const guardadosBody = hasTable
     ? ''
     : `<div class="tray-empty">Las vistas guardadas están disponibles en reportes con tabla.</div>`
-  // Los actos de la capa de notas (Imprimir · Anotar) son CONTROLES: viven en la bandeja, junto al
-  // resto de la maquinaria, jamás sueltos en el cuerpo del documento.
-  const notasKit = hasNotas ? renderNotasTraySection() : ''
+  // «Crear reporte» y «Comentar el PI» son CONTROLES: viven en la bandeja, junto al resto de la
+  // maquinaria, jamás sueltos en el cuerpo del documento.
+  const notasKit = notasComentarios !== undefined ? renderNotasTraySection(notasComentarios) : ''
   return (
     // El colapso se PERSISTE (por reporte) al cambiar: sin esto, cada POST→redirect→GET lo resetea.
     `<input type="checkbox" id="vergis-tray-toggle" class="tray-toggle" hidden onchange="try{localStorage.setItem('vergis:tray:'+location.pathname,this.checked?'1':'0')}catch(e){}">` +

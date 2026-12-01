@@ -84,7 +84,7 @@ export interface RenderParams {
   /** Contexto que toda navegación (nav de páginas, drills, selectores) debe preservar (p.ej. la semana). */
   carryCtx?: CarryCtx
   /** Capa de NOTAS (vergis#84): endpoints + CSRF + recorte vigente. Ausente ⇒ el PI se sirve sin
-   *  bandeja de notas ni marcadores (p.ej. el render de una impresión congelada, que es read-only). */
+   *  sección de reportes y comentarios (p.ej. el render de un reporte congelado, que es read-only). */
   notas?: NotasRenderContext
   /** Filtros de bandeja resueltos (#82): control en la bandeja, chip en la cara. */
   filters?: FilterResolved[]
@@ -264,9 +264,8 @@ export interface ResolvedNode {
    * expanded = 'all'). Ausente ⇒ la tabla, su payload y su runtime son los de siempre, byte a byte.
    */
   groupDecl?: TableGroupDecl
-  /** Tabla: llave de negocio declarada por su dataset (`anchor`) + lo ya comentado sobre las filas
-   *  servidas. Presente ⇒ cada fila lleva su llave canónica y el gesto de comentar se ofrece;
-   *  ausente ⇒ no se ofrece (fail-closed, D16). */
+  /** Tabla: llave de negocio heredada de los reportes congelados con versiones anteriores. Mira ya no
+   *  la emite; no ofrece ningún gesto (el comentario es del PI). */
   ancla?: TablaAncla
 }
 
