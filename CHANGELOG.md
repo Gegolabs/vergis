@@ -63,7 +63,20 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### Plataforma: los reportes se anotan, los PI se comentan (CAP-236)
+## 0.51.0 — 2026-11-30
+
+Cambia la capa de comentarios: **se comenta el PI** y **se anota el reporte**, con el gesto de anotar una fila, una celda o un agregado dentro del reporte. Trae además la tabla jerárquica declarada en el spec, el orden de los grupos por un campo oculto, los filtros fijados en la cabecera y las identidades de servicio para que una máquina lea la plataforma con su propio token.
+
+**Qué exige al operador, en una mirada** (el detalle y la verificación de cada punto están en su sección):
+
+1. **Migración del store de notas (esquema 1 → 2)**, sola al arrancar y aditiva, con respaldo `<VERGIS_OUT>/notas.sqlite.pre-2.bak`. **Volver a 0.50.x deja de ser gratis:** exige restaurar ese respaldo y descarta lo escrito después. Se mide antes de promover, no después.
+2. **Para todos, aunque no adopten nada:** una request con `Authorization: Bearer vgs_…`, o con más de una cabecera `Authorization`, recibe `401` en toda ruta, `/healthz` incluido. Un PI cuyo slug sea `reportes` o `impresiones` deja de ser alcanzable. Los eventos de auditoría `[vergis-notas]` cambian de nombre. Los comentarios por registro quedan como legado, listados en `/admin/plataforma`.
+3. **Plugin `vergis`:** el `vergis-ops.json` cambia de forma (`probe_identities` con `servicio`, `contract_identity`, `public_url`, `probe_specs`). Con la forma vieja, `vergis-ops check` y los verbos que piden al nodo salen con `2`. Para medir una instancia con el plugin de esta versión hay que declarar antes sus identidades de servicio.
+4. **Opcional:** identidades de servicio (`VERGIS_SERVICE_IDENTITIES` y el bloque `>>> servicio` del borde) y G3 (`VERGIS_AGENT_EMAILS`). Las tablas nuevas del store de gobierno (`service_identity`, `service_token`, `pi_pinned_filter`) son aditivas y `SCHEMA_VERSION` no sube.
+
+**Sin corroborar contra una instancia:** el gesto de anotar y la migración de notas se midieron con pruebas, arnés de navegador y smoke sobre un servidor real, no en una instancia viva.
+
+### Plataforma: los reportes se anotan, los PI se comentan (CAP-236, PR #69)
 
 «Impresión» pasa a llamarse **reporte**, y la capa tiene dos instrumentos con dos verbos que no se cruzan: **se comenta el PI** (vivo, colaborativo) y **se anota el reporte** (congelado, personal). No existe anotar un PI ni comentar un reporte, ni en la interfaz ni en la API. Doc: [capa-de-notas.md](docs/capa-de-notas.md), reescrito como «Comentarios y anotaciones».
 
