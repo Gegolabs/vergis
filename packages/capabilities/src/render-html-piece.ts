@@ -258,7 +258,7 @@ const PAPEL_TABLA_CSS = `
 .vt-papel td.align-right,.vt-papel th.align-right,.vt-papel td.vt-nw{white-space:nowrap}
 .vt-papel-nota{margin:0 0 6px;font-size:10px;font-style:italic;color:var(--fg-dim,#64748b)}
 .vt-papel-bloque{margin:12px 0 4px;font-size:10px;font-weight:600;color:var(--fg-dim,#64748b);break-after:avoid}
-.vt-papel-bloque:first-of-type{margin-top:0}
+.vt-papel-nota+.vt-papel-bloque{margin-top:0}
 `
 
 /**

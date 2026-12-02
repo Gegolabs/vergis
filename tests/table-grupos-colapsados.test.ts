@@ -165,7 +165,7 @@ describe('golden · un spec sin la opción se ve igual que en main, byte a byte'
     ['interactiva', {}, {}, '8844b065b360f76ff034a216ef6ddecd13243f8b19217fe24e6e29b2e41a210b'],
     ['interactiva · tones', { columnsSpec: cols(true) }, {}, 'ff616688567e3c658dc484f6c822a9c3cdd755608b9bdcb04258f920b85a3629'],
     ['estática', { interactive: false }, {}, '38deef60c3269d84e55c84193ce11a6c1710c1d6fd840dbbea45025da7b4dbb1'],
-    ['papel', {}, { print: true }, 'd71893e719aaf91a2ad0fada59cb92fb7e243b836379ced702409660c3a06209'],
+    ['papel', {}, { print: true }, 'fcc8dd123c4e0dd3615cfc7d6ac5becbdd0b950ceb8935deebea195e239b3dc1'],
     ['interactiva · drill', { drills: [{ to: 'det', by: ['empresa'] }] }, {}, 'a3e1ee0ec9d9909b9ac9b3b49f55b1d08be9ad2ea4da85e0c44977c52f85a630'],
   ]
   it.each(GOLDEN)('%s', async (_n, over, opts, esperado) => {

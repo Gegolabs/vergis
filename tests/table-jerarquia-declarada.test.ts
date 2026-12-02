@@ -73,7 +73,7 @@ describe('golden · sin las llaves nuevas, el documento es el de main byte a byt
     'interactiva-collapsed': '660ef48d485c181e6fbbe808c7898f2b8f28f383d4a155b33f87429c87daa6eb',
     'interactiva-drill-tones': '84071f1c3ece968cb6aadeaa878f684b5c93ee374df916f1e8d4861f85287cd3',
     estatica: '6f0854bbc31a6ba03c75474a5176edfcd761399550d1c8a6257a53f0686173cf',
-    papel: 'cd728f2397e22bd803b52b6167e55582ff4a1202599ae23a73ac76757386cdaa',
+    papel: '4bbe46346045b82538da27c18df49dca4b88e6e19e574d43eca4fd1966f7fc24',
     spec: '29e28dd36ba6921580b1a970ba370f9933b324217cf02e2241693961a59b70c0',
   }
   it.each(CASOS)('%s', async (n, node, opts) => {

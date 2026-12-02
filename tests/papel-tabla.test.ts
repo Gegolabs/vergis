@@ -96,9 +96,23 @@ describe('#78 · partición por columnas', () => {
   })
 
   it('identificación más ancha que la página: se reduce a la primera, y si ni así, se va', () => {
-    expect(partirColumnas([500, 500, 50, 50], [0, 1], 600).identificacion).toEqual([0])
+    expect(partirColumnas([300, 300, 150, 150], [0, 1], 650).identificacion).toEqual([0])
     expect(partirColumnas([700, 50, 50], [0], 600).identificacion).toEqual([])
     invariantes([700, 50, 50], [0], 600)
+  })
+
+  it('la identificación cabe junto a CADA columna propia, no solo junto a la más angosta', () => {
+    // 100 + 950 > 983: con la identificación, el bloque de la columna 1 se saldría de la hoja.
+    const { bloques, identificacion } = partirColumnas([100, 950, 100], [0], 983)
+    expect(identificacion).toEqual([])
+    for (const b of bloques) expect(b.reduce((a, i) => a + [100, 950, 100][i]!, 0)).toBeLessThanOrEqual(983)
+  })
+
+  it('todas las columnas de identificación y más anchas que la página: se parte sin identificación', () => {
+    const { bloques, identificacion } = partirColumnas([50, 50, 50], [0, 1, 2], 100)
+    expect(identificacion).toEqual([])
+    expect(bloques.length).toBe(2)
+    for (const b of bloques) expect(b.length * 50).toBeLessThanOrEqual(100)
   })
 
   it('una columna que sola no cabe va en su propio bloque, no se pierde', () => {
@@ -185,6 +199,16 @@ describe('#78 · render en papel', () => {
     expect(propias).toBe(35)
     expect(s).toMatch(/Columnas 1–\d+ de 36/)
     expect(s).toMatch(/Columnas \d+–36 de 36/)
+  })
+
+  it('el pie de totales entra al estimador: celdas cortas con un total largo bajan de escalón', async () => {
+    // 12 columnas de montos «999.999»: caben en normal; sus totales sobre 100 filas («99.999.900») no.
+    const cols: TableColumn[] = Array.from({ length: 12 }, (_, i) => ({ field: `m${i}`, label: `M${i}`, align: 'right', format: 'int_0', total: 'sum' as const }))
+    const rows = Array.from({ length: 100 }, () => Object.fromEntries(cols.map((c) => [c.field, 999_999])))
+    const conTotal = seccion(await papel(tabla(cols, rows.map((r) => ({ ...r })))))
+    expect(conTotal).toContain('vt-papel')
+    const sinTotal = cols.map((c) => ({ ...c, total: undefined }))
+    expect(seccion(await papel(tabla(sinTotal, rows)))).not.toContain('vt-papel')
   })
 
   it('el plan usa el ancho útil de A4 apaisado con 12 mm', () => {

@@ -49,7 +49,7 @@ export function renderTable(node: ResolvedNode, opts: RenderOpts): string {
     // #78 · La regla de papel: el escalón de tamaño (o la partición por columnas) se decide acá, con el
     // dato a la vista. Una tabla que cabe en el escalón normal sale con los bytes de siempre.
     opts.signals.printTable = true
-    const plan = planDeTabla(cols, shown)
+    const plan = planDeTabla(cols, shown, rows)
     if (plan.forma === 'entera' && plan.escalon.nombre === 'normal') {
       const tbody = renderTableBody(cols, shown, ranges, [], carry, node.ancla, fltQ) + trunc
       // El pie totaliza TODAS las filas aunque el cuerpo se trunque: el papel dice cuántas muestra
@@ -223,8 +223,14 @@ function celdasDePapel(cols: TableColumn[], rows: Record<string, unknown>[]): st
  * bloque si hay que partir— son las que el spec declara agrupables (`groupBy: true`); si ninguna lo
  * declara, la primera.
  */
-function planDeTabla(cols: TableColumn[], rows: Record<string, unknown>[]): PlanPapel {
-  const celdas = celdasDePapel(cols, rows)
+function planDeTabla(cols: TableColumn[], shown: Record<string, unknown>[], rows: Record<string, unknown>[]): PlanPapel {
+  const celdas = celdasDePapel(cols, shown)
+  // El pie de totales también va a la tabla, y un total suele ser más largo que cualquier sumando: entra
+  // al estimador como una fila más (sobre TODAS las filas, como lo calcula `renderTableFoot`).
+  if (cols.some((c) => c.total)) {
+    const totales = vtTotals(cols, rows)
+    celdas.push(cols.map((c) => (c.total && totales[c.field] != null ? formatValue(totales[c.field], c.format) : '')))
+  }
   const sinCorte = columnasSinCorte(cols, celdas)
   const declaradas = cols.flatMap((c, i) => (c.groupBy === true ? [i] : []))
   return planPapel(

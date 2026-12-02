@@ -38,8 +38,11 @@ export const ESCALONES_PAPEL: readonly EscalonPapel[] = [
  */
 export const PAPEL_ANCHO_UTIL_PX = 1031 - 34 - 8 - 6
 
-/** Ancho de un carácter, en `em`, para el texto de la celda y para el encabezado (que va en negrita). */
-const EM_CELDA = 0.62
+/**
+ * Ancho de un carácter, en `em`, para el texto de la celda y para el encabezado (que va en negrita).
+ * Los dígitos de DejaVu Sans miden 0,636 em; la celda se estima por encima de eso.
+ */
+const EM_CELDA = 0.64
 const EM_ENCABEZADO = 0.7
 
 /** Una columna, en lo que al ancho le importa. */
@@ -128,9 +131,10 @@ export function planPapel(
  * identificación repetidas. Las demás columnas se reparten en orden, sin repetirse ni perderse, y
  * cada bloque se devuelve en el orden de la tabla.
  *
- * Si la identificación sola no deja lugar a ninguna otra columna, se reduce a su primera columna; y
- * si ni así cabe, se va sin identificación (un bloque por columna en el peor caso). Una columna que
- * sola no cabe va igual en su propio bloque: partirla no es posible y perderla tampoco.
+ * Si la identificación no cabe junto a cada columna propia, se reduce a su primera columna; y si ni
+ * así cabe, se va sin identificación (un bloque por columna en el peor caso). Si todas las columnas
+ * son de identificación, se parte sin ella. Una columna que sola no cabe va igual en su propio
+ * bloque: partirla no es posible y perderla tampoco.
  */
 export function partirColumnas(
   anchos: number[],
@@ -140,9 +144,13 @@ export function partirColumnas(
   const n = anchos.length
   let id = [...new Set(identificacion)].filter((i) => i >= 0 && i < n).sort((a, b) => a - b)
   const resto = (ids: number[]): number[] => Array.from({ length: n }, (_, i) => i).filter((i) => !ids.includes(i))
+  // Si todas las columnas son de identificación no hay nada que repetir: se parte sin identificación.
+  if (resto(id).length === 0) id = []
+  // La identificación tiene que caber junto a CADA columna propia que sola cabe en la página (no solo
+  // junto a la más angosta): si no, el bloque de esa columna se saldría de la hoja.
   const cabe = (ids: number[]): boolean => {
-    const r = resto(ids)
-    return r.length === 0 || suma(ids.map((i) => anchos[i]!)) + Math.min(...r.map((i) => anchos[i]!)) <= anchoUtil
+    const propias = resto(ids).map((i) => anchos[i]!).filter((a) => a <= anchoUtil)
+    return propias.length === 0 || suma(ids.map((i) => anchos[i]!)) + Math.max(...propias) <= anchoUtil
   }
   if (!cabe(id)) id = id.slice(0, 1)
   if (!cabe(id)) id = []
