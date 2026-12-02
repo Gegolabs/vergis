@@ -393,7 +393,14 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         objetivo,
         parentId,
       })
-      deps.audit({ type: 'reporte-anotar', reporte: imp.id, anotacion: nota.id, objetivo: objetivo.tipo, by: email })
+      deps.audit({
+        type: 'reporte-anotar',
+        reporte: imp.id,
+        anotacion: nota.id,
+        objetivo: objetivo.tipo,
+        ...(objetivo.tipo === 'fila' && objetivo.filas ? { filas: objetivo.filas.length } : {}),
+        by: email,
+      })
       json(res, 200, { ok: true, id: nota.id })
       return
     }
@@ -669,7 +676,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         reporte: {
           nombre: nombreReporte(imp),
           identificacion: identificacionReporte(imp, frozen, { esDueno, token, codigo: pi?.code, conPdf: !!deps.convertirPdf, comparticiones }),
-          antesDelCuerpo: franjaReporteCompleto(vistas),
+          antesDelCuerpo: franjaReporteCompleto(vistas, tablas.length > 0),
           anotaciones: { panel: indiceAnotaciones(vistas, frozen.resolved), total: vistas.filter((n) => !n.parentId).length },
           css: VISTA_REPORTE_CSS,
           tail: script,
@@ -774,12 +781,14 @@ function hiloEstatico(raiz: AnotacionVista, todas: AnotacionVista[]): string {
  * las que no se pueden ubicar en él, que no desaparecen), con sus respuestas plegadas, y el botón
  * «Anotar el reporte completo».
  */
-export function franjaReporteCompleto(vistas: AnotacionVista[]): string {
+export function franjaReporteCompleto(vistas: AnotacionVista[], conTablas = false): string {
   const raices = vistas.filter((v) => !v.parentId && (v.obj === null || v.obj.tipo === 'impresion'))
   return (
     `<section class="reporte-franja" aria-label="Sobre el reporte completo">` +
     `<div class="franja-cab"><strong>Sobre el reporte completo</strong>` +
-    `<button type="button" class="franja-anotar" id="anotar-reporte" data-accion="anotar-reporte">Anotar el reporte completo</button></div>` +
+    `<span class="franja-botones">` +
+    (conTablas ? `<button type="button" class="franja-anotar" data-accion="sel-modo" title="Casillas para elegir varias filas sin teclado">Seleccionar filas</button>` : '') +
+    `<button type="button" class="franja-anotar" id="anotar-reporte" data-accion="anotar-reporte">Anotar el reporte completo</button></span></div>` +
     raices
       .map((r) => (r.obj ? '' : `<div class="franja-sin">${escapeHtml(r.rotulo)}</div>`) + hiloEstatico(r, vistas))
       .join('') +
@@ -1052,7 +1061,13 @@ const VISTA_REPORTE_CSS =
   `.ann-lista{list-style:none;margin:0;padding:0}.ann-lista li{margin:0 0 8px}` +
   `.ann-idx{display:block;padding:9px 11px;border:1px solid var(--border,#e2e8f0);border-radius:8px;text-decoration:none;color:var(--fg,#1f2937)}.ann-idx:hover{border-color:#f59e0b;background:#fffbeb}` +
   `.ann-que{display:block;font-size:12px;font-weight:700;color:#b45309}.ann-texto{display:block;font-size:12.5px;margin:2px 0}.ann-meta{display:block;font-size:11px;color:var(--fg-dim,#64748b)}` +
-  `@media print{.nota-marca,.nota-marca-kpi,.nota-globo,.reporte-franja,.reporte-ident .ri-acc{display:none!important}}` +
+  // Varias filas (#77): la barra flotante, las casillas y las filas elegidas.
+  `.sel-barra{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:45;display:flex;align-items:center;gap:12px;padding:9px 14px;border-radius:10px;background:#0f172a;color:#fff;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.3)}` +
+  `.sel-barra button{padding:6px 12px;border-radius:7px;border:1px solid #fff;background:#fff;color:#0f172a;cursor:pointer;font:inherit;font-size:12.5px}.sel-barra button.add{background:#2563eb;border-color:#2563eb;color:#fff}` +
+  `.reporte-cuerpo.sel-activa tr.sel-fila td{background:#dbeafe!important}` +
+  `.reporte-cuerpo .sel-celda{width:1%;padding-left:6px;padding-right:2px}` +
+  `.franja-botones{display:flex;gap:4px;flex-wrap:wrap}.franja-anotar.activo{font-weight:700}` +
+  `@media print{.nota-marca,.nota-marca-kpi,.nota-globo,.reporte-franja,.sel-barra,.sel-celda,.reporte-ident .ri-acc{display:none!important}}` +
   `@media (max-width:700px){.reporte-ident{flex-direction:column}.reporte-ident .ri-acc{justify-content:flex-start}}`
 
 /** Largo máximo del nombre propio de un reporte (#80), en caracteres. */

@@ -308,6 +308,53 @@ async function correr(browser: any, control: boolean): Promise<Corrida> {
     ok((await textoMarca('762')) === '1', `borrar la quita: la marca vuelve a «1» (dice «${await textoMarca('762')}»)`)
   })
 
+  // 6 · Varias filas (#77).
+  await paso('varias filas', async () => {
+    await page.goto(`${base}/reportes/${id}`)
+    await fila('800').locator('td').first().click()
+    await fila('802').locator('td').first().click({ modifiers: ['Shift'] })
+    await fila('805').locator('td').first().click({ modifiers: ['Control'] })
+    const barra = page.locator('.sel-barra')
+    ok((await barra.isVisible()) && (await barra.innerText()).includes('4 filas seleccionadas'), 'Shift + clic suma el rango y Ctrl + clic una 4.ª: «4 filas seleccionadas»')
+    await page.click('.sel-barra [data-accion="sel-anotar"]')
+    await anotarEnGlobo('cuatro del mismo proveedor')
+    const u = await ultima()
+    const filas = (u.obj['filas'] as number[] | undefined) ?? []
+    ok(u.tipo === 'fila' && JSON.stringify(filas) === JSON.stringify([3, 4, 5, 8]), `se guarda UNA anotación con filas [3,4,5,8] (guardó ${u.tipo} ${JSON.stringify(u.obj)})`)
+    const marcas = await Promise.all(['800', '801', '802', '805'].map(textoMarca))
+    ok(marcas.every((m) => m === '1 · 4 filas'), `las cuatro filas llevan la marca «1 · 4 filas» (${JSON.stringify(marcas)})`)
+    await ordenarMonto()
+    await fila('801').locator('.nota-marca-btn').hover()
+    const luz = await page.$$eval('.reporte-cuerpo tr.nota-luz', (trs: Element[]) => trs.map((tr) => (tr.querySelector('td')?.textContent ?? '').trim()).sort())
+    ok(JSON.stringify(luz) === JSON.stringify(['800', '801', '802', '805']), `reordenadas, pasar sobre una marca ilumina las cuatro (${JSON.stringify(luz)})`)
+    await page.mouse.move(5, 5)
+    await fila('802').locator('.nota-marca-btn').click()
+    const cab = (await page.locator('#nota-globo .ng-cab').innerText().catch(() => '')) as string
+    ok(cab.includes('Anotación de 4 filas') && cab.includes('facturas 800, 801, 802, 805') && cab.includes('ver las 4'), `el globo dice cuáles son («${cab.trim()}»)`)
+    const nota = page.locator('#nota-globo .ng-nota', { hasText: 'cuatro del mismo proveedor' })
+    await nota.locator('[data-accion="editar"]').click()
+    await nota.locator('.ng-editor textarea').fill('cuatro, revisadas')
+    await Promise.all([page.waitForEvent('load'), nota.locator('.ng-editor .add').click()])
+    const tooltips = await Promise.all(['800', '801', '802', '805'].map((f) => fila(f).locator('.nota-marca-btn').getAttribute('title')))
+    ok(tooltips.every((t) => (t ?? '').includes('cuatro, revisadas')), 'editar el texto lo cambia en las cuatro')
+    await fila('805').locator('.nota-marca-btn').click()
+    await Promise.all([page.waitForEvent('load'), page.locator('#nota-globo .ng-nota', { hasText: 'cuatro, revisadas' }).locator('[data-accion="borrar"]').click()])
+    const tras = await Promise.all(['800', '801', '802', '805'].map(textoMarca))
+    ok(tras.every((m) => m === ''), `borrar la quita de las cuatro (${JSON.stringify(tras)})`)
+  })
+
+  // 6 bis · Con casillas: «Seleccionar filas».
+  await paso('casillas', async () => {
+    await page.click('[data-accion="sel-modo"]')
+    ok((await page.locator('.reporte-cuerpo tbody tr[data-nkey] input.sel-casilla').count()) === FILAS.length, 'el modo casillas pone una casilla al inicio de cada fila')
+    await fila('810').locator('input.sel-casilla').check()
+    await fila('811').locator('input.sel-casilla').check()
+    await page.click('.sel-barra [data-accion="sel-anotar"]')
+    await anotarEnGlobo('dos por casilla')
+    const u = await ultima()
+    ok(JSON.stringify(u.obj['filas']) === JSON.stringify([13, 14]), `con casillas se guarda una anotación de 2 filas (guardó ${JSON.stringify(u.obj)})`)
+  })
+
   await ctx.close()
   server.close()
   await store.close()

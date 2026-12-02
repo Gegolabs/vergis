@@ -98,7 +98,8 @@ export function validarObjetivo(raw: unknown, tree: ResolvedNode): ObjetivoRepor
   }
   if (tipo === 'fila') {
     const t = tablaDe()
-    return { tipo: 'fila', tabla: t.idx, fila: filaDe(t.node) }
+    if (o['filas'] === undefined) return { tipo: 'fila', tabla: t.idx, fila: filaDe(t.node) }
+    return variasFilas(o['filas'], t.idx, t.node)
   }
   if (tipo === 'celda') {
     const t = tablaDe()
@@ -114,6 +115,32 @@ export function validarObjetivo(raw: unknown, tree: ResolvedNode): ObjetivoRepor
     return { tipo: 'agregado', tabla: t.idx, campo: campoDe(t.node, true) }
   }
   throw new ObjetivoInvalido(`No se anota un objetivo de tipo «${tipo}»: se anota la vista entera, una fila, una celda o un agregado.`)
+}
+
+/** Tope de filas de una anotación (#77). Más que eso no es una nota a varias filas: es una nota a la tabla. */
+export const FILAS_MAX = 500
+
+/**
+ * #77 · Una anotación de VARIAS filas de la misma tabla. `filas` trae posiciones (o `{tabla, fila}`); las
+ * repetidas se colapsan y quedan ordenadas; `fila` es la primera. Una sola fila es una anotación de
+ * fila de siempre. Una posición que no existe, filas de dos tablas o más de `FILAS_MAX` ⇒ 400.
+ */
+function variasFilas(raw: unknown, tabla: number, node: ResolvedNode): ObjetivoReporte {
+  if (!Array.isArray(raw) || !raw.length) throw new ObjetivoInvalido('Indica las filas que se quieren anotar.')
+  const total = (node.rows ?? []).length
+  const posiciones = raw.map((x) => {
+    if (x && typeof x === 'object') {
+      const r = x as Record<string, unknown>
+      if (entero(r['tabla']) !== tabla) throw new ObjetivoInvalido('Una anotación de varias filas vive en una sola tabla: no se mezclan filas de dos tablas.')
+      return entero(r['fila'])
+    }
+    return entero(x)
+  })
+  if (posiciones.some((f) => f === null || f >= total)) throw new ObjetivoInvalido('La fila que se quiere anotar no está en este reporte.')
+  const unicas = [...new Set(posiciones as number[])].sort((a, b) => a - b)
+  if (unicas.length > FILAS_MAX)
+    throw new ObjetivoInvalido(`Una anotación ancla hasta ${FILAS_MAX} filas. Más que eso no es una nota a varias filas: es una nota a la tabla (anota el reporte completo).`)
+  return unicas.length === 1 ? { tipo: 'fila', tabla, fila: unicas[0] } : { tipo: 'fila', tabla, fila: unicas[0], filas: unicas }
 }
 
 const etiquetaDe = (node: ResolvedNode, campo: string): string =>
@@ -144,6 +171,7 @@ export function describirObjetivo(objetivoJson: string | undefined, tipo: string
   const t = entero(o['tabla'])
   const node = t !== null ? tablas[t] : undefined
   const f = entero(o['fila'])
+  if (tipo === 'fila' && node && Array.isArray(o['filas']) && (o['filas'] as unknown[]).length > 1) return `sobre ${(o['filas'] as unknown[]).length} filas`
   if (tipo === 'fila' && node && f !== null && f < (node.rows ?? []).length) return `sobre la ${nombreDeFila(node, f)}`
   if (tipo === 'celda' && node && f !== null && typeof o['campo'] === 'string')
     return `sobre ${etiquetaDe(node, o['campo'])} de la ${nombreDeFila(node, f)}`
@@ -263,7 +291,10 @@ export function compararClaves(a: number[], b: number[]): number {
  *    hilo de lo anotado (autor, fecha, respuestas; «Responder»; «Editar» y «Borrar» para su autor) y el
  *    campo para anotar ahí mismo; pasar sobre la marca de una anotación de varias filas ilumina todas;
  *  · el ÍNDICE de la bandeja (`a.ann-idx[data-nota]`): clic lleva a lo anotado y abre su globo;
- *  · la FRANJA del reporte completo: «Anotar el reporte completo», y las acciones de cada anotación.
+ *  · la FRANJA del reporte completo: «Anotar el reporte completo», y las acciones de cada anotación;
+ *  · VARIAS FILAS (#77): Shift + clic suma el rango desde la última fila elegida, Ctrl/⌘ + clic suma o
+ *    quita una, y «Seleccionar filas» pone casillas (pantalla táctil, sin teclado). Una barra flotante
+ *    dice «N filas seleccionadas · Anotar · Quitar la selección». La selección no cruza tablas.
  */
 export const GESTO_REPORTE_SOURCE: string = String.raw`(function(){
 var el=document.getElementById('reporte-gesto'); if(!el) return;
@@ -285,17 +316,17 @@ function conNotas(k){ return RAICES.some(function(n){ var o=n.obj; return o && o
 function campos(k){ return (CFG.tablas[k]||{campos:[]}).campos||[]; }
 function etiqueta(k,campo){ var c=campos(k).filter(function(x){ return x.field===campo; })[0]; return c?c.label:campo; }
 /** Las celdas de DATO de una fila (sin la de marcas ni las de acciones del runtime). */
-function celdasDato(tr){ return arr(tr.children).filter(function(td){ return !td.classList.contains('nota-marca') && !td.classList.contains('vt-actions'); }); }
+function celdasDato(tr){ return arr(tr.children).filter(function(td){ return !td.classList.contains('nota-marca') && !td.classList.contains('vt-actions') && !td.classList.contains('sel-celda'); }); }
 function campoDeCelda(td,k){
   var tbl=td.closest('table');
-  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca'); });
+  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca') && !th.classList.contains('sel-celda'); });
   var i=celdasDato(td.parentElement).indexOf(td);
   var th=ths[i]; if(th && th.getAttribute('data-field')) return th.getAttribute('data-field');
   var c=campos(k)[i]; return c?c.field:null;
 }
 function celdaDeCampo(tr,k,campo){
   var tbl=tr.closest('table');
-  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca'); });
+  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca') && !th.classList.contains('sel-celda'); });
   var i=-1; ths.forEach(function(th,j){ if(th.getAttribute('data-field')===campo) i=j; });
   if(i<0) campos(k).forEach(function(c,j){ if(c.field===campo) i=j; });
   return i<0?null:celdasDato(tr)[i]||null;
@@ -312,7 +343,7 @@ function celdaMarca(tr, th){
   if(last && last.classList.contains('nota-marca')) return last;
   var c=document.createElement(th?'th':'td'); c.className='nota-marca'; tr.appendChild(c); return c;
 }
-var obs=null;
+var obs=null, PINTAR_SEL=null;
 function marcar(){
   arr(cuerpo.querySelectorAll('table')).forEach(function(tbl){
     var k=tablaDe(tbl); if(k===null || !conNotas(k)) return;
@@ -348,7 +379,7 @@ function marcar(){
 marcar();
 if(window.MutationObserver){
   var pend=false;
-  obs=new MutationObserver(function(){ if(pend) return; pend=true; setTimeout(function(){ pend=false; marcar(); if(VIVO) VIVO(); },0); });
+  obs=new MutationObserver(function(){ if(pend) return; pend=true; setTimeout(function(){ pend=false; marcar(); if(PINTAR_SEL) PINTAR_SEL(); if(VIVO) VIVO(); },0); });
   obs.observe(cuerpo,{childList:true,subtree:true});
 }
 /* ── Iluminar las filas de una anotación de varias filas ── */
@@ -432,9 +463,11 @@ function abrirKpi(sec){
   var lab=sec.querySelector('.kpi-label');
   abrir(sec, deKpi(i), [{txt:'el indicador «'+(lab?lab.childNodes[0].textContent.trim():'')+'»', obj:{tipo:'agregado', kpi:i}}]);
 }
+var SELECCION=null;
 function clicEnCuerpo(e){
   var t=e.target;
   if(t.closest('.nota-globo')) return;
+  var cas=t.closest('.sel-celda'); if(cas){ var trc=cas.closest('tr[data-nkey]'); if(trc && SELECCION) SELECCION(e,trc); return; }
   if(t.closest('a,input,select,textarea,label,summary,.vt-group-toggle,.vt-th-label') && !t.closest('.nota-marca-btn')) return;
   var kpi=t.closest('section.kpi'); if(kpi){ abrirKpi(kpi); return; }
   var tot=t.closest('td.vt-total[data-total-field]'); if(tot){ abrirTotal(tot); return; }
@@ -443,10 +476,81 @@ function clicEnCuerpo(e){
   if(SELECCION && SELECCION(e, tr)) return;
   abrirFila(tr, td);
 }
-var SELECCION=null;
+/* ── #77 · Varias filas: Shift + clic suma el rango, Ctrl/⌘ + clic suma o quita una, o casillas ── */
+var SEL_K=null, SEL_F=[], ANCLA=null, CASILLAS=false;
+var barraSel=document.createElement('div'); barraSel.className='sel-barra'; barraSel.hidden=true; barraSel.setAttribute('role','status');
+document.body.appendChild(barraSel);
+function trsDe(k){ return arr(cuerpo.querySelectorAll('tr[data-nkey]')).filter(function(tr){ return kDe(tr)===k; }); }
+function pintarSel(){
+  arr(cuerpo.querySelectorAll('tr[data-nkey]')).forEach(function(tr){
+    var dentro=kDe(tr)===SEL_K && SEL_F.indexOf(filaDe(tr))>=0;
+    tr.classList.toggle('sel-fila', dentro);
+    if(CASILLAS){
+      var c=tr.firstElementChild;
+      if(!c || !c.classList.contains('sel-celda')){ c=document.createElement('td'); c.className='sel-celda'; c.innerHTML='<input type="checkbox" class="sel-casilla" aria-label="Seleccionar la fila">'; tr.insertBefore(c, tr.firstElementChild); }
+      c.firstElementChild.checked=dentro;
+    }
+  });
+  if(CASILLAS) arr(cuerpo.querySelectorAll('table')).forEach(function(tbl){
+    arr(tbl.querySelectorAll('thead tr, tfoot tr, tbody tr:not([data-nkey])')).forEach(function(tr){
+      var c=tr.firstElementChild; if(c && c.classList.contains('sel-celda')) return;
+      c=document.createElement(tr.parentElement.tagName==='THEAD'?'th':'td'); c.className='sel-celda'; tr.insertBefore(c, tr.firstElementChild);
+    });
+  });
+  var n=SEL_F.length, activa=n>1 || (CASILLAS && n>0);
+  cuerpo.classList.toggle('sel-activa', activa);
+  barraSel.hidden=!activa;
+  barraSel.innerHTML='<strong>'+n+(n===1?' fila seleccionada':' filas seleccionadas')+'</strong>'+
+    '<button type="button" class="add" data-accion="sel-anotar">Anotar</button><button type="button" data-accion="sel-quitar">Quitar la selección</button>';
+  if(obs) obs.takeRecords();
+}
+function quitarCasillas(){ arr(cuerpo.querySelectorAll('.sel-celda')).forEach(function(c){ c.remove(); }); if(obs) obs.takeRecords(); }
+function elegir(k,f,modo){
+  if(SEL_K!==k){ SEL_K=k; SEL_F=[]; ANCLA=null; }
+  if(modo==='rango' && ANCLA!==null){
+    var orden=trsDe(k).map(filaDe), a=orden.indexOf(ANCLA), b=orden.indexOf(f);
+    if(a>=0 && b>=0){ orden.slice(Math.min(a,b), Math.max(a,b)+1).forEach(function(x){ if(SEL_F.indexOf(x)<0) SEL_F.push(x); }); }
+  } else if(modo==='alternar'){
+    var i=SEL_F.indexOf(f); if(i>=0) SEL_F.splice(i,1); else SEL_F.push(f);
+  } else { SEL_F=[f]; }
+  ANCLA=f;
+  pintarSel();
+}
+function quitarSel(){ SEL_K=null; SEL_F=[]; ANCLA=null; pintarSel(); }
+SELECCION=function(e, tr){
+  var k=kDe(tr), f=filaDe(tr); if(k===null||f===null) return false;
+  var casilla=e.target.closest('.sel-celda');
+  if(casilla){ elegir(k,f,'alternar'); return true; }
+  if(e.shiftKey){ cerrar(); elegir(k,f,ANCLA===null||SEL_K!==k?'uno':'rango'); return true; }
+  if(e.ctrlKey||e.metaKey){ cerrar(); elegir(k,f,'alternar'); return true; }
+  if(CASILLAS){ elegir(k,f,'alternar'); return true; }
+  // Clic simple: la fila queda como ancla de un rango y se abre su globo.
+  SEL_K=k; SEL_F=[f]; ANCLA=f; pintarSel();
+  return false;
+};
+PINTAR_SEL=pintarSel;
+cuerpo.addEventListener('mousedown', function(e){ if(e.shiftKey && e.target.closest('tr[data-nkey]')) e.preventDefault(); });
+function nombreFila(k,f){ var tr=filaTr(k,f); return tr?(celdasDato(tr)[0]||{textContent:''}).textContent.trim():String(f+1); }
+document.addEventListener('click', function(e){
+  var b=e.target.closest && e.target.closest('[data-accion]'); if(!b) return;
+  var acc=b.getAttribute('data-accion');
+  if(acc==='sel-quitar'){ e.preventDefault(); quitarSel(); return; }
+  if(acc==='sel-modo'){ e.preventDefault(); CASILLAS=!CASILLAS; b.classList.toggle('activo',CASILLAS); b.textContent=CASILLAS?'Dejar de seleccionar':'Seleccionar filas'; if(!CASILLAS){ quitarCasillas(); quitarSel(); } else pintarSel(); return; }
+  if(acc==='sel-anotar'){
+    e.preventDefault(); if(SEL_K===null || !SEL_F.length) return;
+    var filas=SEL_F.slice().sort(function(a,b){ return a-b; });
+    var enPantalla=trsDe(SEL_K).filter(function(tr){ return filas.indexOf(filaDe(tr))>=0; });
+    var ancla=enPantalla[0]||cuerpo;
+    var nombres=filas.slice(0,6).map(function(f){ return nombreFila(SEL_K,f); }).join(', ')+(filas.length>6?'…':'');
+    var obj=filas.length>1?{tipo:'fila', tabla:SEL_K, fila:filas[0], filas:filas}:{tipo:'fila', tabla:SEL_K, fila:filas[0]};
+    abrir(ancla, [], [{txt:(filas.length>1?filas.length+' filas':'la fila')+' · '+nombres, obj:obj}]);
+    if(SEL){ SEL.classList.remove('obj-sel'); }
+    return;
+  }
+});
 cuerpo.addEventListener('click', clicEnCuerpo);
 document.addEventListener('keydown', function(e){ if(e.key==='Escape') cerrar(); });
-document.addEventListener('click', function(e){ if(!globo.hidden && !globo.contains(e.target) && !cuerpo.contains(e.target) && !e.target.closest('.ann-idx,.reporte-franja')) cerrar(); });
+document.addEventListener('click', function(e){ if(!globo.hidden && !globo.contains(e.target) && !cuerpo.contains(e.target) && !e.target.closest('.ann-idx,.reporte-franja,.sel-barra')) cerrar(); });
 /* ── Escribir: anotar, responder, editar, borrar ── */
 function post(url, cuerpoJson, btn){
   if(btn) btn.disabled=true;
