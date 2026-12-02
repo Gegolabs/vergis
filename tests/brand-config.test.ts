@@ -116,7 +116,7 @@ describe('recarga en caliente', () => {
     expect(SERVE).toMatch(/topbar: opts\?\.print \? undefined : opts\?\.topbar,/)
     // El avatar de la barra es el MISMO menú del catálogo (una sola definición).
     expect(SERVE).toMatch(/async function topbarFor\([\s\S]{0,400}await avatarDeIdentidad\(email\)/)
-    expect(SERVE).toMatch(/\{ brand: brandVivo, avatar, cargar \}/)
+    expect(SERVE).toMatch(/\{ brand: brandVivo, avatar \}/)
   })
 
   it('el chequeo de despliegue nombra un `VERGIS_BRAND` que apunta a un archivo que no está', () => {

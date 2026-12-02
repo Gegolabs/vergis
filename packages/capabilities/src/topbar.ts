@@ -9,6 +9,10 @@
  *  4. Bandeja y avatar.
  *  5. Marca de la organización → el destino que declare la instancia; sin destino, sin enlace.
  *
+ * La instancia puede llevar la marca de la organización al otro extremo (`organizacion.lado:
+ * izquierda`): entonces va primera, a la izquierda de la de la plataforma, y el resto conserva su orden.
+ * Por omisión (`derecha`) la barra es la de siempre, byte a byte.
+ *
  * La estructura es del Producto: el theme solo pone colores y tipografía (las reglas usan sus variables
  * con fallback). En papel no va: el PDF y el reporte congelado son documentos, no navegación.
  */
@@ -25,7 +29,15 @@ export interface BrandMark {
   logo?: string
   /** Solo la organización: a dónde lleva su marca. Vacío ⇒ la marca no enlaza. */
   url?: string
+  /** Solo la organización: en qué extremo de la barra va. Ausente ⇒ `derecha` (la barra de siempre). */
+  lado?: BrandSide
 }
+
+/** Extremo de la barra donde va la marca de la organización (`VERGIS_BRAND` → `organizacion.lado`). */
+export type BrandSide = 'izquierda' | 'derecha'
+
+/** El vocabulario cerrado de `organizacion.lado`. */
+export const BRAND_SIDES: readonly BrandSide[] = ['izquierda', 'derecha']
 
 /** La marca de la instancia (`VERGIS_BRAND`), ya resuelta por el serving. */
 export interface InstanceBrand {
@@ -55,6 +67,9 @@ export interface TopbarView extends InstanceBrand {
   pagePad?: number
 }
 
+/** El separador de la marca de la organización cuando va a la izquierda (ver `marcaOrganizacion`). */
+const ORG_IZQ_STYLE = 'padding-left:0;border-left:none;padding-right:12px;border-right:1px solid var(--border,#e2e8f0)'
+
 /** Marca de la plataforma: siempre enlaza al catálogo. */
 function marcaPlataforma(p: BrandMark): string {
   const nombre = escapeHtml(p.nombre)
@@ -65,14 +80,21 @@ function marcaPlataforma(p: BrandMark): string {
   )
 }
 
-/** Marca de la organización: enlaza solo si la instancia declaró su destino. */
+/**
+ * Marca de la organización: enlaza solo si la instancia declaró su destino. A la izquierda lleva la
+ * clase `vtop-org-izq` y su separador pasa al lado que da a la marca de la plataforma. Ese separador va
+ * en el atributo `style` y no en `TOPBAR_CSS` a propósito: así la barra con `derecha` (u omitido) sale
+ * byte a byte igual que antes de existir `lado`, hoja de estilo incluida. En el teléfono la oculta la
+ * misma regla de siempre (`.vtop-org`), en los dos lados.
+ */
 function marcaOrganizacion(o: BrandMark): string {
   const nombre = escapeHtml(o.nombre)
   const cara = o.logo ? `<img class="vtop-logo" src="${escapeHtml(o.logo)}" alt="${nombre}">` : `<span class="vtop-org-nombre">${nombre}</span>`
   const url = (o.url ?? '').trim()
+  const attrs = o.lado === 'izquierda' ? `class="vtop-org vtop-org-izq" style="${ORG_IZQ_STYLE}"` : 'class="vtop-org"'
   return url
-    ? `<a class="vtop-org" href="${escapeHtml(url)}" title="${nombre}" rel="noopener">${cara}</a>`
-    : `<span class="vtop-org" title="${nombre}">${cara}</span>`
+    ? `<a ${attrs} href="${escapeHtml(url)}" title="${nombre}" rel="noopener">${cara}</a>`
+    : `<span ${attrs} title="${nombre}">${cara}</span>`
 }
 
 /** La barra. Sin `organizacion`, su lugar queda vacío; el resto existe siempre. */
@@ -82,12 +104,14 @@ export function renderTopBar(v: TopbarView): string {
     ? `<a class="vtop-pi" href="${escapeHtml(v.tituloHref)}" title="Ir al inicio de «${titulo}»">${titulo}</a>`
     : `<span class="vtop-pi">${titulo}</span>`
   const vista = v.vista ? `<span class="vtop-vista" aria-label="Vista actual">› ${escapeHtml(v.vista)}</span>` : ''
+  const orgIzq = v.organizacion?.lado === 'izquierda'
   return (
     `<header class="vtop" role="banner"${v.pagePad != null ? ` style="--vpad:${Math.max(0, Math.round(v.pagePad))}px"` : ''}>` +
+    (v.organizacion && orgIzq ? marcaOrganizacion(v.organizacion) : '') +
     marcaPlataforma(v.plataforma) +
     `<div class="vtop-ident">${pi}${vista}</div>` +
     `<div class="vtop-acc">${v.bandeja ?? ''}${v.avatar ? `<div class="vtop-avatar">${v.avatar}</div>` : ''}</div>` +
-    (v.organizacion ? marcaOrganizacion(v.organizacion) : '') +
+    (v.organizacion && !orgIzq ? marcaOrganizacion(v.organizacion) : '') +
     `</header>`
   )
 }
@@ -113,7 +137,7 @@ export function renderTopBarTray(): string {
  * barra, que va encima, tapa la banda al bajar.
  *
  * Teléfono: se ocultan, en este orden, la vista actual, el nombre de la plataforma (queda su logo) y la
- * marca de la organización. El título, la bandeja y el avatar no se ocultan nunca.
+ * marca de la organización (a la derecha o a la izquierda). El título, la bandeja y el avatar no se ocultan nunca.
  */
 export const TOPBAR_CSS = `
 .vtop{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;min-height:50px;box-sizing:border-box;padding:7px var(--vpad,20px);margin:calc(-1 * var(--vpad,20px)) calc(-1 * var(--vpad,20px)) 16px;background:var(--panel,var(--card,#fff));color:var(--fg,#1f2937);border-bottom:1px solid var(--border,#e2e8f0);font-size:14px;line-height:1.25}

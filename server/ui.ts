@@ -131,7 +131,7 @@ export const THEME_TOGGLE_JS = "(function(){var t=document.documentElement.getAt
 
 /** Avatar de identidad (menú arriba-derecha) — COMPARTIDO por admin y el catálogo. `<details>` puro,
  * sin JS. El menú gradúa según el rol: Perfil y Mis reportes siempre · Gestión si gestiona
- * dominios · Configuración si admin. `signoutRd` = a dónde volver tras cerrar sesión. Requiere
+ * dominios · Cargar archivos si puede subirlos · Configuración si admin. `signoutRd` = a dónde volver tras cerrar sesión. Requiere
  * AVATAR_CSS en la página.
  *
  * `sections` son las secciones que declaró la INSTANCIA (`VERGIS_MENU`): se renderizan en el orden
@@ -150,8 +150,9 @@ export function avatarMenu(opts: {
   /** Secciones declaradas por la instancia (`VERGIS_MENU`). Vacío o ausente ⇒ el menú de siempre. */
   sections?: MenuSection[]
   signoutRd?: string
-  /** #269·§5.1 · ¿La identidad puede subir archivos (gestiona un dominio con tipos de archivo)? Agrega
-   *  «Cargar archivos» debajo de «Catálogo de PIs». Ausente ⇒ el menú de siempre. */
+  /** #269·§5.1 · ¿La identidad puede subir archivos (admin, o gestiona un dominio con tipos de
+   *  archivo)? Agrega «Cargar archivos» junto a «Gestión» (#82): es una acción de gestión, no de
+   *  navegación. La decide `gestionMenuScope` (`menu-scope.ts`). Ausente ⇒ el menú de siempre. */
   hasCargas?: boolean
 }): string {
   const { email, isAdmin, hasDomains } = opts
@@ -162,7 +163,6 @@ export function avatarMenu(opts: {
   let m = `<div class="avhead">${escapeHtml(email || '(anónima)')}${isAdmin ? '<span class="avrole">admin</span>' : ''}</div>`
   // CAP-238 · `/?catalogo`: el catálogo aunque la identidad vea un solo PI (`/` la llevaría a ese PI).
   m += it('/?catalogo', 'Catálogo de PIs')
-  if (opts.hasCargas) m += it('/cargar', 'Cargar archivos')
   m += `<div class="sep"></div>`
   m += it('/admin/perfil', 'Perfil')
   // «Mis reportes» es universal: la capacidad de anotar existió meses con cero uso porque nadie
@@ -171,6 +171,7 @@ export function avatarMenu(opts: {
   if (opts.hasMiranda) m += it('/miranda', 'Miranda')
   if (opts.hasConsola) m += it('/consola', 'Consola SQL')
   if (hasDomains) m += it('/admin', 'Gestión')
+  if (opts.hasCargas) m += it('/cargar', 'Cargar archivos')
   if (isAdmin) m += it('/admin/plataforma', 'Configuración')
   // Secciones de la instancia. Cero secciones ⇒ ni separador ni rótulo: el menú de una instancia que
   // no declara nada tiene que quedar idéntico al de siempre.

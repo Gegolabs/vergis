@@ -124,6 +124,7 @@ services:
       VERGIS_SIGNOUT_RD: <url-logout-idp>         # logout completo del IdP (opcional; vacío = interno)
       VERGIS_MENU: /menu.yaml                     # secciones que la instancia agrega al menú del avatar (opcional)
       VERGIS_BRAND: /brand/brand.yaml             # marcas de la barra superior: plataforma y organización (opcional; recargable)
+      #   organizacion.lado: izquierda | derecha (omitido ⇒ derecha) — en qué extremo va la marca de la organización
 
       # --- DATADOC: el nodo genera el catálogo del esquema de datos (CAP-197) ----------------------
       # OPT-IN. Sin VERGIS_DATADOC la superficie del nodo es exactamente la de antes: ninguna ruta

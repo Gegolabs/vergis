@@ -169,11 +169,10 @@ describe('#307 · la causa raíz: el menú se arma en varios marcos y ninguno pu
     const i = SERVE.indexOf('menuSections: INSTANCE_CFG.menuSections,')
     expect(i, 'no se encontró el cableado de createAdmin en serve-rls.ts').toBeGreaterThan(-1)
     expect(SERVE.slice(i, i + 600)).toMatch(/hasMiranda: hasMirandaFor,/)
-    // …y `/reportes` (el `avatarFor` que recibe `createNotas`) la usa también.
-    const j = SERVE.indexOf('avatarFor: async (email) => {')
-    expect(j, 'no se encontró `avatarFor` en serve-rls.ts').toBeGreaterThan(-1)
-    const cuerpo = SERVE.slice(j, SERVE.indexOf('},', j))
-    expect(cuerpo, '/reportes arma su avatar sin resolver el scope de Miranda').toMatch(/hasMirandaFor\(email, isAdmin\)/)
+    // …y `/reportes` (el `avatarFor` que recibe `createNotas`) la usa también: desde #82 pide el menú
+    // entero a `avatarDeIdentidad`, la misma función del catálogo (que resuelve el scope abajo).
+    const j = SERVE.indexOf('avatarFor: (email) => avatarDeIdentidad(email)')
+    expect(j, '/reportes arma su avatar sin pasar por `avatarDeIdentidad`').toBeGreaterThan(-1)
     // Y el catálogo tampoco re-deriva el predicado a mano: lo pide a la misma función. Desde CAP-238 el
     // menú del catálogo vive en `avatarDeIdentidad` (lo comparte con la barra superior de cada PI), y
     // `renderIndexPage` lo pide a esa función.
