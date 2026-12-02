@@ -222,6 +222,7 @@ const REPORTE_CSS = `
 const REPORTE_PANTALLA_CSS = `
 #vergis-tt-anotaciones:checked~.tray-tabs .tt-anotaciones{color:var(--green,#2563eb);border-bottom-color:var(--green,#2563eb);font-weight:600}
 #vergis-tt-anotaciones:checked~.tray-panel-anotaciones{display:block}
+.vtop-tray-notas{color:var(--green,var(--accent,#2563eb));border-color:var(--green,var(--accent,#2563eb))}.vtop-nanot{font-weight:700;font-size:12px}
 `
 
 /**
