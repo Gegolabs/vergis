@@ -344,6 +344,38 @@ describe('botler-rollout (I8)', () => {
     expect(m.llamadas()).not.toContain('kill -s USR2')
   })
 
+  it('GATE DE ESQUEMA por store: dos stores compatibles en esquemas distintos NO se niegan (#73)', () => {
+    instalar(m, '0.18.0', 'sha256:v18')
+    m.run('promote', '0.18.0')
+    const nuevo = instalar(m, '0.19.0', 'sha256:v19')
+    // El caso medido en producción: gobierno 1/1 y notas 2/2. Cruzar extremos (1 contra 2) lo negaba.
+    writeFileSync(join(m.world, 'schema'), '1 1 gobierno\n2 2 notas\n')
+
+    const r = m.run('promote', '0.19.0')
+    expect(r.code, r.err).toBe(0)
+    expect(r.err + r.out).toMatch(/gobierno 1\/1 · notas 2\/2 → compatible/)
+    expect(m.fase(nuevo)).toBe('serving')
+  })
+
+  it('GATE DE ESQUEMA por store: niega si UN store es incompatible, y lo nombra (#73)', () => {
+    instalar(m, '0.18.0', 'sha256:v18')
+    m.run('promote', '0.18.0')
+    const nuevo = instalar(m, '0.19.0', 'sha256:v19')
+    const antes = m.activeCaddy()
+    // gobierno soporta 3 sobre un archivo en 1 (compatible); notas soporta 2 sobre un archivo en 3: niega.
+    // Con la comparación cruzada vieja (menor soportado 2 contra mayor archivo 3) también negaba, pero
+    // sin nombrar al store; este test fija que el que bloquea se nombra.
+    writeFileSync(join(m.world, 'schema'), '3 1 gobierno\n2 3 notas\n')
+
+    const r = m.run('promote', '0.19.0')
+    expect(r.code).not.toBe(0)
+    expect(r.err).toMatch(/pre-flight RECHAZADO: el store 'notas': el candidato soporta esquema 2 y el archivo está en 3/)
+    expect(r.err).not.toMatch(/'gobierno'/)
+    expect(m.activeCaddy()).toBe(antes)
+    expect(m.fase(nuevo)).toBe('standby')
+    expect(m.llamadas()).not.toContain('kill -s USR2')
+  })
+
   it('--no-schema-gate procede pero lo GRITA (la puerta de escape no es silenciosa)', () => {
     instalar(m, '0.18.0', 'sha256:v18')
     m.run('promote', '0.18.0')

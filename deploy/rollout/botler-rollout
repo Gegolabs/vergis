@@ -367,34 +367,54 @@ schema_gate() {
     403 ⇒ RINGS_ADMIN_EMAIL no es admin de la instancia; 404 ⇒ la instancia no tiene bloque de gobierno
     (sin store no hay esquema que verificar: repite con --no-schema-gate)."
 
-  # El bloque `control.store[]` viene en PLURAL: gobierno, notas, data maestra. Se compara el PEOR par
-  # —el mayor `fileVersion` contra el menor `schemaSupported`—: un promedio esconde al store que sí
-  # bloquea el rollback.
-  peor_file=0
-  min_sup=
+  # El bloque `control.store[]` viene en PLURAL: gobierno, notas, data maestra. Cada store se compara
+  # CONSIGO MISMO —su `schemaSupported` contra su `fileVersion`— y basta UNO incompatible para negar.
+  # Cruzar extremos de stores distintos (el menor soportado de uno contra el mayor archivo de otro)
+  # niega promociones compatibles: con gobierno 1/1 y notas 2/2 negaba toda promoción y todo rollback
+  # (#73, medido en producción). Un promedio, al revés, escondería al store que sí bloquea.
+  n_stores=0
+  malos=
+  resumen=
   # `tr` y no `sed s/}/}\n/`: BSD sed (macOS) NO expande \n en el reemplazo y dejaría una 'n' literal —
   # el instrumento mediría cualquier cosa. `tr` parte los objetos en líneas en todo sh POSIX.
   # Dos `tr` de un carácter y no `tr '{}' '\n\n'`: POSIX declara UNSPECIFIED el caso en que el segundo
   # conjunto es más corto que el primero, y `'\n\n'` —el único modo de igualar los largos— repite el
   # mismo carácter, que es exactamente lo que shellcheck señala como intención dudosa (SC2020).
   # Encadenar dos sustituciones de un solo carácter es equivalente y no depende de ninguna extensión.
-  for pair in $(printf '%s' "$body" | tr '{' '\n' | tr '}' '\n' |
-    sed -n 's/.*"schemaSupported":[ ]*\([0-9]*\).*"fileVersion":[ ]*\([0-9]*\).*/\1:\2/p'); do
-    sup=${pair%%:*}
-    fil=${pair##*:}
-    if [ "$fil" -gt "$peor_file" ]; then peor_file=$fil; fi
-    if [ -z "$min_sup" ] || [ "$sup" -lt "$min_sup" ]; then min_sup=$sup; fi
+  # El nombre se lee aparte de los números: un store sin `name` se nombra «sin-nombre» (no «?», que el
+  # `for` expandiría como comodín) y se compara igual.
+  # El `t` vacío tras la primera sustitución limpia la bandera, para que el segundo `t` mida solo si
+  # se encontró el nombre (POSIX no tiene `T`).
+  for trio in $(printf '%s' "$body" | tr '{' '\n' | tr '}' '\n' |
+    sed -n '/"schemaSupported":[ ]*[0-9]/{
+      s/.*"schemaSupported":[ ]*\([0-9]*\).*"fileVersion":[ ]*\([0-9]*\).*/\1:\2:&/
+      t numeros
+      :numeros
+      s/^\([0-9]*:[0-9]*\):.*"name":[ ]*"\([A-Za-z0-9_.-]*\)".*/\1:\2/
+      t listo
+      s/^\([0-9]*:[0-9]*\):.*/\1:sin-nombre/
+      :listo
+      p
+    }'); do
+    sup=${trio%%:*}
+    resto=${trio#*:}
+    fil=${resto%%:*}
+    nom=${resto#*:}
+    n_stores=$((n_stores + 1))
+    resumen="$resumen${resumen:+ · }$nom $sup/$fil"
+    if [ "$sup" -lt "$fil" ]; then
+      malos="$malos${malos:+; }el store '$nom': el candidato soporta esquema $sup y el archivo está en $fil"
+    fi
   done
-  if [ -z "$min_sup" ]; then
+  if [ "$n_stores" = 0 ]; then
     die "pre-flight ABORTADO: /contrato respondió 200 pero no declara ningún store en control.store[].
     No hay con qué comparar el esquema, y suponerlo compatible sería inventar la medición."
   fi
-  if [ "$min_sup" -lt "$peor_file" ]; then
-    die "pre-flight RECHAZADO: el candidato soporta esquema $min_sup y el archivo del store está en
-    $peor_file. Promoverlo dejaría al nodo escribiendo sobre un esquema que no conoce. Este es el
-    rollback imposible que el gate existe para negar: no se tocó nada."
+  if [ -n "$malos" ]; then
+    die "pre-flight RECHAZADO: $malos. Promoverlo dejaría al nodo escribiendo sobre un esquema que no
+    conoce. Este es el rollback imposible que el gate existe para negar: no se tocó nada."
   fi
-  say "  esquema del store: candidato soporta $min_sup · archivo en $peor_file → compatible"
+  say "  esquema de los stores (soportado/archivo): $resumen → compatible"
 }
 
 # ─── El flip del borde ──────────────────────────────────────────────────────────────────────────────

@@ -7,7 +7,8 @@
 #   $FAKE_WORLD/images/<ref>       → dos líneas: digest de registry, id de imagen
 #   $FAKE_WORLD/containers/<name>  → líneas `image=`, `running=`, `phase=`
 #   $FAKE_WORLD/calls.log          → cada invocación, para poder afirmar qué se llamó y qué NO
-#   $FAKE_WORLD/schema             → «<schemaSupported> <fileVersion>» que declara /contrato
+#   $FAKE_WORLD/schema             → una línea por store, «<schemaSupported> <fileVersion> [nombre]», que
+#                                    declara /contrato (sin nombre: «gobierno»; #73 exige más de un store)
 #
 # Modela dos comportamientos que importan: `kill -s USR2` suelta el control (el contenedor pasa a
 # `standby`) y ASCIENDE al que esperaba (mimetiza el relevo del lease), y el conmutador `:8079` resuelve
@@ -56,9 +57,12 @@ healthz_body() {
   printf '{"ok":true,"engine":"fabric","phase":"%s","lets":{"total":2,"serving":2}}' "$1"
 }
 contrato_body() {
-  _sup=$(cut -d' ' -f1 "$W/schema")
-  _fil=$(cut -d' ' -f2 "$W/schema")
-  printf '{"version":"0.19.0","engine":"fabric","control":{"mode":"lease","lease":{"holder":"h","epoch":3,"held":true,"file":"/governance/control.lease.json"},"ring":{"version":"0.19.0","digest":null,"name":"%s"},"loops":{"armed":true,"detail":[]},"store":[{"name":"gobierno","file":"/governance/governance.sqlite","mode":"escritura","schemaSupported":%s,"fileVersion":%s,"epoch":3,"fileEpoch":3,"degraded":false}]}}' "$1" "$_sup" "$_fil"
+  _stores=
+  while read -r _sup _fil _nom; do
+    [ -n "$_sup" ] || continue
+    _stores="$_stores${_stores:+,}$(printf '{"name":"%s","file":"/governance/%s.sqlite","mode":"escritura","schemaSupported":%s,"fileVersion":%s,"epoch":3,"fileEpoch":3,"degraded":false}' "${_nom:-gobierno}" "${_nom:-governance}" "$_sup" "$_fil")"
+  done <"$W/schema"
+  printf '{"version":"0.19.0","engine":"fabric","control":{"mode":"lease","lease":{"holder":"h","epoch":3,"held":true,"file":"/governance/control.lease.json"},"ring":{"version":"0.19.0","digest":null,"name":"%s"},"loops":{"armed":true,"detail":[]},"store":[%s]}}' "$1" "$_stores"
 }
 
 relevo
