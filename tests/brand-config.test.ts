@@ -109,6 +109,16 @@ describe('recarga en caliente', () => {
     expect(SERVE).toMatch(/return \{ \.\.\.brandVivo, inicioUrl: `\/\$\{report\.slug\}`/)
   })
 
+  it('el CABLEADO de la barra: la página viva del PI la pide, el papel no, y el catálogo usa la misma marca viva', () => {
+    // Las pruebas de vista le pasan `topbar` al render a mano: sin esto, quitar la barra del serving
+    // dejaba toda la suite en verde con la barra ausente de cada PI servido.
+    expect(SERVE).toMatch(/async function renderReport\([\s\S]{0,400}topbar: await topbarFor\(report, headers\),/)
+    expect(SERVE).toMatch(/topbar: opts\?\.print \? undefined : opts\?\.topbar,/)
+    // El avatar de la barra es el MISMO menú del catálogo (una sola definición).
+    expect(SERVE).toMatch(/async function topbarFor\([\s\S]{0,400}await avatarDeIdentidad\(email\)/)
+    expect(SERVE).toMatch(/\{ brand: brandVivo, avatar, cargar \}/)
+  })
+
   it('el chequeo de despliegue nombra un `VERGIS_BRAND` que apunta a un archivo que no está', () => {
     const f = checkDeploymentConfig({ VERGIS_BRAND: join(dir, 'no-montado.yaml') } as NodeJS.ProcessEnv)
     expect(f.some((x) => x.env === 'VERGIS_BRAND' && x.level === 'error')).toBe(true)
