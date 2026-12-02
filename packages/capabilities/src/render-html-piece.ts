@@ -174,6 +174,7 @@ export const renderHtmlPiece: Capability = {
     const hasChart = !print && body.includes('<section class="chart">')
     if (hasChart) css += CHART_HOVER_CSS
     if (print) css += PRINT_TRUNC_CSS
+    if (print && signals.printTable) css += PAPEL_TABLA_CSS
     if (css) body = `<style>${css}</style>` + body
     // El runtime de la tabla (orden/filtro/búsqueda/agrupar/drill) al final: se autoarranca por `.vtable`.
     // #441 · con alguna columna `tones` va la variante que los conoce; #451 · ídem con alguna tabla que
@@ -232,6 +233,32 @@ const TRAY_COPIA_CSS = `
 /** Fila de truncamiento de una tabla en papel (#65 · D5): discreta, pero VISIBLE — nunca un corte mudo. */
 const PRINT_TRUNC_CSS = `
 tr.vt-trunc td{padding:6px 8px;font-size:11px;font-style:italic;color:var(--fg-dim,#64748b);text-align:center}
+`
+
+/**
+ * #78 · La regla de papel de las tablas. Viaja solo en papel y solo si el documento trae una tabla:
+ * un PDF sin tablas no cambia.
+ *
+ * 1. **El cuerpo fluye en bloque.** WeasyPrint 63.1 (el motor del sidecar) no parte un elemento
+ *    flexible entre páginas: dentro de `.layout-rows` (flex en los themes) una tabla larga se dibujaba
+ *    en la página que le tocaba y el resto de sus filas NO se dibujaba (8 de 60, medido). En bloque, la
+ *    tabla sigue en las páginas siguientes. El `gap` del flex se vuelve margen.
+ * 2. **La tabla se puede cortar entre filas**, no dentro de una fila: los themes le ponían
+ *    `break-inside: avoid` a `.table`, que la empujaba entera a una página nueva y dejaba la anterior
+ *    casi vacía. Los indicadores y los gráficos lo conservan: caben en una página.
+ * 3. **El encabezado se repite en cada página y el pie de totales sale una vez, al final**: un total
+ *    repetido al pie de cada página se lee como subtotal.
+ * 4. **Escalones**: la clase la pone el render (`renderTablaPapel`) con el ancho ya estimado; números y
+ *    fechas no se parten.
+ */
+const PAPEL_TABLA_CSS = `
+@media print{.layout-rows{display:block}.layout-rows>*+*{margin-top:16px}.table{break-inside:auto}.table tr{break-inside:avoid}.table thead{display:table-header-group}.table tfoot{display:table-row-group}}
+.vt-papel-compacta table{font-size:10px}.vt-papel-compacta th,.vt-papel-compacta td{padding:3px 6px}
+.vt-papel-minima table{font-size:9px}.vt-papel-minima th,.vt-papel-minima td{padding:3px 5px}
+.vt-papel td.align-right,.vt-papel th.align-right,.vt-papel td.vt-nw{white-space:nowrap}
+.vt-papel-nota{margin:0 0 6px;font-size:10px;font-style:italic;color:var(--fg-dim,#64748b)}
+.vt-papel-bloque{margin:12px 0 4px;font-size:10px;font-weight:600;color:var(--fg-dim,#64748b);break-after:avoid}
+.vt-papel-nota+.vt-papel-bloque{margin-top:0}
 `
 
 /**

@@ -63,6 +63,27 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### PDF: las tablas anchas caben en la hoja y ninguna fila se pierde (#78)
+
+El PDF de un reporte (`/reportes/<id>/pdf`) y el del PI vivo (`/<slug>/pdf`) tenían dos defectos independientes con una tabla ancha y larga, medidos con WeasyPrint 63.1 (la versión del sidecar `vergis-pdf`):
+
+1. **La tabla se salía de la hoja.** Su ancho mínimo superaba la caja de A4 apaisado con 12 mm de margen, el conversor no la achica ni la parte, y lo que pasaba del borde no se imprimía.
+2. **Se perdían filas sin aviso.** El cuerpo va en un contenedor flexible (`.layout-rows`), que WeasyPrint 63.1 no parte entre páginas: la tabla se dibujaba en la página que le tocaba y el resto de sus filas no salía (8 de 60 en `default`, 9 de 60 en `roble`). La regla `break-inside: avoid` de `.table` además la empujaba a una página nueva y dejaba la anterior casi vacía.
+
+**La regla de papel**, solo en el PDF y solo si el documento trae una tabla:
+
+- **El cuerpo fluye en bloque** y la tabla se corta entre filas, nunca dentro de una. El encabezado se repite en cada página; el pie de totales sale una vez, al final. Los indicadores y los gráficos siguen sin cortarse.
+- **El tamaño lo decide el servidor con el dato a la vista:** estima el ancho mínimo de cada tabla (la palabra más larga de cada columna, el texto entero en números y fechas, con un ancho de carácter conservador) y elige el mayor escalón en que cabe: **normal** (13 px, la tabla de siempre), **compacta** (10 px) o **mínima** (9 px). Números y fechas no se parten.
+- **Si ni la mínima cabe, la tabla se parte por columnas:** bloques uno debajo del otro, cada uno con las columnas de identificación repetidas (las que el spec declara `groupBy: true`; si ninguna, la primera), su rótulo («Columnas 1–14 de 20») y su pie de totales.
+- **El papel lo dice:** una línea bajo el título declara la tabla compacta o partida. Una tabla que cabe en el escalón normal conserva su marcado, pero ahora también puede cortarse entre páginas en vez de saltar entera a la siguiente.
+- **El estimador cuenta el pie de totales**, que suele ser más largo que cualquier sumando.
+
+**Medido.** `scripts/arnes-pdf-caja.ts` + `scripts/arnes-pdf-caja.py` (fuera de CI: piden WeasyPrint 63.1 y PyMuPDF; sin ellos, «no pude medir», rc 2): convierten con el motor del sidecar y miden el PDF sin recortar a la página. Reportes de 14, 20 y 30 columnas con 60 y 600 filas, y el PI vivo de 14 columnas, en `default` y `roble`: con 0.53.1, los 14 casos fuera de la caja y los 12 de reporte con filas perdidas (8 o 9 de 60, 8 o 9 de 600); con esta versión, los 14 dentro de la caja y con todas sus filas, en bloques de columnas (2 para 14 y 20 columnas, 3 para 30). El estimador es conservador a propósito: la tabla de 14 columnas cabía entera a 9 px (medido), pero su estimación con el pie de totales pasa el ancho útil y se parte; ante la duda, el escalón siguiente. El instrumento lleva sus controles: una tabla forzada a 3.000 px tiene que dar DESBORDA y una de 4 columnas DENTRO, o la corrida no vale (rc 3). `tests/papel-tabla.test.ts` (en CI): el estimador, el escalón, la partición (las columnas propias de los bloques suman las de la tabla, sin repetirse, y cada bloque repite la identificación) y lo que emite el render. **Control negativo:** con el render de 0.53.1 el arnés vuelve a DESBORDA/INCOMPLETO; una tabla angosta sale con su sección byte a byte igual que en 0.53.1. Los dos goldens de papel (`table-grupos-colapsados`, `table-jerarquia-declarada`) cambian solo por la hoja nueva: quitándola del HTML, el hash es el de antes.
+
+**Sin corroborar contra el reporte que motivó el issue:** la causa está medida sobre una reproducción sintética con la forma de esa tabla; sobre el congelado real de la instalación, **causa NO confirmada** hasta correr el arnés con él. Las fuentes del sidecar (DejaVu y Liberation) son las de la máquina donde se midió, pero no se midió dentro del contenedor. Una tabla dentro de una grilla de varias columnas (`layout: grid`) tiene menos ancho que el que estima el servidor; no se midió.
+
+**Qué exige al operador:** nada. Sin migración ni cambio de esquema; volver a 0.53.1 no exige restaurar nada. Los PDF con tablas cambian de aspecto: las anchas salen con letra menor o en bloques de columnas, y toda tabla puede empezar en la página donde termina lo anterior en vez de saltar a una nueva. Conviene avisarlo a quien los use. Una tabla partida repite sus filas en cada bloque: con miles de filas y muchos bloques, el PDF crece en proporción (no hay tope propio; rige el de 5.000 filas).
+
 ## 0.53.1 — 2026-12-02
 
 Corrige el pre-flight de esquema de la herramienta de anillos: negaba promociones y rollbacks compatibles en cuanto dos stores estaban en esquemas distintos.
