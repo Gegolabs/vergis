@@ -63,7 +63,21 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### Catálogo: «Cargar archivos» sale del cuerpo y vive en el menú del avatar, junto a «Gestión» (#82)
+## 0.53.3 — 2026-12-02
+
+Dos cambios chicos en la portada y la barra: «Cargar archivos» deja el cuerpo del catálogo y vive en el menú del avatar, y la marca de la organización se puede declarar a la izquierda.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada obligatorio.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.53.2 no exige restaurar nada: esa versión no lee `organizacion.lado`, y con él declarado arranca igual, con la marca de la organización a la derecha.
+2. **Opcional:** `organizacion.lado: izquierda` en el YAML de `VERGIS_BRAND` pone la marca de la organización a la izquierda de la de la plataforma. Se recarga en caliente, sin corte. Omitido, la barra es la de siempre.
+3. **Cambia lo que ven los usuarios:** el catálogo ya no muestra el botón «Cargar archivos»; quien puede cargar lo encuentra en el menú del avatar, junto a «Gestión». El gestor de un dominio que no es admin ve ahora «Gestión» y «Cargar archivos» también en `/reportes`, `/novedades` y la Consola SQL. Conviene avisarlo a quien sube archivos.
+4. **La herramienta de anillos** es la de 0.53.3 (`vergis-ops exec rollout tool 0.53.3`), como siempre; no cambió desde 0.53.2.
+5. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** medido con tests en CI y controles negativos contra 0.53.2; el render con `lado: izquierda` no se miró en un navegador real.
+
+### Catálogo: «Cargar archivos» sale del cuerpo y vive en el menú del avatar, junto a «Gestión» (#82, PR #86)
 
 El catálogo mostraba un botón suelto «Cargar archivos» bajo la barra superior, una acción de gestión en la portada de los PI. Sale del cuerpo del catálogo: queda solo la lista de PIs. La entrada vive en el **menú del avatar**, inmediatamente después de «Gestión», para quien puede usarla —admin con algún tipo de archivo declarado, o gestor de un dominio que lo tiene, directo o por grupo—. La ruta `/cargar` y su gate no cambian.
 
@@ -71,7 +85,7 @@ El menú del avatar es el mismo en todas las superficies que lo pintan: el catá
 
 **Medido.** `tests/cargar-menu-y-lado-marca-82.test.ts` (en CI): el catálogo sin el botón para admin y para gestor, aunque el llamador le pase `cargar`; la entrada inmediatamente después de «Gestión»; el permiso (admin y gestor de un dominio con tipos de archivo sí; gestor sin tipos, usuario sin dominio y sin gobierno no; el default-steward-group sí); y que `serve-rls.ts` tenga una sola llamada a `avatarMenu`, dentro de la función compartida. **Controles negativos:** con el `catalog.ts` de 0.53.2 falla el del botón; con el `ui.ts` de 0.53.2, el de la posición; con el `serve-rls.ts` de 0.53.2, el de las superficies. **Sin corroborar en una instancia.**
 
-### Barra superior: la marca de la organización se puede declarar a la izquierda (#85)
+### Barra superior: la marca de la organización se puede declarar a la izquierda (#85, PR #86)
 
 `VERGIS_BRAND` admite `organizacion.lado: izquierda | derecha`. Con `izquierda`, la marca de la organización va **a la izquierda de la de la plataforma**: organización, plataforma, título del PI, vista, bandeja, avatar. Omitido o `derecha` es la barra de siempre, **byte a byte la de 0.53.2** (barra y hoja de estilo). En el teléfono se sigue ocultando la marca de la organización, en los dos lados. Se recarga en caliente como el resto del archivo. Un `lado` fuera del vocabulario, o declarado en `plataforma`, tumba el arranque nombrando la clave, y en una recarga se rechaza conservando lo vigente.
 
