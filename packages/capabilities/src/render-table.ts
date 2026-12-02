@@ -7,6 +7,7 @@ import { ctxQuery, formatValue } from './piece-util'
 import { llaveCanonicaDeFila, type TablaAncla } from './notas-render'
 import { vtNegCls, vtToneCls, vtTotals } from './table-runtime'
 import type { ResolvedNode, RenderOpts, Drill, CarryCtx, TableColumn } from './piece-types'
+import { esColumnaFecha, planPapel, type PlanPapel } from './papel-tabla'
 
 export const TABLE_SSR_MAX_ROWS = 500
 
@@ -45,13 +46,20 @@ export function renderTable(node: ResolvedNode, opts: RenderOpts): string {
       rows.length > TABLE_PRINT_MAX_ROWS
         ? `<tr class="vt-trunc"><td colspan="${cols.length}">… mostrando ${TABLE_PRINT_MAX_ROWS} de ${rows.length} filas — el detalle completo se descarga en CSV</td></tr>`
         : ''
-    const tbody = renderTableBody(cols, shown, ranges, [], carry, node.ancla, fltQ) + trunc
-    // El pie totaliza TODAS las filas aunque el cuerpo se trunque: el papel dice cuántas muestra
-    // (fila `vt-trunc`) y cuánto suma el conjunto — un total de las primeras 5.000 mentiría.
-    return (
-      `<section class="table">${titleHtml}` +
-      `<table><thead><tr>${head}</tr></thead><tbody>${tbody}</tbody>${renderTableFoot(cols, rows)}</table></section>`
-    )
+    // #78 · La regla de papel: el escalón de tamaño (o la partición por columnas) se decide acá, con el
+    // dato a la vista. Una tabla que cabe en el escalón normal sale con los bytes de siempre.
+    opts.signals.printTable = true
+    const plan = planDeTabla(cols, shown)
+    if (plan.forma === 'entera' && plan.escalon.nombre === 'normal') {
+      const tbody = renderTableBody(cols, shown, ranges, [], carry, node.ancla, fltQ) + trunc
+      // El pie totaliza TODAS las filas aunque el cuerpo se trunque: el papel dice cuántas muestra
+      // (fila `vt-trunc`) y cuánto suma el conjunto — un total de las primeras 5.000 mentiría.
+      return (
+        `<section class="table">${titleHtml}` +
+        `<table><thead><tr>${head}</tr></thead><tbody>${tbody}</tbody>${renderTableFoot(cols, rows)}</table></section>`
+      )
+    }
+    return renderTablaPapel(node, cols, rows, shown, ranges, plan, titleHtml, carry, fltQ)
   }
   // Las señales las marca quien emite la feature (no un sniff del HTML de salida): drills → celdas
   // `vt-actions`; tabla interactiva (default salvo `interactive:false`) → runtime + bandeja + CSS.
@@ -169,6 +177,7 @@ function renderTableBody(
   carry: CarryCtx = {},
   ancla?: TablaAncla,
   fltQ = '',
+  sinCorte?: Set<string>,
 ): string {
   return rows
     .map((r) => {
@@ -180,7 +189,9 @@ function renderTableBody(
           // de magnitud cede: una celda tiene un solo fondo.
           const tone = c.tones ? vtToneCls(c.tones, raw) : ''
           const bg = ranges[c.field] && !tone ? magnitudeVar(Number(raw), ranges[c.field]) : ''
-          return `<td class="align-${c.align ?? 'left'}${vtNegCls(c.negative, text, raw)}${tone}"${bg}>${escapeHtml(text)}</td>`
+          // #78 · `vt-nw` solo en papel con escalón reducido: la fecha no se parte. Sin el set, los bytes de siempre.
+          const nw = sinCorte?.has(c.field) ? ' vt-nw' : ''
+          return `<td class="align-${c.align ?? 'left'}${vtNegCls(c.negative, text, raw)}${tone}${nw}"${bg}>${escapeHtml(text)}</td>`
         })
         .join('')
       // Llave de negocio de la fila (solo si el dataset declaró `anchor`): es el ancla del comentario
@@ -191,6 +202,86 @@ function renderTableBody(
       return `${open}${cells}${drillActionsCell(drills, r, carry, fltQ)}</tr>`
     })
     .join('\n')
+}
+
+/** ¿La columna no se parte en papel? Los números (alineados a la derecha) y las fechas. */
+function columnasSinCorte(cols: TableColumn[], celdas: string[][]): Set<string> {
+  const out = new Set<string>()
+  cols.forEach((c, j) => {
+    if (c.align === 'right' || esColumnaFecha(celdas.map((f) => f[j] ?? ''))) out.add(c.field)
+  })
+  return out
+}
+
+/** El texto de cada celda tal como va al papel (el mismo `formatValue` del cuerpo). */
+function celdasDePapel(cols: TableColumn[], rows: Record<string, unknown>[]): string[][] {
+  return rows.map((r) => cols.map((c) => formatValue(r[c.field], c.format)))
+}
+
+/**
+ * #78 · El plan de papel de la tabla. Las columnas de identificación —las que se repiten en cada
+ * bloque si hay que partir— son las que el spec declara agrupables (`groupBy: true`); si ninguna lo
+ * declara, la primera.
+ */
+function planDeTabla(cols: TableColumn[], rows: Record<string, unknown>[]): PlanPapel {
+  const celdas = celdasDePapel(cols, rows)
+  const sinCorte = columnasSinCorte(cols, celdas)
+  const declaradas = cols.flatMap((c, i) => (c.groupBy === true ? [i] : []))
+  return planPapel(
+    cols.map((c) => ({ label: c.label ?? c.field, sinCorte: sinCorte.has(c.field) })),
+    celdas,
+    declaradas.length ? declaradas : [0],
+  )
+}
+
+/** «Columnas 1–8 de 14»: el tramo del bloque, o el de sus columnas propias si la identificación no es contigua. */
+function rotuloBloque(bloque: number[], identificacion: number[], total: number): string {
+  const contiguo = bloque.every((v, k) => k === 0 || v === bloque[k - 1]! + 1)
+  const propias = contiguo ? bloque : bloque.filter((i) => !identificacion.includes(i))
+  const desde = (propias[0] ?? 0) + 1
+  const hasta = (propias[propias.length - 1] ?? 0) + 1
+  return desde === hasta ? `Columna ${desde} de ${total}` : `Columnas ${desde}–${hasta} de ${total}`
+}
+
+/**
+ * #78 · Una tabla en papel con escalón reducido o partida por columnas. La sección lleva la clase del
+ * escalón (su CSS vive en `PAPEL_TABLA_CSS`) y una línea que lo DECLARA: un papel que cambia la forma
+ * de la tabla lo dice, nunca en silencio. Partida, cada bloque repite la identificación y lleva su
+ * rótulo; el pie de totales va en cada bloque con las columnas de ese bloque, sobre TODAS las filas.
+ */
+function renderTablaPapel(
+  node: ResolvedNode,
+  cols: TableColumn[],
+  rows: Record<string, unknown>[],
+  shown: Record<string, unknown>[],
+  ranges: Record<string, { min: number; max: number }>,
+  plan: PlanPapel,
+  titleHtml: string,
+  carry: CarryCtx,
+  fltQ: string,
+): string {
+  const sinCorte = columnasSinCorte(cols, celdasDePapel(cols, shown))
+  const tabla = (bc: TableColumn[]): string => {
+    const head = bc.map((c) => `<th class="align-${c.align ?? 'left'}">${escapeHtml(c.label ?? c.field)}</th>`).join('')
+    const trunc =
+      rows.length > TABLE_PRINT_MAX_ROWS
+        ? `<tr class="vt-trunc"><td colspan="${bc.length}">… mostrando ${TABLE_PRINT_MAX_ROWS} de ${rows.length} filas — el detalle completo se descarga en CSV</td></tr>`
+        : ''
+    const tbody = renderTableBody(bc, shown, ranges, [], carry, node.ancla, fltQ, sinCorte) + trunc
+    return `<table><thead><tr>${head}</tr></thead><tbody>${tbody}</tbody>${renderTableFoot(bc, rows)}</table>`
+  }
+  const cls = `table vt-papel vt-papel-${plan.escalon.nombre}`
+  if (plan.forma === 'entera') {
+    return `<section class="${cls}">${titleHtml}<p class="vt-papel-nota">Tabla compacta para el ancho de la página</p>${tabla(cols)}</section>`
+  }
+  const repite = plan.identificacion.map((i) => cols[i]!.label ?? cols[i]!.field)
+  const nota =
+    `Tabla partida en ${plan.bloques.length} bloques de columnas para el ancho de la página` +
+    (repite.length ? `; cada bloque repite ${repite.join(', ')}` : '')
+  const bloques = plan.bloques
+    .map((b) => `<p class="vt-papel-bloque">${escapeHtml(rotuloBloque(b, plan.identificacion, cols.length))}</p>${tabla(b.map((i) => cols[i]!))}`)
+    .join('')
+  return `<section class="${cls} vt-papel-partida">${titleHtml}<p class="vt-papel-nota">${escapeHtml(nota)}</p>${bloques}</section>`
 }
 
 function renderInteractiveTable(

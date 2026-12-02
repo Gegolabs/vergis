@@ -335,6 +335,8 @@ export interface RenderSignals {
   /** Hay al menos una tabla con pie de totales (#314) → requiere TABLE_TOTALS_CSS. También en una
    *  tabla estática o en papel, que no reciben el CSS interactivo. */
   tableTotals: boolean
+  /** #78 · Hay al menos una tabla en papel → requiere PAPEL_TABLA_CSS (flujo en bloque y escalones). */
+  printTable?: boolean
   /** #441 · Hay al menos una columna con `tones` → requiere TABLE_TONES_CSS y el runtime con tonos. */
   tableTones?: boolean
   /** #451 · Hay al menos una tabla interactiva con `group.start: collapsed` → runtime con esa variante. */
