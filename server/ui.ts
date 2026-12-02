@@ -152,7 +152,7 @@ export function avatarMenu(opts: {
   signoutRd?: string
   /** #269·§5.1 · ¿La identidad puede subir archivos (admin, o gestiona un dominio con tipos de
    *  archivo)? Agrega «Cargar archivos» junto a «Gestión» (#82): es una acción de gestión, no de
-   *  navegación. La decide `cargasMenuScope`. Ausente ⇒ el menú de siempre. */
+   *  navegación. La decide `gestionMenuScope` (`menu-scope.ts`). Ausente ⇒ el menú de siempre. */
   hasCargas?: boolean
 }): string {
   const { email, isAdmin, hasDomains } = opts
