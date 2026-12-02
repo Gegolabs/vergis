@@ -158,12 +158,13 @@ describe('comentarios y anotaciones · handler', () => {
     expect(audit.some((e) => e.type === 'reporte-crear')).toBe(true)
   })
 
-  it('la ruta vieja POST /<slug>/imprimir responde lo mismo que /reporte durante 0.51.x', async () => {
-    const res = await post('/pi-16/imprimir', 'ana@x.com', { page: 'principal' })
-    expect(res.statusCode).toBe(200)
-    const j = JSON.parse(res.body) as { id: string; url: string }
-    expect(j.url).toBe(`/reportes/${j.id}`)
-    expect((await store.getImpresion(j.id))?.explicita).toBe(true)
+  it('la ruta vieja POST /<slug>/imprimir se retiró en 0.54.0: el handler no la atiende y no crea nada', async () => {
+    const res = mockRes()
+    const atendida = await h.tryHandle(mockReq('POST', '/pi-16/imprimir', 'ana@x.com', { _csrf: csrf('ana@x.com'), page: 'principal' }), res as never)
+    expect(atendida).toBe(false)
+    expect(await store.listImpresiones('ana@x.com')).toHaveLength(0)
+    // Control: `/reporte` sí.
+    expect((await post('/pi-16/reporte', 'ana@x.com', { page: 'principal' })).statusCode).toBe(200)
   })
 
   it('dos «Crear reporte» de la misma vista son dos reportes', async () => {

@@ -46,37 +46,91 @@ reportes: es un acto deliberado, no una reutilización.
 
 El reporte congela dato **ya filtrado por la RLS de su dueño**: nació de un render bajo su identidad,
 así que anotarlo no vuelve a preguntar nada. Se ve **en solo lectura y sin drills**: navegar desde un
-reporte a una vista viva llevaría a dato de hoy dentro del marco de un dato de ayer. Su título dice
-«Reporte de <PI> · dato del <fecha>».
+reporte a una vista viva llevaría a dato de hoy dentro del marco de un dato de ayer.
 
-Dentro del reporte (`/reportes/<id>`) se **anota**, con respuestas, y quien lo recibe compartido también
-lo anota. El gesto primero, siempre a la vista, es **«Anotar el reporte completo»**: la anotación
-general sobre el reporte entero. Para anotar algo concreto se hace clic sobre ello en el reporte y
-aparece **«Anotar la selección»**:
+### ¿Cómo se llama un reporte?
 
-| Clic sobre… | Se anota | El panel lo dice |
+**Un solo nombre**, el mismo en «Mis reportes» (y su búsqueda), «Compartidos conmigo», la vista del
+reporte (`<h1>`, `<title>` y la barra) y la cabecera y el pie del PDF (`nombreReporte`). Por omisión:
+`<PI> · <vista> · dato del <DD-MM-AAAA>` («Documentos de compra · Cruce · dato del 30-11-2026»). La
+vista es su título, que el reporte congela desde 0.54.0; un reporte anterior usa el id de la vista, y
+un PI de una sola vista no lleva ese segmento. Sin fecha del dato: «sin fecha del dato».
+
+**El autor le pone o le cambia el nombre** con el ✎, desde la vista del reporte o desde «Mis
+reportes» (`POST /reportes/<id>/renombrar`, formulario con CSRF): de 1 a 120 caracteres; vacío vuelve
+al nombre de omisión. El contenido del reporte no cambia. Quien lo recibe compartido ve el nombre que
+puso el autor y no lo cambia (`403`; un tercero, `404`). Queda en la auditoría como
+`reporte-renombrar`, con el nombre de antes y el de después. El archivo que se descarga conserva su
+nombre estable (`reporte-<slug>-<fecha>-<id8>`).
+
+### ¿Cómo se ve un reporte en pantalla?
+
+La vista de trabajo es **una página de la plataforma** (CAP-239), no un documento dentro de otro:
+
+- **La barra de la plataforma** (CAP-238): la marca → el catálogo; `<código> · <PI>` → el PI vivo
+  (el único enlace a dato de hoy, fuera del cuerpo); la vista `Reportes › <nombre>`; el botón
+  **«Anotaciones N»**, que abre la bandeja del reporte; el avatar; la marca de la organización.
+- **La identificación**: el nombre (con ✎ para el autor), el PI y la vista de origen, la fecha del
+  dato, el autor y la fecha de creación, y «congelado, solo lectura». A la derecha, **PDF**, **CSV**
+  (uno por tabla) y **Compartir** (solo el dueño).
+- **La franja «Sobre el reporte completo»**, arriba del cuerpo, con esas anotaciones y el botón
+  **«Anotar el reporte completo»**.
+- **El cuerpo congelado**, con el theme del PI que lo produjo: el reporte lo congela desde 0.54.0; uno
+  anterior toma el que hoy resuelve el PI y, si el PI ya no existe, el default.
+- **La bandeja del reporte**: **Anotaciones** (el índice), **Controles** (búsqueda y facetas, que no
+  consultan dato) y **Config** (apariencia). Comentarios, vistas guardadas y «Crear reporte» son del
+  PI vivo y no están.
+
+No van la cabecera del theme, «Inicio» ni «Catálogo».
+
+### ¿Dónde se ven las anotaciones?
+
+**Junto a lo que anotan.** Se anota, con respuestas, en la vista del reporte; quien lo recibe
+compartido también anota.
+
+| Lo anotado | Dónde se ve | Cómo se anota |
 |--|--|--|
-| Nada: «Anotar el reporte completo» | El **reporte entero** | «sobre el reporte completo» |
-| Una celda del cuerpo de una tabla | La **fila** (por omisión) o, a elección, esa **celda** | «sobre la fila 2 · 762» · «sobre Monto de la fila 2 · 762» |
-| El total del pie de una tabla | Un **agregado**: el total de esa columna | «sobre el total de Monto» |
-| Un indicador | Un **agregado**: ese indicador | «sobre el indicador Ventas» |
+| El reporte completo | En la franja de arriba del cuerpo | «Anotar el reporte completo» |
+| Una fila | **Al final de la fila**: una marca con el ícono y cuántas anotaciones tiene esa fila | Clic en la fila: se abre un globo ahí mismo con el campo |
+| Una celda | Una esquina de color en la celda; la marca de su fila la suma | Clic en la celda y «la celda» en el globo |
+| El total de una columna | Una esquina en el total y la marca al final del pie | Clic en el total |
+| Un indicador | Una marca en su esquina | Clic en el indicador |
+| **Varias filas** (#77) | Una marca en cada fila: «1 · 3 filas» | Clic en una fila, **Shift + clic** suma el rango, **Ctrl/⌘ + clic** suma o quita una; o «Seleccionar filas» y las casillas. Una barra dice «N filas seleccionadas · Anotar» |
+
+**Pasar sobre una marca** muestra un adelanto; **clic** abre el **globo** con el hilo completo: cada
+anotación con su autor, su fecha, sus respuestas, «Responder», y «Editar» y «Borrar» para su autor.
+Varias anotaciones sobre la misma fila se apilan en el mismo globo. Sobre una anotación de varias
+filas, pasar sobre su marca **ilumina todas sus filas**, aunque el orden en pantalla las haya
+separado, y el globo dice cuáles son («facturas 800, 801, 802 · ver las 3»).
+
+El **índice** vive en la pestaña «Anotaciones» de la bandeja, **en el orden del documento**: el
+reporte completo; después tabla por tabla y fila por fila; después los totales y los indicadores.
+Clic en una entrada lleva a lo anotado y abre su globo. Una anotación que no se puede ubicar en el
+reporte (de una versión anterior) no desaparece: va en la franja, dicha como tal.
 
 **Una fila se identifica por su posición en el congelado.** El reporte es inmutable: sus filas se
 guardaron una vez, en el orden en que se sirvieron, y la posición de cada una no cambia nunca, ni al
-ordenar, filtrar o agrupar la tabla en pantalla. Por eso no hace falta ninguna llave de negocio. La
-tabla se identifica por su orden en el documento y el indicador, por el suyo entre los indicadores.
-Vale para todo reporte, también para los creados antes de este gesto. Un objetivo que el reporte no
-tiene (una fila, una columna o un indicador inexistentes) se rechaza con `400`. Las filas anotadas
-quedan marcadas en la tabla del reporte.
+ordenar, filtrar o agrupar la tabla en pantalla; por eso las marcas siguen a su fila. No hace falta
+ninguna llave de negocio. La tabla se identifica por su orden en el documento y el indicador, por el
+suyo entre los indicadores. Un objetivo que el reporte no tiene (una fila, una columna o un indicador
+inexistentes) se rechaza con `400`.
+
+**Una anotación de varias filas** vive en una sola tabla y ancla hasta **500** filas; más que eso es
+una nota a la tabla. Se guarda como una anotación de fila con la lista (`{tipo:'fila', tabla, fila,
+filas}`: las repetidas se colapsan, quedan ordenadas y `fila` es la primera), sin cambiar el esquema.
+**Editar y borrar son de la anotación entera**: editar cambia el texto en todas sus filas y borrar la
+quita de todas (`POST /reportes/<id>/anotaciones/<nid>/editar` · `/borrar`, solo su autor; una con
+respuestas se vacía en vez de borrarse). No se quita una fila de una anotación: se borra y se vuelve
+a anotar.
 
 ### Descargar el reporte: PDF y CSV
 
-La vista del reporte trae un grupo **«Descargar»** con **PDF** y **CSV**. Los dos salen **del
+La identificación del reporte trae **PDF** y **CSV**. Los dos salen **del
 congelado**, nunca del dato vivo: descargar mañana un reporte de ayer da lo de ayer, igual que verlo.
 
 | Descarga | Ruta | Qué trae |
 |--|--|--|
-| PDF | `GET /reportes/<id>/pdf` | El reporte en papel (sin bandeja, sin scripts, con la paleta de impresión), por el mismo sidecar HTML→PDF que `/<slug>/pdf`. Lleva como cabecera «Reporte de <PI> · dato del <fecha> · creado por <dueño> el <fecha>». Sin `VERGIS_PDF_SERVICE_URL` la ruta responde `404` y la vista no ofrece el botón |
+| PDF | `GET /reportes/<id>/pdf` | El reporte hecho **documento**, en papel (sin barra, sin bandeja, sin scripts, con la paleta de impresión), por el mismo sidecar HTML→PDF que `/<slug>/pdf`. Lleva la **cabecera de documento** —nombre; PI y vista; fecha del dato; autor y fecha de creación; id corto— y en cada hoja un **pie** con el nombre y «Página N de M». Sin `VERGIS_PDF_SERVICE_URL` la ruta responde `404` y la vista no ofrece el botón |
 | CSV | `GET /reportes/<id>/csv[?tabla=t<k>]` | Una tabla del congelado con la misma regla que el CSV del PI: encabezados = rótulos, valores crudos, BOM UTF-8. Por omisión la primera tabla; con varias, `?tabla=t0`, `t1`, … en el orden del documento, y la vista ofrece un CSV por tabla. Un reporte sin tablas responde `404` «Este reporte no tiene tablas» |
 
 **Se autorizan exactamente como la vista**: el dueño o quien lo tiene compartido y vigente. Quien no
@@ -191,6 +245,16 @@ ni se reescribe; antes de migrar queda el respaldo `<archivo>.pre-2.bak`. Una ve
 conoce el esquema 1 se niega a abrir en escritura un archivo del esquema 2: volver atrás exige
 restaurar ese respaldo, y eso descarta lo escrito después.
 
+0.54.0 suma `impresion.nombre` (el nombre propio del reporte, nulo = el de omisión) **sin subir el
+esquema**: la versión anterior opera el archivo migrado, porque lee `impresion` tomando solo las
+columnas que conoce e inserta con la lista de columnas explícita. La regla del esquema es esa: se sube
+cuando la versión anterior **no puede** operar el archivo migrado. Medido contra el código de 0.53.0
+(`scripts/arnes-notas-rollback-053.ts`): 0.53 lee y escribe el archivo migrado; mientras corre, un
+reporte renombrado se ve con su nombre de omisión y una anotación de varias filas, en su primera fila,
+y al volver a 0.54 todo está completo. Volver a 0.53 no exige restaurar nada. Al adoptar el archivo,
+0.54 deja igual el respaldo `<archivo>.pre-054.bak`, una vez, para quien quiera el archivo exacto de
+antes.
+
 Los nombres internos de las tablas (`impresion`, `comparticion`) y del setting de retención no
 cambian: son la persistencia, no la superficie.
 
@@ -199,16 +263,17 @@ cambian: son la persistencia, no la superficie.
 | Ruta | Qué hace |
 |--|--|
 | `POST /<slug>/reporte` | «Crear reporte»: congela la vista actual |
-| `POST /<slug>/imprimir` | Igual que `/reporte` durante 0.51.x, 0.52.x y 0.53.x; se retira en 0.54.0 |
 | `POST /<slug>/notas` | `410 Gone`: en el PI se comenta; se anota en un reporte |
 | `GET /<slug>/comentarios` | El hilo del PI |
 | `POST /<slug>/comentarios` | Comenta el PI, o responde (`parentId`) |
 | `POST /<slug>/comentarios/<id>/editar` · `/borrar` | El autor edita o borra su comentario |
 | `GET /reportes` | Míos + compartidos conmigo |
-| `GET /reportes/<id>` | El reporte congelado, en solo lectura, con su panel de anotaciones |
+| `GET /reportes/<id>` | El reporte congelado, en solo lectura, con la barra de la plataforma y sus anotaciones en el lugar |
 | `GET /reportes/<id>/pdf` | El reporte en PDF, desde el congelado (solo con el sidecar; si no, `404`) |
 | `GET /reportes/<id>/csv` | Una tabla del congelado en CSV (`?tabla=t<k>`; por omisión, la primera) |
-| `POST /reportes/<id>/anotaciones` | Anota o responde sobre un reporte; `objetivo`: `{tipo:'impresion'}` (la vista entera), `{tipo:'fila', tabla, fila}`, `{tipo:'celda', tabla, fila, campo}`, `{tipo:'agregado', tabla, campo}` (el total de una columna) o `{tipo:'agregado', kpi}` |
+| `POST /reportes/<id>/anotaciones` | Anota o responde sobre un reporte; `objetivo`: `{tipo:'impresion'}` (la vista entera), `{tipo:'fila', tabla, fila}`, `{tipo:'fila', tabla, filas:[…]}` (varias filas, hasta 500), `{tipo:'celda', tabla, fila, campo}`, `{tipo:'agregado', tabla, campo}` (el total de una columna) o `{tipo:'agregado', kpi}` |
+| `POST /reportes/<id>/anotaciones/<nid>/editar` · `/borrar` | El autor edita o borra su anotación, entera |
+| `POST /reportes/<id>/renombrar` | El dueño le pone o le cambia el nombre (formulario; vacío vuelve al de omisión) |
 | `POST /reportes/<id>/compartir` · `/revocar` · `/borrar` | Actos del dueño |
 | `/impresiones`, `/impresiones/<id>` y subrutas | `301` a su par bajo `/reportes` |
 

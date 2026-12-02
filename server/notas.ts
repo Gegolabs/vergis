@@ -4,7 +4,6 @@
  *
  * Rutas:
  *   POST `/<slug>/reporte`                       «Crear reporte»: congela la vista actual
- *   POST `/<slug>/imprimir`                      igual que `/reporte` durante 0.51.x, 0.52.x y 0.53.x; se retira en 0.54.0
  *   POST `/<slug>/notas`                         410: en el PI se comenta; se anota en un reporte
  *   GET  `/<slug>/comentarios`                   el hilo del PI
  *   POST `/<slug>/comentarios`                   comenta el PI (o responde con `parentId`)
@@ -227,7 +226,8 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       return true
     }
     const esReportes = path === '/reportes' || path.startsWith('/reportes/')
-    const mPi = path.match(/^\/([^/]+)\/(reporte|imprimir|notas|comentarios)(?:\/([^/]+)\/(editar|borrar))?$/)
+    // `/<slug>/imprimir` (0.51.x–0.53.x) se retiró en 0.54.0: ya no se atiende acá.
+    const mPi = path.match(/^\/([^/]+)\/(reporte|notas|comentarios)(?:\/([^/]+)\/(editar|borrar))?$/)
     if (!esReportes && !mPi) return false
     if (mPi && mPi[3] && mPi[2] !== 'comentarios') return false
 
@@ -285,7 +285,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
     const pageParam = body['page'] == null || body['page'] === '' ? undefined : String(body['page'])
     const ctx = ctxDelCuerpo(body['ctx'])
 
-    if (op === 'reporte' || op === 'imprimir') {
+    if (op === 'reporte') {
       const frozen = await deps.congelar(slug, pageParam, ctx, req.headers)
       const imp = await deps.store.crearReporte({
         piSlug: slug,

@@ -117,6 +117,12 @@ describe('recarga en caliente', () => {
     // El avatar de la barra es el MISMO menú del catálogo (una sola definición).
     expect(SERVE).toMatch(/async function topbarFor\([\s\S]{0,400}await avatarDeIdentidad\(email\)/)
     expect(SERVE).toMatch(/\{ brand: brandVivo, avatar \}/)
+<<<<<<< HEAD
+=======
+    // CAP-239 · La vista de un reporte lleva la misma marca viva y el mismo menú del avatar.
+    expect(SERVE).toMatch(/paramsRenderCongelado\(conTheme, \{ \.\.\.opts, marca: brandVivo \}\)/)
+    expect(SERVE).toMatch(/avatarFor: async \(email\) => \(await avatarDeIdentidad\(email\.trim\(\)\.toLowerCase\(\)\)\)\.avatar/)
+>>>>>>> 017982c (docs(054): capa de notas, CAP-239, CHANGELOG «Sin publicar» con lo que exige al operador; se retira POST /<slug>/imprimir (#75, #76, #77, #79, #80, #82))
   })
 
   it('el chequeo de despliegue nombra un `VERGIS_BRAND` que apunta a un archivo que no está', () => {

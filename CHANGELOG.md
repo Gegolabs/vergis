@@ -63,6 +63,7 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+<<<<<<< HEAD
 ## 0.53.3 — 2026-12-02
 
 Dos cambios chicos en la portada y la barra: «Cargar archivos» deja el cuerpo del catálogo y vive en el menú del avatar, y la marca de la organización se puede declarar a la izquierda.
@@ -97,6 +98,72 @@ organizacion:
 ```
 
 **Medido.** Mismo archivo de tests (en CI): el orden con `izquierda` en la barra de un PI y en la del catálogo; `derecha`, omitido y vacío con el mismo sha256 que la barra y el `TOPBAR_CSS` de `v0.53.2` en los mismos casos; el parser y la carga del archivo rechazando `arriba`, `izq`, `Izquierda`, valores no texto y `plataforma.lado`. **Control negativo:** con el `topbar.ts` o el `brand-config.ts` de 0.53.2 fallan los de orden y vocabulario, y `izquierda` no coincide con el hash de 0.53.2. **No medido:** el render en un navegador real (el separador se dibuja con un `style` en línea, para no tocar la hoja de estilo); sin corroborar en una instancia.
+=======
+El reporte se lee como parte de la plataforma: lleva la barra superior, sus **anotaciones se ven junto a lo que anotan** (también una sobre varias filas), tiene **un solo nombre**, que su autor puede cambiar, y su PDF es un documento con cabecera y pie. «Cargar archivos» pasa al menú del avatar.
+
+**Qué exige al operador, en una mirada** (el detalle está en cada sección):
+
+1. **Migración aditiva del store de notas, sin subir el esquema** (sigue en 2): al abrir, `impresion` suma la columna `nombre` y queda el respaldo `notas.sqlite.pre-054.bak`, una vez. **Volver a 0.53.x no exige restaurar nada**: 0.53 opera el archivo migrado (medido contra el código de `v0.53.0`); mientras tanto, un reporte renombrado se ve con su nombre de omisión y una anotación de varias filas, en su primera fila. El pre-flight de esquema de los anillos no tiene nada que comparar.
+2. **Se retira `POST /<slug>/imprimir`**, anunciado desde 0.51.0: responde `404`. `POST /<slug>/reporte` es la ruta.
+3. **Cambia lo que ven los usuarios:** la vista de un reporte lleva la barra de la plataforma y no la cabecera del theme; las anotaciones dejan la lista al final y pasan a marcas, globos, una franja arriba y un índice en la bandeja; el nombre de un reporte es otro en «Mis reportes» y en su detalle (ahora es el mismo); «Cargar archivos» sale del catálogo y va al menú del avatar. Conviene avisarlo a quien use la instancia.
+4. **El PDF del reporte cambia de cabecera** (de documento, con pie «Página N de M»). Sigue sin anotaciones. El nombre del archivo descargado no cambia. El PDF del PI vivo no cambia.
+5. **Sin configuración nueva.** Plugin `vergis`: sin cambios propios.
+
+**Sin corroborar contra una instancia:** lo medido corrió en CI, en un arnés de navegador (Chromium real) y en el arnés de rollback contra el código de 0.53.0; no en una instancia viva.
+
+### Reporte: la vista es un documento de la plataforma; la cabecera de documento va en el PDF (CAP-239, #76)
+
+La vista de un reporte (`/reportes/<id>`) deja de anidar un documento dentro del shell de administración: es **una sola página**, armada por el render del congelado en modo reporte.
+
+- **La barra de la plataforma** (CAP-238): la marca → el catálogo; `<código> · <nombre del PI>` → el PI vivo (el único enlace a dato de hoy, fuera del cuerpo); la vista `› Reportes › <nombre del reporte>`; el botón **«Anotaciones N»**, que abre la bandeja del reporte; el avatar (el mismo menú del catálogo); la marca de la organización.
+- **La identificación del reporte**, bajo la barra: su nombre (con ✎ para el autor), el PI y la vista de origen, **la fecha del dato**, el autor y la fecha de creación, y «congelado, solo lectura». A la derecha, **PDF**, **CSV** (uno por tabla) y **Compartir** (solo el dueño).
+- **Se van** la cabecera del theme, «Inicio», «Catálogo» y la bandeja del PI vivo. La **bandeja del reporte** tiene **Anotaciones** (abierta por omisión), **Controles** (búsqueda y facetas, que no consultan dato) y **Config** (apariencia).
+- **El reporte se ve con el theme del PI que lo produjo**: el congelado guarda `theme` y `palette` desde esta versión. Uno anterior toma el theme que hoy resuelve su PI y, si el PI ya no existe, el default.
+- **El PDF del reporte** es el reporte hecho documento: sin barra ni bandeja, con **cabecera de documento** (nombre; PI y vista; fecha del dato; autor y fecha de creación; id corto) y, en cada hoja, un **pie** con el nombre y «Página N de M». Reemplaza la línea de texto de antes. **Sin anotaciones**, como desde 0.52.0.
+- `/reportes` y la vista de un reporte usan el mismo menú del avatar que el catálogo y cada PI (antes armaban el suyo: un steward con cargas no veía «Cargar archivos» ahí).
+
+**Medido.** `tests/reporte-vista.test.ts` (en CI): un solo `<html>`; la barra con sus elementos en orden y sus destinos; la identificación antes del cuerpo; sin cabecera del theme, sin «Inicio»/«Catálogo», sin Comentarios ni «Crear reporte»; tres tabs. **Control negativo:** el PDF del mismo reporte no lleva la barra y sí la cabecera de documento; con el código anterior la prueba falla (7 de 9). El theme: un congelado en `roble` se ve en `roble`; uno sin theme toma el del PI (`conThemeDelPi`). `scripts/arnes-reportes-anotar.ts` (Chromium real): la barra sigue en `top: 0` tras bajar y la identificación, que no es fija, se va.
+
+### Reporte: las anotaciones se ven junto a lo que anotan (#75)
+
+- **Fila:** al final de la fila, una marca con el ícono y **cuántas anotaciones** tiene (una columna de marcas que no es dato: sin encabezado, fuera del CSV y del orden). **Celda:** una esquina de color, y la marca de su fila la suma. **Total de una columna:** una esquina y la marca al final del pie. **Indicador:** su marca. **Reporte completo:** en una franja «Sobre el reporte completo» arriba del cuerpo, con las respuestas plegadas.
+- **Pasar sobre la marca** muestra un adelanto; **clic** abre un **globo** anclado ahí, con el hilo completo (autor, fecha, respuestas, «Responder»; «Editar» y «Borrar» para su autor). Varias anotaciones sobre la misma fila se apilan en el mismo globo.
+- **Anotar ocurre en el lugar:** clic en una fila, una celda, un total o un indicador abre el globo con el campo. «Anotar el reporte completo» está en la franja de arriba.
+- **El índice** vive en la pestaña «Anotaciones» de la bandeja, **en el orden del documento**; clic en una entrada lleva a lo anotado y abre su globo. **La lista al final de la página desaparece.**
+- Las marcas siguen a su fila cuando el lector ordena, filtra o agrupa en el navegador: usan la posición en el congelado.
+- **Rutas nuevas:** `POST /reportes/<id>/anotaciones/<nid>/editar` · `/borrar` (JSON con CSRF): solo su autor (otro que ve el reporte, `403`; de otro reporte, `404`); una con respuestas se vacía en vez de borrarse. Eventos `reporte-anotacion-editar` y `reporte-anotacion-borrar`.
+- No cambia quién ve qué: las anotaciones las ve quien ve el reporte.
+
+**Medido.** `tests/reporte-anotaciones-lugar.test.ts` (en CI): la franja arriba del cuerpo y sin la lista de antes; el índice en orden de documento (creadas en desorden); editar y borrar con su autorización y su control negativo. Fallan 5 de 5 con el código anterior. `scripts/arnes-reportes-anotar.ts` (Chromium real), **37/37**: el globo anclado a la fila; la marca en la **última** celda de la fila anotada y en ninguna otra; el número; la marca que sigue a su fila al reordenar dos veces; la esquina de la celda y del total; la marca del indicador; el índice en orden y su clic; editar y borrar desde el globo. **Control negativo:** la misma vista con el gesto de `v0.53.0` falla 12 de 16.
+
+### Reporte: una anotación sobre varias filas (#77)
+
+- **Clic** elige una fila; **Shift + clic** suma el rango hasta ahí; **Ctrl/⌘ + clic** suma o quita una. **«Seleccionar filas»** pone casillas al inicio de cada fila, para pantalla táctil o sin teclado. Una barra flotante dice «N filas seleccionadas · Anotar · Quitar la selección». La selección no cruza tablas.
+- **Una anotación, una marca en cada fila** («1 · 3 filas»); pasar sobre ella **ilumina todas sus filas**, aunque el orden las haya separado. El globo dice cuáles son («facturas 100474, 100511, 100622 · ver las 3»).
+- **Editar y borrar son de la anotación entera.** No se quita una fila de una anotación: se borra y se vuelve a anotar.
+- Se guarda **sin DDL**, como anotación de fila con la lista: `{tipo:'fila', tabla, fila, filas}` (las repetidas se colapsan, quedan ordenadas, `fila` es la primera). Una posición que no existe, filas de dos tablas o **más de 500** ⇒ `400`, sin escribir.
+
+**Medido.** `tests/reporte-varias-filas.test.ts` (en CI): colapsar y ordenar; los cinco rechazos y el tope, con su control (500 justas pasan); el nombre «3 filas · folios …» en el índice; editar y borrar enteras. `scripts/arnes-reportes-anotar.ts`: Shift + clic sobre 3 filas y Ctrl + clic sobre una 4.ª ⇒ una anotación de 4 filas; cuatro marcas «1 · 4 filas»; el iluminado con la tabla reordenada; editar cambia el texto en las cuatro; borrar las quita de las cuatro; con casillas, una de 2 filas. **Control negativo:** con el gesto de `v0.53.0`, Shift + clic no selecciona. **Rollback:** el código de `v0.53.0` lee la anotación de varias filas en su primera fila (`scripts/arnes-notas-rollback-053.ts`).
+
+### Reporte: un solo nombre, que el autor puede cambiar (#79, #80)
+
+- **`nombreReporte`** reemplaza a las dos funciones de antes (`tituloDe` en la lista, `tituloReporte` en el detalle): el mismo nombre en «Mis reportes» y su búsqueda, «Compartidos conmigo», el `<h1>` y el `<title>` del detalle, la barra, y la cabecera y el pie del PDF. **Nombre de omisión:** `<PI> · <vista> · dato del <DD-MM-AAAA>`. El título de la vista se congela desde esta versión; un reporte anterior usa el id de la vista y, sin vista, el segmento no va.
+- **El autor le pone o le cambia el nombre** con el ✎, desde el detalle y desde «Mis reportes»: `POST /reportes/<id>/renombrar` (formulario con CSRF), de 1 a 120 caracteres; vacío vuelve al de omisión. El contenido no cambia. Quien lo recibe compartido ve el nombre del autor y no lo cambia (`403`); un tercero, `404`. Evento `reporte-renombrar` con el nombre de antes y el de después.
+- El nombre del archivo descargado no cambia (`reporte-<slug>-<fecha>-<id8>`).
+- **Store de notas:** `impresion.nombre` (nula = el de omisión), por migración aditiva **sin subir `NOTAS_SCHEMA_VERSION`**; respaldo `notas.sqlite.pre-054.bak`. El comentario de la constante dice ahora la regla real: se sube cuando la versión anterior **no puede** operar el archivo migrado.
+
+**Medido.** `tests/reporte-nombre.test.ts` (en CI): las cinco superficies iguales y la búsqueda por el nombre; **falla 4 de 4 con las dos funciones de antes**. `tests/reporte-renombrar.test.ts`: el dueño renombra y cambian las cinco; vacío vuelve al de omisión; 120 caracteres pasan y 121 ⇒ `400`; `<script>` sale escapado en las cinco; la auditoría; receptor `403`, tercero `404`, sin identidad o sin CSRF `403`, y el mismo pedido con el dueño pasa. `tests/notas-store.test.ts`: el DDL textual del esquema 2 migra sin pérdida (todo idéntico en bruto salvo la columna nueva), respaldo una vez, reabrir idempotente. **`scripts/arnes-notas-rollback-053.ts`**, con el código del tag `v0.53.0` sobre el mismo archivo: 0.53 lo crea; 0.54 lo migra, renombra y anota tres filas; 0.53 lo vuelve a abrir en escritura, lo lee y escribe (crea, anota, responde, edita, comparte); 0.54 lo abre intacto — 14/14. **Control negativo:** el mismo archivo marcado en esquema 3 ⇒ 0.53 se niega a abrirlo.
+
+### Catálogo: «Cargar archivos» va en el menú del avatar (#82)
+
+El catálogo es la portada de los PI: deja de mostrar el botón suelto «Cargar archivos». La entrada vive en el **menú del avatar, junto a «Gestión»**, para quien puede usarla (admin, o quien gestiona un dominio con tipos de archivo). La ruta `/cargar` y su gate no cambian.
+
+**Medido.** `tests/catalog.test.ts` (en CI): sin el botón en el cuerpo para admin y steward, con la entrada en el avatar, sin ella para un usuario sin dominio. **Control negativo:** con el `catalog.ts` anterior fallan los dos primeros casos.
+
+### Retiro: `POST /<slug>/imprimir`
+
+La ruta de transición de 0.51.0 (`imprimir` → `reporte`), anunciada para esta versión, se retira: el handler ya no la atiende (`404`). `scripts/notas-smoke.ts` lo verifica, junto con las rutas nuevas.
+>>>>>>> 017982c (docs(054): capa de notas, CAP-239, CHANGELOG «Sin publicar» con lo que exige al operador; se retira POST /<slug>/imprimir (#75, #76, #77, #79, #80, #82))
 
 ## 0.53.2 — 2026-12-02
 
