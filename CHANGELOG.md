@@ -63,6 +63,27 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+## 0.54.1 — 2026-12-02
+
+El CSV que se baja desde una tabla se abre bien en un Excel con coma decimal: los números ya no salen con punto.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.54.0 no exige restaurar nada.
+2. **Cambia lo que bajan los usuarios:** en el CSV del navegador, las columnas `int_0` llegan redondeadas como se ven en pantalla, y los demás números con coma decimal. El CSV de delivery (`render-csv-piece`) no cambia.
+3. **La herramienta de anillos** es la de 0.54.1 (`vergis-ops exec rollout tool 0.54.1`), como siempre; no cambió desde 0.54.0.
+4. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** medido con tests en CI; el archivo no se abrió en un Excel real.
+
+### CSV del navegador: coma decimal, y las columnas `int_0` redondeadas como en pantalla (#87, PR #88)
+
+El CSV de la tabla usa `;` como separador porque Excel en configuración regional es-CL usa la coma como separador decimal, pero escribía los números crudos con punto (`1234567.891`). Para esa planilla el punto separa miles: la celda queda como texto o se lee como otra cifra. Se volvía visible en cuanto un PI tenía montos fraccionarios, aunque la columna se declarara `int_0` y en pantalla se viera entera.
+
+`vtCsvNum` (pura, viaja con el runtime de tabla) escribe cada número con coma decimal y sin separador de miles; con `format: int_0` lo redondea con la misma regla que la pantalla (`Math.round`). Un string entero de driver (BIGINT) va tal cual, sin pasar por `Number`. Su salida va directo a la celda, sin la neutralización de fórmulas: un negativo con coma (`-1234,5`) no es un `Number` y recibiría el prefijo `'`. Fechas y textos, como antes.
+
+**Medido.** `tests/table-export.test.ts` (en CI): coma decimal, redondeo `int_0` (también `-0,4` → `0`), BIGINT como string, lo no numérico sigue por `vtCsvCell`, el negativo sin prefijo y que la función viaja en el runtime. Los goldens de la tabla interactiva se recalcularon: diferenciado el runtime de `main` contra la rama, lo único distinto es `vtCsvNum` y la línea de `vtCsv` que la usa. **Sin corroborar en un Excel real.**
+
 ## 0.54.0 — 2026-12-02
 
 El reporte se lee como parte de la plataforma: lleva la barra superior, sus **anotaciones se ven junto a lo que anotan** (también una sobre varias filas), tiene **un solo nombre**, que su autor puede cambiar, y su PDF es un documento con cabecera y pie.
