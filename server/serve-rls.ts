@@ -202,7 +202,7 @@ import { readOnlyRoleOf, resolvePins, type PinsParam } from './pinned-filters'
 import { indexHtml as renderCatalog } from './catalog'
 import { createNovedadesHandler } from './novedades'
 import { createPiConfig, type PiConfigHandler } from './pi-config'
-import { createNotas, paramsRenderCongelado, type CongeladoPi, type NotasHandler } from './notas'
+import { createNotas, paramsRenderCongelado, conThemeDelPi, type CongeladoPi, type NotasHandler } from './notas'
 import { purgarRetencion, PURGA_INTERVALO_MS } from './notas-settings'
 import type { MirandaHandler } from './miranda'
 import { checkDeploymentConfig, reportDeploymentConfig, configCheckMode } from './deployment-check'
@@ -1558,6 +1558,11 @@ try {
         piName: r.name,
         title: String(spec.identity?.display_name ?? r.name),
         page: pageParam,
+        // 0.54.0 · El título de la vista (nombre del reporte, #79) y el theme del PI (el reporte se ve
+        // como el PI que lo produjo, #76). Contenido del congelado, no esquema: los anteriores no los traen.
+        ...(out.presentation?.pageTitle ? { pageTitle: out.presentation.pageTitle } : {}),
+        ...(out.presentation?.theme ? { theme: out.presentation.theme } : {}),
+        ...(out.presentation?.palette ? { palette: out.presentation.palette } : {}),
         ctx,
         watermark: out.freshness?.watermark,
         specVersion,
@@ -1569,7 +1574,11 @@ try {
     // documento, no una vista. Navegar desde él a dato de hoy rompería la promesa de que lo que se ve es lo que se vio.
     renderCongelado: async (frozen, opts) => {
       // Sin drills, con su fecha del dato como corte y, para el PDF del reporte (CAP-237), en papel.
-      const out = (await renderHtmlPiece.execute(paramsRenderCongelado(frozen, opts), { agent: 'vergis-notas' })) as { html?: string }
+      // CAP-239 · El reporte se ve con el theme del PI que lo produjo: el congelado lo trae desde 0.54.0;
+      // uno anterior toma el que HOY resuelve el PI, y si el PI ya no existe, el default. La barra de la
+      // vista de trabajo lleva la marca VIVA de la instancia, igual que un PI.
+      const conTheme = conThemeDelPi(frozen, frozen.theme ? undefined : resolvePi(frozen.piSlug)?.spec)
+      const out = (await renderHtmlPiece.execute(paramsRenderCongelado(conTheme, { ...opts, marca: brandVivo }), { agent: 'vergis-notas' })) as { html?: string }
       return out.html ?? ''
     },
     // El mismo sidecar y el mismo `config.pdf` que `/<slug>/pdf`: sin `VERGIS_PDF_SERVICE_URL` no hay

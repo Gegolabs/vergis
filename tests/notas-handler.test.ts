@@ -111,7 +111,11 @@ describe('comentarios y anotaciones · handler', () => {
           resolved: ROBLE,
         }
       },
-      renderCongelado: async (f) => `<div id="congelado">${f.resolved.rows?.length ?? 0} fila(s)</div>`,
+      // Render falso que respeta el contrato del modo reporte: identificación arriba, el cuerpo, y lo que
+      // la vista manda al final (anotaciones y scripts).
+      renderCongelado: async (f, o) =>
+        `<title>${o?.reporte?.nombre ?? ''}</title>${o?.reporte?.identificacion ?? ''}${o?.reporte?.antesDelCuerpo ?? ''}` +
+        `<div id="congelado">${f.resolved.rows?.length ?? 0} fila(s)</div>${o?.reporte?.tail ?? ''}`,
       avatarFor: async () => '<div class="avm"></div>',
       audit: (e) => audit.push(e),
       secret: SECRET,
@@ -154,12 +158,13 @@ describe('comentarios y anotaciones · handler', () => {
     expect(audit.some((e) => e.type === 'reporte-crear')).toBe(true)
   })
 
-  it('la ruta vieja POST /<slug>/imprimir responde lo mismo que /reporte durante 0.51.x', async () => {
-    const res = await post('/pi-16/imprimir', 'ana@x.com', { page: 'principal' })
-    expect(res.statusCode).toBe(200)
-    const j = JSON.parse(res.body) as { id: string; url: string }
-    expect(j.url).toBe(`/reportes/${j.id}`)
-    expect((await store.getImpresion(j.id))?.explicita).toBe(true)
+  it('la ruta vieja POST /<slug>/imprimir se retiró en 0.54.0: el handler no la atiende y no crea nada', async () => {
+    const res = mockRes()
+    const atendida = await h.tryHandle(mockReq('POST', '/pi-16/imprimir', 'ana@x.com', { _csrf: csrf('ana@x.com'), page: 'principal' }), res as never)
+    expect(atendida).toBe(false)
+    expect(await store.listImpresiones('ana@x.com')).toHaveLength(0)
+    // Control: `/reporte` sí.
+    expect((await post('/pi-16/reporte', 'ana@x.com', { page: 'principal' })).statusCode).toBe(200)
   })
 
   it('dos «Crear reporte» de la misma vista son dos reportes', async () => {
@@ -188,7 +193,7 @@ describe('comentarios y anotaciones · handler', () => {
     ])
     const vista = await get(`/reportes/${r.id}`, 'ana@x.com')
     expect(vista.statusCode).toBe(200)
-    expect(vista.body).toContain('Reporte de Folios · dato del 2026-11-30')
+    expect(vista.body).toContain('Folios · principal · dato del 30-11-2026')
     expect(vista.body).toContain('>Anotar el reporte completo</button>')
     expect(vista.body).toContain('el 762')
   })
@@ -370,11 +375,12 @@ describe('comentarios y anotaciones · handler', () => {
         ['agregado', { tipo: 'agregado', tabla: 0, campo: 'monto' }],
         ['agregado', { tipo: 'agregado', kpi: 0 }],
       ])
+      // La vista nombra lo anotado (índice y globo, #75).
       const vista = (await get(`/reportes/${r.id}`, 'ana@x.com')).body
-      expect(vista).toContain('sobre la fila 2 · 762')
-      expect(vista).toContain('sobre Monto de la fila 2 · 762')
-      expect(vista).toContain('sobre el total de Monto')
-      expect(vista).toContain('sobre el indicador Ventas')
+      expect(vista).toContain('Fila · folio 762')
+      expect(vista).toContain('Monto de la fila · folio 762')
+      expect(vista).toContain('Total de Monto')
+      expect(vista).toContain('Indicador «Ventas»')
     })
 
     it('un objetivo que el reporte no tiene se rechaza con 400, y no se escribe nada (control: el válido pasa)', async () => {
@@ -407,7 +413,7 @@ describe('comentarios y anotaciones · handler', () => {
         identityOf: (hd) => ({ user: (hd as Record<string, string>)['x-test-user'] }),
         canOpenPi: async () => true,
         congelar: async () => { throw new Error('no se congela al mirar') },
-        renderCongelado: async (f) => { renders.push(f.resolved); return '<div id="congelado"></div>' },
+        renderCongelado: async (f, o) => { renders.push(f.resolved); return `${o?.reporte?.antesDelCuerpo ?? ''}<div id="congelado"></div>${o?.reporte?.tail ?? ''}` },
         avatarFor: async () => '',
         audit: () => {},
         secret: SECRET,
@@ -421,16 +427,11 @@ describe('comentarios y anotaciones · handler', () => {
       expect(JSON.parse((await store.getImpresion(r.id))!.frozenJson).resolved.elements[1].rows[0]).not.toHaveProperty('__fila')
       const cfg = JSON.parse(/<script type="application\/json" id="reporte-gesto">([\s\S]*?)<\/script>/.exec(res.body)![1])
       expect(cfg.url).toBe(`/reportes/${r.id}/anotaciones`)
-      expect(cfg.tablas[0].anotadas).toEqual([1])
+      // Cada anotación viaja con su objetivo ya leído: el gesto pone la marca en su fila.
+      expect(cfg.notas.map((n: { obj: unknown }) => n.obj)).toEqual([{ tipo: 'fila', tabla: 0, fila: 1 }])
       expect(cfg.tablas[0].campos.map((c: { field: string }) => c.field)).toEqual(['folio', 'monto'])
-      expect(res.body).toContain('haz clic sobre él en el reporte')
-      // La anotación general es el gesto primero y siempre a la vista; la de la selección aparece
-      // oculta hasta que se elige algo (la conducta la mide el arnés en el navegador).
-      const general = res.body.indexOf('<button class="add" id="anotar-reporte"')
-      const seleccion = res.body.indexOf('<button class="add" id="anotar-seleccion" hidden>')
-      expect(general).toBeGreaterThan(-1)
-      expect(seleccion).toBeGreaterThan(general)
-      expect(res.body).toContain('>Anotar el reporte completo</button>')
+      // «Anotar el reporte completo» está en la franja de arriba, siempre a la vista.
+      expect(res.body).toMatch(/<section class="reporte-franja"[^>]*>[\s\S]*>Anotar el reporte completo<\/button>/)
     })
   })
 

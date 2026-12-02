@@ -167,3 +167,19 @@ describe('multi-vista · render por vista + drill-through', () => {
     expect(calls.length).toBe(0) // no se vuelca data sin contexto
   })
 })
+
+// 0.54.0 · Lo que un reporte congela para nombrarse (#79) y verse como su PI (#76): el título de la vista
+// activa y el theme/paleta con que se presentó la corrida.
+describe('multi-vista · presentación de la corrida (0.54.0)', () => {
+  it('expone el título de la vista activa y la paleta resuelta', async () => {
+    const { out } = await render(MULTI_YAML, { page: 'detalle', ctx: { socio: 'A' } })
+    expect(out.presentation?.pageTitle).toBe('Detalle')
+    expect(out.presentation?.palette).toBe('blanco')
+  })
+
+  it('el theme declarado por el render html del spec viaja tal cual', async () => {
+    const { out } = await render(MULTI_YAML.replace('{ format: html, target: web }', '{ format: html, target: web, theme: roble }'))
+    expect(out.presentation?.pageTitle).toBe('Clientes')
+    expect(out.presentation?.theme).toBe('roble')
+  })
+})

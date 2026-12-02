@@ -161,7 +161,7 @@ ok(pdf.headers.get('content-type') === 'application/pdf', 'content-type applicat
 ok(pdf.bytes.subarray(0, 5).toString() === '%PDF-', `es un PDF (${pdf.bytes.length} bytes)`)
 ok(/filename="reporte-pi-16-2026-11-30-[0-9a-f]{8}\.pdf"/.test(pdf.headers.get('content-disposition') ?? ''), `nombre: ${pdf.headers.get('content-disposition')}`)
 const txt = textoPdf(pdf.bytes, 'reporte.pdf')
-ok(/Reporte de Folios · dato del 2026-11-30 · creado por ana@x\.com el \d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(txt), 'la cabecera dice reporte, PI, dato, dueño y fecha')
+ok(/Folios · principal · dato del 30-11-2026 · creado por ana@x\.com el \d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(txt), 'la cabecera dice reporte, PI, dato, dueño y fecha')
 ok(['F-761', 'F-762', 'F-763'].every((f) => txt.includes(f)), 'trae las tres filas congeladas')
 ok(!txt.includes('F-999'), 'no trae el dato vivo cambiado después')
 ok(!txt.includes('ANOTACION-PRIVADA'), 'no trae las anotaciones')

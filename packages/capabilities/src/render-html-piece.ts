@@ -30,7 +30,7 @@ import type {
 export const renderHtmlPiece: Capability = {
   name: 'render-html-piece',
   async execute(params: unknown): Promise<unknown> {
-    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav, pinned, pinOwner, topbar } = (params ?? {}) as RenderParams
+    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav, pinned, pinOwner, topbar, reporte } = (params ?? {}) as RenderParams
     if (!piece) throw new Error('render-html-piece: falta el árbol de pieza (piece)')
     const theme = getTheme(themeName)
     // PAPEL (#65 · D6): en modo print manda la paleta declarada por el theme, ANTES de resolver los
@@ -83,14 +83,20 @@ export const renderHtmlPiece: Capability = {
             organizacion: topbar.organizacion,
             titulo: meta?.code ? `${meta.code} · ${title ?? ''}` : (title ?? 'Vergis'),
             tituloHref: topbar.inicioUrl,
-            vista: pages?.items.find((p) => p.id === pages.active)?.title,
-            bandeja: renderTopBarTray(),
+            // CAP-239 · En un reporte la vista es «Reportes › <nombre>» y la bandeja abre en sus anotaciones.
+            vista: reporte ? `Reportes › ${reporte.nombre}` : pages?.items.find((p) => p.id === pages.active)?.title,
+            bandeja: renderTopBarTray(reporte ? (reporte.anotaciones?.total ?? 0) : undefined),
             avatar: topbar.avatar,
             pagePad: theme.pagePad ?? 20,
           })
         : ''
     const headerNav = renderHeaderNav(back ?? [], pages, carry, flt, !!print, !!topbarHtml)
     let body = headerNav + contextStrip + chips + nav + (await renderNode(piece, opts))
+    // CAP-239 · MODO REPORTE. En pantalla: la identificación y la franja del reporte completo van entre la
+    // barra y el cuerpo, y el cuerpo queda en `.reporte-cuerpo` (donde viven las marcas de anotación). En
+    // papel: la cabecera de documento va primero. Fuera de modo reporte, nada de esto existe.
+    if (reporte && !print) body = (reporte.identificacion ?? '') + (reporte.antesDelCuerpo ?? '') + `<div class="reporte-cuerpo imp-cuerpo">${body}</div>`
+    if (reporte && print && reporte.papel) body = reporte.papel.cabecera + body
     const hasTable = signals.interactiveTable
     // BANDEJA COMÚN (un solo shell por documento) — contenido UNIVERSAL a TODO PI: Apariencia (Theme),
     // los tabs Controles·Vistas·Config y el pie de versión. El shell NO se gatea por maquinaria: una
@@ -138,6 +144,7 @@ export const renderHtmlPiece: Capability = {
           hasMagnitude: signals.magnitude,
           pdfHref,
           tabEnBarra: !!topbarHtml,
+          ...(reporte ? { reporte: { panel: reporte.anotaciones?.panel ?? '' } } : {}),
         }) + body
       if (interactive) tail += renderInteractiveScript(interactive)
     }
@@ -175,6 +182,9 @@ export const renderHtmlPiece: Capability = {
     if (hasChart) css += CHART_HOVER_CSS
     if (print) css += PRINT_TRUNC_CSS
     if (print && signals.printTable) css += PAPEL_TABLA_CSS
+    // CAP-239 · Un reporte no lleva la cabecera del theme (`documento` en `wrap`): en pantalla manda la barra
+    // con la identificación del reporte; en papel, la cabecera de documento y el pie con la página.
+    if (reporte) css += REPORTE_CSS + (print ? reportePapelCss(reporte.papel?.pie) : REPORTE_PANTALLA_CSS + (reporte.css ?? ''))
     if (css) body = `<style>${css}</style>` + body
     // El runtime de la tabla (orden/filtro/búsqueda/agrupar/drill) al final: se autoarranca por `.vtable`.
     // #441 · con alguna columna `tones` va la variante que los conoce; #451 · ídem con alguna tabla que
@@ -193,8 +203,38 @@ export const renderHtmlPiece: Capability = {
         `<script>${NOTAS_RUNTIME_SOURCE}</script>`
     }
     if (hasChart) tail += `<script>${CHART_HOVER_SOURCE}</script>`
-    return { html: theme.wrap({ title: title ?? 'Vergis', body: body + tail, meta, palette: effPalette, ...(topbarHtml ? { topbar: topbarHtml } : {}) }) }
+    if (reporte && !print && reporte.tail) tail += reporte.tail
+    // El `<title>` de un reporte es su nombre (#79): el mismo de la lista, la barra y el PDF.
+    const docTitle = reporte ? reporte.nombre : (title ?? 'Vergis')
+    return { html: theme.wrap({ title: docTitle, body: body + tail, meta, palette: effPalette, ...(topbarHtml ? { topbar: topbarHtml } : {}), ...(reporte ? { documento: true } : {}) }) }
   },
+}
+
+/** CAP-239 · Hoja común del modo reporte (pantalla y papel): la cabecera de documento del papel. */
+const REPORTE_CSS = `
+.reporte-doc-cab{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;margin:0 0 12px;padding:0 0 8px;border-bottom:1px solid #1f2937;font-size:11px;color:#475569}
+.reporte-doc-cab h1{font-size:17px;line-height:1.2;margin:0 0 3px;color:#1f2937}
+.reporte-doc-cab .rdc-der{text-align:right;line-height:1.45;white-space:nowrap}
+.reporte-doc-cab .rdc-der strong{color:#1f2937}
+`
+
+/** CAP-239 · Pantalla de un reporte: el tab «Anotaciones» de su bandeja (la hoja común no lo conoce). */
+const REPORTE_PANTALLA_CSS = `
+#vergis-tt-anotaciones:checked~.tray-tabs .tt-anotaciones{color:var(--green,#2563eb);border-bottom-color:var(--green,#2563eb);font-weight:600}
+#vergis-tt-anotaciones:checked~.tray-panel-anotaciones{display:block}
+.vtop-tray-notas{color:var(--green,var(--accent,#2563eb));border-color:var(--green,var(--accent,#2563eb))}.vtop-nanot{font-weight:700;font-size:12px}
+`
+
+/**
+ * El pie de cada hoja del PDF de un reporte: su nombre y la fecha del dato a la izquierda, «Página N de
+ * M» a la derecha (cajas de margen de `@page`, que el sidecar WeasyPrint sabe dibujar). El texto va como
+ * cadena CSS escapada: comillas, barras y `<` no pueden cerrar ni la cadena ni el `<style>`.
+ */
+export function reportePapelCss(pie?: string): string {
+  const cadena = (t: string): string =>
+    '"' + t.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]+/g, ' ').replace(/</g, '\\3c ') + '"'
+  const izq = pie ? `@bottom-left{content:${cadena(pie)};font-size:8pt;color:#64748b}` : ''
+  return `@page{${izq}@bottom-right{content:"Página " counter(page) " de " counter(pages);font-size:8pt;color:#64748b}}`
 }
 
 /** CSS de la barra de navegación de vistas (PI multi-vista). Variables del theme con fallback claro. */
@@ -1028,6 +1068,11 @@ function renderTrayShell(o: {
   pdfHref?: string
   /** CAP-238 · La lengüeta vive en la barra superior: el shell no emite la uña fija del borde. */
   tabEnBarra: boolean
+  /**
+   * CAP-239 · Bandeja de un REPORTE: tres tabs —Anotaciones (abierto por defecto), Controles y Config—.
+   * Sin Vista ni Comentarios: guardar vistas, sacar copias y comentar son del PI vivo.
+   */
+  reporte?: { panel: string }
 }): string {
   const palettes = o.palettes
   const active = o.activePalette || (palettes && palettes[0]?.id) || ''
@@ -1094,6 +1139,29 @@ function renderTrayShell(o: {
       `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 4.5h12M2 8h12M2 11.5h12"/><circle cx="6" cy="4.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1.7" fill="currentColor" stroke="none"/><circle cx="5" cy="11.5" r="1.7" fill="currentColor" stroke="none"/></svg>` +
       `<span class="faceta-count" id="vergis-count"></span>` +
       `</label>`
+  const configBody = `${appearance}${magnitud}${appearance || magnitud ? '' : '<div class="tray-empty">Este PI no tiene opciones de apariencia.</div>'}`
+  if (o.reporte) {
+    return (
+      `<input type="checkbox" id="vergis-tray-toggle" class="tray-toggle" hidden onchange="try{localStorage.setItem('vergis:tray:'+location.pathname,this.checked?'1':'0')}catch(e){}">` +
+      unaFija +
+      `<aside class="tray" id="vergis-filters" role="dialog" aria-label="Bandeja del reporte">` +
+      `<div class="tray-head"><strong>Reporte</strong><label for="vergis-tray-toggle" class="tray-close" title="Cerrar">✕</label></div>` +
+      `<input type="radio" name="vergis-traytab" id="vergis-tt-anotaciones" class="tray-tabin" checked hidden>` +
+      `<input type="radio" name="vergis-traytab" id="vergis-tt-controles" class="tray-tabin" hidden>` +
+      `<input type="radio" name="vergis-traytab" id="vergis-tt-config" class="tray-tabin" hidden>` +
+      `<div class="tray-tabs">` +
+      `<label for="vergis-tt-anotaciones" class="tray-tablabel tt-anotaciones">Anotaciones</label>` +
+      `<label for="vergis-tt-controles" class="tray-tablabel tt-controles">Controles</label>` +
+      `<label for="vergis-tt-config" class="tray-tablabel tt-config">Config</label>` +
+      `</div>` +
+      `<div class="tray-panel tray-panel-anotaciones">${o.reporte.panel}</div>` +
+      `<div class="tray-panel tray-panel-controles"><div class="tray-sections">${o.controlesHasMachinery ? o.controles : '<div class="tray-empty">Este reporte no tiene controles.</div>'}</div></div>` +
+      `<div class="tray-panel tray-panel-config">${configBody}</div>` +
+      footer +
+      `</aside>` +
+      restore
+    )
+  }
   return (
     // El colapso se PERSISTE (por reporte) al cambiar: sin esto, cada POST→redirect→GET lo resetea.
     `<input type="checkbox" id="vergis-tray-toggle" class="tray-toggle" hidden onchange="try{localStorage.setItem('vergis:tray:'+location.pathname,this.checked?'1':'0')}catch(e){}">` +

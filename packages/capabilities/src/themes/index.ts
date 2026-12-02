@@ -65,8 +65,10 @@ export interface Theme {
    *  `controls` (opcional) es el disparador de interacción (Faceta), ubicado en el header.
    *  `palette` (opcional) fija la paleta inicial del theme (default-theme por tipo de PI).
    *  `topbar` (opcional, CAP-238) es la barra superior de la plataforma, ya renderizada: presente, el
-   *  theme la pone primera y saca de su cabecera la marca y el título (quedan en la barra). */
-  wrap(args: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string; topbar?: string }): string
+   *  theme la pone primera y saca de su cabecera la marca y el título (quedan en la barra).
+   *  `documento` (opcional, CAP-239) = la página es un REPORTE congelado: el theme no dibuja su cabecera
+   *  (ni marca, ni título, ni corte as-of); la identificación del reporte la compone el render. */
+  wrap(args: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string; topbar?: string; documento?: boolean }): string
 }
 
 import { defaultTheme } from './default'

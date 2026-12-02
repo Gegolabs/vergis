@@ -421,7 +421,7 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     }
     // REPORTES — `/reportes*` (y `/impresiones*`, que redirige 301). No va tras el gate `ready`:
     // `/reportes` no sirve dato gobernado — sirve dato YA congelado bajo la RLS de quien creó el
-    // reporte. Las rutas por-PI (`/<slug>/{reporte,imprimir,notas,comentarios}`) van más abajo.
+    // reporte. Las rutas por-PI (`/<slug>/{reporte,notas,comentarios}`) van más abajo.
     const notas = deps.getNotas?.() ?? null
     const esReportes = url === '/reportes' || url.startsWith('/reportes/') || url === '/impresiones' || url.startsWith('/impresiones/')
     if (notas && esReportes) {
@@ -493,7 +493,8 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     }
     // Rutas ATADAS A UN PI (crear reporte, hilo del PI, el 410 de la anotación retirada): necesitan el
     // PI descubierto (por eso van tras el gate `ready`).
-    const notasPiMatch = url.match(/^\/([^/]+)\/(?:reporte|imprimir|notas|comentarios(?:\/[^/]+\/(?:editar|borrar))?)$/)
+    // `/<slug>/imprimir` (el nombre de 0.51–0.53) se retiró en 0.54.0: ya no es de esta familia.
+    const notasPiMatch = url.match(/^\/([^/]+)\/(?:reporte|notas|comentarios(?:\/[^/]+\/(?:editar|borrar))?)$/)
     if (notas && notasPiMatch && !esDeOtraFamilia(notasPiMatch[1])) {
       if (gestionVedada()) return
       if (mutacionSinControl(req, res)) return

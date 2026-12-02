@@ -117,6 +117,9 @@ describe('recarga en caliente', () => {
     // El avatar de la barra es el MISMO menú del catálogo (una sola definición).
     expect(SERVE).toMatch(/async function topbarFor\([\s\S]{0,400}await avatarDeIdentidad\(email\)/)
     expect(SERVE).toMatch(/\{ brand: brandVivo, avatar \}/)
+    // CAP-239 · La vista de un reporte lleva la misma marca viva y el mismo menú del avatar.
+    expect(SERVE).toMatch(/paramsRenderCongelado\(conTheme, \{ \.\.\.opts, marca: brandVivo \}\)/)
+    expect(SERVE).toMatch(/avatarFor: \(email\) => avatarDeIdentidad\(email\)/)
   })
 
   it('el chequeo de despliegue nombra un `VERGIS_BRAND` que apunta a un archivo que no está', () => {

@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto'
+import { copyFileSync, existsSync } from 'node:fs'
 import {
   openSqliteDb,
   persistSqliteDb,
@@ -66,6 +67,11 @@ export interface Impresion {
   explicita: boolean
   /** Congelado completo: árbol resuelto + título + tema + comentarios visibles. */
   frozenJson: string
+  /**
+   * Nombre propio que le puso su dueño (#80, desde 0.54.0). Ausente ⇒ rige el nombre de omisión. Es
+   * lo único del reporte que cambia después de crearlo: el contenido sigue inmutable.
+   */
+  nombre?: string
 }
 
 export interface Nota {
@@ -161,6 +167,11 @@ export interface NotasStore {
   listCompartidasCon(email: string): Promise<{ impresion: Impresion; comparticion: Comparticion }[]>
   /** Borra la impresión en cascada (notas + comparticiones + entregas). */
   borrarImpresion(id: string): Promise<void>
+  /**
+   * Pone o cambia el nombre propio del reporte — SOLO su dueño (otro ⇒ NotasConflict). `null` o vacío
+   * lo devuelve al nombre de omisión. No toca el congelado ni la actividad del reporte.
+   */
+  renombrarReporte(id: string, owner: string, nombre: string | null): Promise<Impresion>
   crearNota(input: CrearNotaInput): Promise<Nota>
   getNota(id: string): Promise<Nota | null>
   /** Notas de una impresión (raíces y respuestas, en orden de creación). */
@@ -292,8 +303,20 @@ const INDEXES = [
 ]
 
 /**
- * Versión del esquema de este store, escrita como `PRAGMA user_version`. Toda migración que altere el
- * esquema la incrementa EN EL MISMO COMMIT; abrir un archivo con una versión mayor se niega.
+ * Columnas que 0.54.0 suma a `impresion`. Migración ADITIVA (nullable, sin default): la versión anterior
+ * lee `impresion` con `SELECT *` y toma solo las columnas que conoce, e inserta con la lista de columnas
+ * explícita, así que opera el archivo migrado sin saber que existe la columna.
+ */
+const IMPRESION_COLUMNAS_054: readonly [string, string][] = [['nombre', 'nombre TEXT']]
+
+/**
+ * Versión del esquema de este store, escrita como `PRAGMA user_version`. **Se sube cuando la versión
+ * anterior del Producto ya no puede operar el archivo migrado** (leerlo y escribirlo sin corromperlo),
+ * y en el MISMO commit que la migración; abrir un archivo con una versión mayor se niega
+ * (`SqliteSchemaTooNewError`). Una migración aditiva que la versión anterior opera bien NO la sube —
+ * subirla negaría el rollback por anillos y obligaría a restaurar el respaldo, perdiendo lo escrito
+ * después. Así entró `impresion.nombre` en 0.54.0 sin subirla, con el rollback a 0.53 medido por
+ * `scripts/arnes-notas-rollback-053.ts` (el código del tag `v0.53.0` operando el archivo migrado).
  */
 export const NOTAS_SCHEMA_VERSION = 2
 
@@ -333,6 +356,7 @@ export class SqliteNotasStore implements NotasStore {
     db.run(COMPARTICION_DDL)
     db.run(ENTREGA_DDL)
     migrarNotaV2(db)
+    migrarImpresion054(db, file, control)
     for (const ix of INDEXES) db.run(ix)
     return db
   }
@@ -413,6 +437,16 @@ export class SqliteNotasStore implements NotasStore {
         revocadaAt: r['c_revocada_at'] == null ? undefined : String(r['c_revocada_at']),
       },
     }))
+  }
+
+  async renombrarReporte(id: string, owner: string, nombre: string | null): Promise<Impresion> {
+    const imp = await this.getImpresion(id)
+    if (!imp) throw new NotasConflict('El reporte no existe.')
+    if (imp.owner !== normalizar(owner)) throw new NotasConflict('Solo el dueño del reporte puede cambiarle el nombre.')
+    const limpio = (nombre ?? '').trim()
+    this.db.run(`UPDATE impresion SET nombre = ? WHERE id = ?`, [limpio || null, id])
+    this.persist()
+    return { ...imp, nombre: limpio || undefined }
   }
 
   async borrarImpresion(id: string): Promise<void> {
@@ -646,6 +680,7 @@ function impresionRow(r: Record<string, unknown>): Impresion {
     substrateHash: String(r['substrate_hash']),
     explicita: Number(r['explicita']) === 1,
     frozenJson: String(r['frozen_json']),
+    ...(r['nombre'] == null || r['nombre'] === '' ? {} : { nombre: String(r['nombre']) }),
   }
 }
 
@@ -689,6 +724,25 @@ function migrarNotaV2(db: SqlDb): void {
   db.run(`UPDATE nota SET legado = 1 WHERE especie = 'comentario' AND pi_slug IS NULL AND legado = 0`)
   db.run(`DROP INDEX IF EXISTS idx_impresion_substrate`)
   db.run(`DROP INDEX IF EXISTS idx_nota_entidad`)
+}
+
+/**
+ * Migración de 0.54.0 (idempotente): suma `impresion.nombre`. NO sube `NOTAS_SCHEMA_VERSION` (ver su
+ * comentario). Como el cinturón de `sqlite.ts` solo respalda cuando el esquema sube, este paso deja su
+ * propio respaldo, `<archivo>.pre-054.bak`, UNA vez y antes del `ALTER`: es el archivo exacto de antes
+ * para el operador que lo quiera, no el camino de vuelta (volver a 0.53 no lo necesita). En memoria y
+ * con un handle de lectura no hay respaldo: no hay archivo que adoptar.
+ */
+function migrarImpresion054(db: SqlDb, file: string | null, control: SqliteControlOptions): void {
+  const res = db.exec(`PRAGMA table_info(impresion)`)
+  const cols = new Set((res[0]?.values ?? []).map((v) => String(v[1])))
+  const faltan = IMPRESION_COLUMNAS_054.filter(([nombre]) => !cols.has(nombre))
+  if (!faltan.length) return
+  if (file && (control.mode ?? 'write') === 'write' && (control.backupOnUpgrade ?? true) && existsSync(file)) {
+    const bak = `${file}.pre-054.bak`
+    if (!existsSync(bak)) copyFileSync(file, bak)
+  }
+  for (const [, def] of faltan) db.run(`ALTER TABLE impresion ADD COLUMN ${def}`)
 }
 
 function comparticionRow(r: Record<string, unknown>): Comparticion {

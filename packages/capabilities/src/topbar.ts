@@ -116,8 +116,19 @@ export function renderTopBar(v: TopbarView): string {
   )
 }
 
-/** Botón de la bandeja en la barra: el mismo `label` del interruptor CSS de siempre. */
-export function renderTopBarTray(): string {
+/**
+ * Botón de la bandeja en la barra: el mismo `label` del interruptor CSS de siempre. En un reporte
+ * (CAP-239) la bandeja abre en sus anotaciones, y el botón lo dice: «Anotaciones N».
+ */
+export function renderTopBarTray(anotaciones?: number): string {
+  if (anotaciones !== undefined) {
+    return (
+      `<label for="vergis-tray-toggle" class="vtop-tray vtop-tray-notas" title="Anotaciones y bandeja" aria-label="Abrir las anotaciones">` +
+      `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>` +
+      `<span class="vtop-tray-txt">Anotaciones</span><span class="vtop-nanot">${Math.max(0, Math.trunc(anotaciones))}</span><span class="faceta-count" id="vergis-count"></span>` +
+      `</label>`
+    )
+  }
   return (
     `<label for="vergis-tray-toggle" class="vtop-tray" title="Bandeja" aria-label="Abrir la bandeja">` +
     `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 4.5h12M2 8h12M2 11.5h12"/><circle cx="6" cy="4.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1.7" fill="currentColor" stroke="none"/><circle cx="5" cy="11.5" r="1.7" fill="currentColor" stroke="none"/></svg>` +

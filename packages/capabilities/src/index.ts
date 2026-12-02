@@ -38,7 +38,7 @@ export { ESCALONES_PAPEL, PAPEL_ANCHO_UTIL_PX, planPapel, partirColumnas, largos
 export type { PlanPapel, EscalonPapel, ColumnaPapel } from './papel-tabla'
 export { MAGNITUDE_CSS } from './piece-css'
 export { renderCsvPiece } from './render-csv-piece'
-export type { ResolvedNode, TableColumn, TableGroupDecl, ChartSort, FilterResolved, PagesNav } from './piece-types'
+export type { ResolvedNode, TableColumn, TableGroupDecl, ChartSort, FilterResolved, PagesNav, ReporteDocumento } from './piece-types'
 export { renderNotasCrearReporte, renderNotasComentariosPanel, renderNotasBadge, llaveCanonicaDeFila, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'
 export { renderTopBar, renderTopBarTray, TOPBAR_CSS, CATALOGO_HREF, BRAND_SIDES } from './topbar'
 export type { BrandMark, BrandSide, InstanceBrand, TopbarParams, TopbarView } from './topbar'

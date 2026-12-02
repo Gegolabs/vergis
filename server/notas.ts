@@ -4,7 +4,6 @@
  *
  * Rutas:
  *   POST `/<slug>/reporte`                       «Crear reporte»: congela la vista actual
- *   POST `/<slug>/imprimir`                      igual que `/reporte` durante 0.51.x, 0.52.x y 0.53.x; se retira en 0.54.0
  *   POST `/<slug>/notas`                         410: en el PI se comenta; se anota en un reporte
  *   GET  `/<slug>/comentarios`                   el hilo del PI
  *   POST `/<slug>/comentarios`                   comenta el PI (o responde con `parentId`)
@@ -14,7 +13,9 @@
  *   GET  `/reportes/<id>/pdf`                    el reporte en PDF, desde el congelado (solo con el sidecar)
  *   GET  `/reportes/<id>/csv[?tabla=t<k>]`       una tabla del congelado en CSV (por defecto, la primera)
  *   POST `/reportes/<id>/anotaciones`            anota (o responde) sobre el reporte
+ *   POST `/reportes/<id>/anotaciones/<nid>/editar|borrar` el autor edita o borra su anotación (entera)
  *   POST `/reportes/<id>/compartir` · `/revocar` · `/borrar`
+ *   POST `/reportes/<id>/renombrar`              el dueño le pone o le cambia el nombre (vacío = el de omisión)
  *   *    `/impresiones` y `/impresiones/<id>/…`  301 a su par bajo `/reportes`
  *
  * Las reglas que gobiernan este archivo:
@@ -42,13 +43,28 @@ import {
   type Impresion,
   type Nota,
   type NotaObjetivoTipo,
+  type ReporteDocumento,
+  type InstanceBrand,
 } from '@vergis/capabilities'
-import type { MiraSpec, ResolvedNode } from '@vergis/mira'
+import { resolveTheme, type MiraSpec, type ResolvedNode } from '@vergis/mira'
 import type { LogEventInput } from '@vergis/botler'
 import { page, shellNav, send, redirect, readForm, requireCsrf, csrfFactory, CsrfError } from './ui'
 import { readJsonBody, fail } from './http-util'
 import { contentDisposition, PdfUnavailableError } from './pdf'
-import { indexarCongelado, validarObjetivo, describirObjetivo, filasAnotadas, mapaDelCongelado, ObjetivoInvalido, GESTO_REPORTE_SOURCE } from './reporte-objetivo'
+import {
+  indexarCongelado,
+  validarObjetivo,
+  describirObjetivo,
+  mapaDelCongelado,
+  objetivoDe,
+  filasDelObjetivo,
+  rotuloObjetivo,
+  claveDeOrden,
+  compararClaves,
+  ObjetivoInvalido,
+  GESTO_REPORTE_SOURCE,
+  type ObjetivoReporte,
+} from './reporte-objetivo'
 
 /** Lo que un render produce y un reporte congela. */
 export interface CongeladoPi {
@@ -56,7 +72,10 @@ export interface CongeladoPi {
   piName: string
   title: string
   page?: string
+  /** Título de la vista de origen (PI de varias vistas). Desde 0.54.0; un reporte anterior no lo trae. */
+  pageTitle?: string
   ctx?: Record<string, string | string[]>
+  /** Theme y paleta con que se sirvió el PI. Desde 0.54.0; sin ellos, el theme que hoy resuelva el PI. */
   theme?: string
   palette?: string
   watermark?: string
@@ -80,8 +99,12 @@ export interface NotasDeps {
     ctx: Record<string, string | string[]> | undefined,
     headers: IncomingMessage['headers'],
   ) => Promise<CongeladoPi>
-  /** Render del árbol congelado a HTML (read-only, sin controles de datos). `print` = el papel del PDF. */
-  renderCongelado: (frozen: CongeladoPi, opts?: { print?: boolean }) => Promise<string>
+  /**
+   * Render del árbol congelado a HTML: la página ENTERA (read-only, sin drills). `print` = el papel del
+   * PDF. `reporte` = el modo reporte (CAP-239): identificación, anotaciones y cabecera de documento.
+   * `avatar` y `codigo` los usa la barra de la vista de trabajo (el serving pone las marcas de la instancia).
+   */
+  renderCongelado: (frozen: CongeladoPi, opts?: RenderCongeladoOpts) => Promise<string>
   /**
    * Cliente del sidecar HTML→PDF (`server/pdf.ts`). AUSENTE = la instancia no monta el sidecar: la ruta
    * `/reportes/<id>/pdf` responde 404 y la vista no ofrece el botón, igual que en el PI.
@@ -92,6 +115,18 @@ export interface NotasDeps {
   audit: (event: LogEventInput) => void
   secret: string
   brandTitle?: string
+}
+
+/** Opciones del render de un congelado. */
+export interface RenderCongeladoOpts {
+  print?: boolean
+  reporte?: ReporteDocumento
+  /** El menú de identidad de quien mira (la barra de la vista de trabajo). */
+  avatar?: string
+  /** El código del PI (`PI-16`) para el título de la barra; sin él, el slug. */
+  codigo?: string
+  /** Las marcas de la instancia (las pone el serving). Sin ellas, la plataforma se llama «Vergis». */
+  marca?: InstanceBrand
 }
 
 export interface NotasHandler {
@@ -191,7 +226,8 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       return true
     }
     const esReportes = path === '/reportes' || path.startsWith('/reportes/')
-    const mPi = path.match(/^\/([^/]+)\/(reporte|imprimir|notas|comentarios)(?:\/([^/]+)\/(editar|borrar))?$/)
+    // `/<slug>/imprimir` (0.51.x–0.53.x) se retiró en 0.54.0: ya no se atiende acá.
+    const mPi = path.match(/^\/([^/]+)\/(reporte|notas|comentarios)(?:\/([^/]+)\/(editar|borrar))?$/)
     if (!esReportes && !mPi) return false
     if (mPi && mPi[3] && mPi[2] !== 'comentarios') return false
 
@@ -249,7 +285,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
     const pageParam = body['page'] == null || body['page'] === '' ? undefined : String(body['page'])
     const ctx = ctxDelCuerpo(body['ctx'])
 
-    if (op === 'reporte' || op === 'imprimir') {
+    if (op === 'reporte') {
       const frozen = await deps.congelar(slug, pageParam, ctx, req.headers)
       const imp = await deps.store.crearReporte({
         piSlug: slug,
@@ -310,7 +346,14 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       send(res, 200, await misReportesPage(email, token, new URL(req.url ?? '/', 'http://localhost')))
       return
     }
-    const m = path.match(/^\/reportes\/([^/]+)(?:\/(anotaciones|compartir|revocar|borrar|pdf|csv))?$/)
+    const mNota = path.match(/^\/reportes\/([^/]+)\/anotaciones\/([^/]+)\/(editar|borrar)$/)
+    if (mNota) {
+      if (req.method !== 'POST') throw new NotFound('Ruta no encontrada.')
+      if (!email) throw new Forbidden('Sin identidad no se escribe nada.')
+      await editarOBorrarAnotacion(req, res, mNota[1], mNota[2], mNota[3] as 'editar' | 'borrar', email, token)
+      return
+    }
+    const m = path.match(/^\/reportes\/([^/]+)(?:\/(anotaciones|compartir|revocar|borrar|renombrar|pdf|csv))?$/)
     if (!m) throw new NotFound('Ruta no encontrada.')
     const id = m[1]
     const op = m[2]
@@ -350,16 +393,27 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         objetivo,
         parentId,
       })
-      deps.audit({ type: 'reporte-anotar', reporte: imp.id, anotacion: nota.id, objetivo: objetivo.tipo, by: email })
+      deps.audit({
+        type: 'reporte-anotar',
+        reporte: imp.id,
+        anotacion: nota.id,
+        objetivo: objetivo.tipo,
+        ...(objetivo.tipo === 'fila' && objetivo.filas ? { filas: objetivo.filas.length } : {}),
+        by: email,
+      })
       json(res, 200, { ok: true, id: nota.id })
       return
     }
 
-    // compartir · revocar · borrar — formularios del DUEÑO.
+    // compartir · revocar · borrar · renombrar — formularios del DUEÑO.
     const f = await readForm(req)
     requireCsrf(f, token)
     const imp = await deps.store.getImpresion(id)
     if (!imp) throw new NotFound('El reporte no existe.')
+    if (op === 'renombrar') {
+      await renombrar(req, res, imp, email, f)
+      return
+    }
     if (imp.owner !== email) throw new Forbidden('Solo el dueño del reporte puede compartirlo, revocarlo o borrarlo.')
 
     if (op === 'borrar') {
@@ -381,6 +435,56 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       deps.audit({ type: 'reporte-revocar', reporte: id, receptor, by: email })
     }
     redirect(res, `/reportes/${id}`)
+  }
+
+  // ── Editar o borrar una anotación (#75) ────────────────────────────────────────────────────
+  /**
+   * Lo hace su AUTOR, sobre la anotación ENTERA: una de varias filas se edita o se borra en todas sus
+   * filas a la vez (decisión D3). Quien ve el reporte y no es el autor recibe 403; quien no ve el
+   * reporte, lo mismo que en la vista. Un id que no es una anotación de ESTE reporte ⇒ 404.
+   */
+  async function editarOBorrarAnotacion(req: IncomingMessage, res: ServerResponse, id: string, notaId: string, accion: 'editar' | 'borrar', email: string, token: string): Promise<void> {
+    const body = (await readJsonBody(req)) as Record<string, unknown>
+    requireCsrf({ _csrf: String(body['_csrf'] ?? '') }, token)
+    const imp = await exigirAcceso(id, email)
+    const nota = await deps.store.getNota(notaId)
+    if (!nota || nota.especie !== 'anotacion' || nota.impresionId !== imp.id) throw new NotFound('Anotación no encontrada.')
+    if (nota.autor !== email) throw new Forbidden('Solo el autor edita o borra su anotación.')
+    if (accion === 'editar') {
+      await deps.store.editarNota(notaId, email, contenidoDe(body))
+      deps.audit({ type: 'reporte-anotacion-editar', reporte: imp.id, anotacion: notaId, by: email })
+      json(res, 200, { ok: true, id: notaId })
+      return
+    }
+    const { vaciada } = await deps.store.borrarNota(notaId, email)
+    deps.audit({ type: 'reporte-anotacion-borrar', reporte: imp.id, anotacion: notaId, vaciada, by: email })
+    json(res, 200, { ok: true, id: notaId, vaciada })
+  }
+
+  // ── Renombrar (#80) ────────────────────────────────────────────────────────────────────────
+  /**
+   * El nombre lo pone el DUEÑO. Quien lo recibe compartido lo puede ver pero no cambiar (403: ya sabe
+   * que el reporte existe); un tercero recibe 404, sin delatar que existe. El contenido del reporte no
+   * cambia. Vacío vuelve al nombre de omisión.
+   */
+  async function renombrar(req: IncomingMessage, res: ServerResponse, imp: Impresion, email: string, f: Record<string, string>): Promise<void> {
+    if (imp.owner !== email) {
+      if (await deps.store.tieneComparticionVigente(imp.id, email)) throw new Forbidden('Solo el dueño del reporte puede cambiarle el nombre.')
+      throw new NotFound('El reporte no existe.')
+    }
+    // Los caracteres de control (saltos de línea, NUL…) no son parte de un nombre: se vuelven espacios.
+    const nuevo = (f['nombre'] ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
+    if ([...nuevo].length > NOMBRE_MAX) throw new BadRequest(`El nombre de un reporte tiene hasta ${NOMBRE_MAX} caracteres.`)
+    const antes = nombreReporte(imp)
+    const hecho = await deps.store.renombrarReporte(imp.id, email, nuevo || null)
+    const despues = nombreReporte(hecho)
+    deps.audit({ type: 'reporte-renombrar', reporte: imp.id, antes, despues, propio: !!hecho.nombre, by: email })
+    if ((req.headers['accept'] ?? '').includes('application/json')) {
+      json(res, 200, { ok: true, id: imp.id, nombre: despues, propio: !!hecho.nombre })
+      return
+    }
+    // Vuelve a donde se pidió: la lista o el detalle de ESTE reporte. Nada más (no es un redirect abierto).
+    redirect(res, f['volver'] === '/reportes' ? '/reportes' : `/reportes/${imp.id}`)
   }
 
   // ── Descargas del reporte: PDF y CSV, desde el congelado ───────────────────────────────────
@@ -422,10 +526,12 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         res.end()
         return
       }
-      const html = await deps.renderCongelado(frozen, { print: true })
+      // El PDF es el reporte hecho DOCUMENTO (#76): cabecera de documento y pie con la página, sin barra,
+      // sin bandeja y sin anotaciones (son personales: decisión de 0.52.0, ratificada para 0.54.0).
+      const html = await deps.renderCongelado(frozen, { print: true, reporte: documentoPapel(imp, frozen, deps.resolve(frozen.piSlug)?.code) })
       let pdf: Uint8Array
       try {
-        pdf = await deps.convertirPdf!(conCabecera(html, cabeceraPdf(imp)))
+        pdf = await deps.convertirPdf!(html)
       } catch (e) {
         // El detalle técnico (URL interna del sidecar, status, causa) va al LOG, nunca al cuerpo.
         if (e instanceof PdfUnavailableError) {
@@ -476,12 +582,13 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       if (fPi && imp.piSlug !== fPi) return false
       if (fDesde && imp.lastActivity < fDesde) return false
       if (fConNotas && !(notasDe.get(imp.id) ?? 0)) return false
-      if (q && !tituloDe(imp).toLowerCase().includes(q)) return false
+      if (q && !nombreReporte(imp).toLowerCase().includes(q)) return false
       return true
     }
 
     const filaMia = (imp: Impresion): string =>
-      `<tr><td><a href="/reportes/${escapeHtml(imp.id)}">${escapeHtml(tituloDe(imp))}</a>` +
+      `<tr><td><a href="/reportes/${escapeHtml(imp.id)}">${escapeHtml(nombreReporte(imp))}</a>` +
+      formRenombrar(imp, token, '/reportes') +
       `<div class="sub">${escapeHtml(imp.piSlug)}${imp.page ? ' · ' + escapeHtml(imp.page) : ''}${imp.explicita ? '' : ' · nacido de una anotación (versión anterior)'}</div></td>` +
       `<td>${escapeHtml(fechaCorta(imp.createdAt))}</td>` +
       `<td>${notasDe.get(imp.id) ?? 0}</td>` +
@@ -490,7 +597,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       `<input type="hidden" name="_csrf" value="${token}"><button class="del">Borrar</button></form></td></tr>`
 
     const filaCompartida = (c: { impresion: Impresion; comparticion: { emisor: string; createdAt: string } }): string =>
-      `<tr><td><a href="/reportes/${escapeHtml(c.impresion.id)}">${escapeHtml(tituloDe(c.impresion))}</a>` +
+      `<tr><td><a href="/reportes/${escapeHtml(c.impresion.id)}">${escapeHtml(nombreReporte(c.impresion))}</a>` +
       `<div class="sub">${escapeHtml(c.impresion.piSlug)}</div></td>` +
       `<td>${escapeHtml(c.comparticion.emisor)}</td>` +
       `<td>${escapeHtml(fechaCorta(c.comparticion.createdAt))}</td>` +
@@ -511,6 +618,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       `<button class="add">Filtrar</button></form>`
 
     const body =
+      `<style>${RENOMBRAR_CSS}</style>` +
       `<p class="sub">Un reporte es lo que viste, congelado tal como lo viste: filas, forma, recorte y fecha del dato. Se anota para uno mismo; lo que no compartes no aparece en la lista de nadie más.</p>` +
       filtros +
       `<h2>Míos</h2>` +
@@ -531,113 +639,52 @@ export function createNotas(deps: NotasDeps): NotasHandler {
     )
   }
 
-  // ── Vista de un reporte (T6) ───────────────────────────────────────────────────────────────
+  // ── Vista de un reporte (T6 · CAP-239) ─────────────────────────────────────────────────────
+  /**
+   * La vista de trabajo de un reporte es UN documento (#76): la arma el render del congelado en modo
+   * reporte, con la barra de la plataforma (marca → catálogo; `<código> · <PI>` → el PI vivo, el único
+   * enlace a dato de hoy; vista `Reportes › <nombre>`; bandeja; avatar; organización) y, debajo, la
+   * identificación del reporte y sus acciones. La cabecera del theme, «Inicio», «Catálogo» y la bandeja
+   * del PI vivo no van: un reporte es un documento, no una vista del PI.
+   */
   async function vistaReporte(imp: Impresion, email: string, token: string): Promise<string> {
     const frozen = JSON.parse(imp.frozenJson) as CongeladoPi
-    // Cada fila de la copia que se muestra lleva su posición en el congelado: es lo que identifica la
-    // fila o la celda que se anota (ver `reporte-objetivo.ts`).
-    const cuerpo = await deps.renderCongelado({ ...frozen, resolved: indexarCongelado(sinDrills(frozen.resolved)) })
     const notas = await deps.store.notasDe(imp.id)
     const { tablas } = mapaDelCongelado(frozen.resolved)
-    const anotadas = filasAnotadas(notas.map((n) => ({ tipo: n.objetivoTipo, json: n.objetivoJson })))
     const comparticiones = await deps.store.comparticionesDe(imp.id)
     const esDueno = imp.owner === email
+    const pi = deps.resolve(frozen.piSlug)
+    const vistas = anotacionesDeLaVista(notas, frozen.resolved, email)
 
-    const hilo = notas
-      .map((n) => {
-        const responder =
-          `<form class="notas-responder" data-parent="${escapeHtml(n.id)}">` +
-          `<textarea placeholder="Responder…" aria-label="Responder"></textarea><button type="button" class="add">Responder</button></form>`
-        return (
-          `<li class="nota" data-id="${escapeHtml(n.id)}"${n.parentId ? ` data-parent="${escapeHtml(n.parentId)}"` : ''}>` +
-          `<div class="sub">${escapeHtml(n.autor)} · ${escapeHtml(fechaCorta(n.createdAt))}${n.editedAt ? ' · editada' : ''}` +
-          `${n.parentId ? '' : ((d) => (d ? ' · ' + escapeHtml(d) : ''))(describirObjetivo(n.objetivoJson, n.objetivoTipo, frozen.resolved))}` +
-          `${n.refRota ? ' · referencia no resuelta' : ''}</div>` +
-          `<div>${escapeHtml(n.contenido || '(anotación retirada)')}</div>` +
-          responder +
-          `</li>`
-        )
-      })
-      .join('')
-
-    const compartirForm = esDueno
-      ? `<h2>Compartir</h2>` +
-        `<form method="post" action="/reportes/${escapeHtml(imp.id)}/compartir" class="row">` +
-        `<input type="hidden" name="_csrf" value="${token}">` +
-        `<input name="receptor" placeholder="correo@dominio" aria-label="Receptor"><button class="add">Compartir</button></form>` +
-        `<p class="sub">Quien lo reciba verá exactamente lo que tú viste y podrá anotarlo. Lo encontrará en «Compartidos conmigo»; la notificación por correo llega en una versión próxima.</p>` +
-        `<table><thead><tr><th>Receptor</th><th>Desde</th><th>Estado</th><th></th></tr></thead><tbody>${
-          comparticiones
-            .map(
-              (c) =>
-                `<tr><td>${escapeHtml(c.receptor)}</td><td>${escapeHtml(fechaCorta(c.createdAt))}</td>` +
-                `<td>${c.revocadaAt ? 'revocada ' + escapeHtml(fechaCorta(c.revocadaAt)) : 'vigente'}</td>` +
-                `<td class="r">${
-                  c.revocadaAt
-                    ? '<span class="sub">—</span>'
-                    : `<form method="post" action="/reportes/${escapeHtml(imp.id)}/revocar"><input type="hidden" name="_csrf" value="${token}"><input type="hidden" name="receptor" value="${escapeHtml(c.receptor)}"><button class="del">Revocar</button></form>`
-                }</td></tr>`,
-            )
-            .join('') || `<tr><td colspan="4" class="sub">Sin compartir.</td></tr>`
-        }</tbody></table>`
-      : ''
-
-    const descargarGrupo = grupoDescargar(imp.id, tablasDelCongelado(frozen.resolved), !!deps.convertirPdf)
-
-    const banner =
-      `<div class="imp-banner">Creado el ${escapeHtml(fechaCorta(imp.createdAt))} por ${escapeHtml(imp.owner)}` +
-      `${imp.explicita ? '' : ' (nacido de una anotación, versión anterior)'} · solo lectura, sin drills</div>`
-
-    // Lo que el gesto necesita saber de cada tabla: sus columnas (para la celda de una tabla estática,
-    // que no rotula sus encabezados) y qué filas ya tienen anotación (para marcarlas).
+    // Lo que el gesto necesita: las columnas de cada tabla (para la celda de una tabla estática, que no
+    // rotula sus encabezados) y cada anotación con su objetivo ya leído. Viaja como JSON, nunca
+    // interpolado en el script: el texto lo escribió una persona.
     const cfgGesto = {
       csrf: token,
       url: `/reportes/${imp.id}/anotaciones`,
-      tablas: tablas.map((t, k) => ({ campos: (t.columnsSpec ?? []).map((c) => ({ field: c.field, label: String(c.label ?? c.field) })), anotadas: anotadas[`t${k}`] ?? [] })),
+      tablas: tablas.map((t) => ({ campos: (t.columnsSpec ?? []).map((c) => ({ field: c.field, label: String(c.label ?? c.field) })) })),
+      notas: vistas,
     }
     const script =
       `<script type="application/json" id="reporte-gesto">${JSON.stringify(cfgGesto).replace(/</g, '\\u003c')}</script>` +
       `<script>${GESTO_REPORTE_SOURCE}</script>`
 
-    const css = `<style>
-.imp-banner{padding:10px 14px;margin:0 0 18px;border-radius:9px;background:var(--card);border:1px solid var(--border);font-size:12.5px;color:var(--muted)}
-.imp-cuerpo{border:1px solid var(--border);border-radius:10px;padding:6px 14px;margin-bottom:22px;overflow-x:auto}
-.imp-cuerpo tr[data-nkey] td,.imp-cuerpo td.vt-total,.imp-cuerpo section.kpi{cursor:pointer}
-.imp-cuerpo .obj-sel{outline:2px solid var(--green,#2563eb);outline-offset:-2px}
-.imp-cuerpo tr.anotada td:first-child{box-shadow:inset 3px 0 0 var(--green,#2563eb)}
-#nota-objetivo{font-size:12.5px;margin:8px 0 10px;color:var(--muted)}
-.nota-acciones{display:flex;flex-direction:column;gap:6px}
-#nota-objetivo label{margin-right:14px;cursor:pointer}
-ul.notas{list-style:none;padding:0}
-ul.notas li.nota{padding:11px 14px;margin:8px 0;background:var(--card);border:1px solid var(--border);border-radius:9px}
-ul.notas li.nota[data-parent]{margin-left:26px}
-.notas-responder{display:flex;gap:8px;margin-top:8px}
-.notas-responder textarea{flex:1;min-height:38px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:7px 9px;font:inherit;font-size:13px}
-.imp-descargar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 18px}
-.imp-descargar .faceta-title{font-size:12px;font-weight:600;color:var(--muted);margin-right:4px}
-.imp-descargar a{display:inline-block;padding:7px 14px;font-size:12px;background:var(--card,#fff);color:var(--muted,#64748b);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none}
-.imp-descargar a:hover{color:var(--green,#16a34a);border-color:var(--green,#16a34a)}
-#nota-nueva{display:flex;gap:8px;max-width:640px}
-#nota-nueva textarea{flex:1;min-height:64px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font:inherit;font-size:13px}
-</style>`
-
-    return page(
-      `${deps.brandTitle ?? 'Vergis'} · Reporte`,
-      tituloReporte(imp),
-      css +
-        `<p><a href="/reportes">← Mis reportes</a></p>` +
-        banner +
-        descargarGrupo +
-        `<div class="imp-cuerpo">${cuerpo}</div>` +
-        `<h2>Anotaciones</h2>` +
-        `<div id="nota-nueva"><textarea placeholder="Anota este reporte…" aria-label="Nueva anotación"></textarea>` +
-        `<div class="nota-acciones"><button class="add" id="anotar-reporte" title="La anotación es sobre el reporte completo">Anotar el reporte completo</button>` +
-        `<button class="add" id="anotar-seleccion" hidden>Anotar la selección</button></div></div>` +
-        `<div id="nota-objetivo" role="status" aria-live="polite">Para anotar una fila, una celda, un total o un indicador, haz clic sobre él en el reporte.</div>` +
-        `<ul class="notas">${hilo || '<li class="sub">Sin anotaciones todavía.</li>'}</ul>` +
-        compartirForm +
-        script,
+    const html = await deps.renderCongelado(
+      { ...frozen, resolved: indexarCongelado(sinDrills(frozen.resolved)) },
+      {
+        avatar: await deps.avatarFor(email),
+        codigo: pi?.code,
+        reporte: {
+          nombre: nombreReporte(imp),
+          identificacion: identificacionReporte(imp, frozen, { esDueno, token, codigo: pi?.code, conPdf: !!deps.convertirPdf, comparticiones }),
+          antesDelCuerpo: franjaReporteCompleto(vistas, tablas.length > 0),
+          anotaciones: { panel: indiceAnotaciones(vistas, frozen.resolved), total: vistas.filter((n) => !n.parentId).length },
+          css: VISTA_REPORTE_CSS,
+          tail: script,
+        },
+      },
     )
+    return html
   }
 
   return { tryHandle }
@@ -645,28 +692,165 @@ ul.notas li.nota[data-parent]{margin-left:26px}
 
 // ── Helpers puros ─────────────────────────────────────────────────────────────────────────────
 
-/** Título legible de un reporte en la lista: el del congelado, con el PI y la fecha como respaldo. */
-export function tituloDe(imp: Impresion): string {
-  try {
-    const f = JSON.parse(imp.frozenJson) as CongeladoPi
-    const base = f.title || f.piName || imp.piSlug
-    return f.page ? `${base} · ${f.page}` : base
-  } catch {
-    return `${imp.piSlug} · ${fechaCorta(imp.createdAt)}`
-  }
+/** Una anotación como la ve la vista del reporte (y como viaja al gesto). */
+export interface AnotacionVista {
+  id: string
+  parentId?: string
+  /** Nombre visible del autor; el correo va aparte (`correo`), como en el hilo del PI. */
+  autor: string
+  correo: string
+  fecha: string
+  editada: boolean
+  contenido: string
+  /** ¿Es de quien mira? Solo el autor edita o borra. */
+  mia: boolean
+  /** El objetivo leído; null si no se puede ubicar en este reporte (de una versión anterior). */
+  obj: ObjetivoReporte | null
+  /** Cómo se nombra lo anotado (índice y globo). */
+  rotulo: string
+  /** Respuestas que cuelgan de ella (solo raíces). */
+  respuestas: number
 }
 
-/** Título de la vista de un reporte: «Reporte de <PI> · dato del <fecha>». */
-export function tituloReporte(imp: Impresion): string {
-  let pi = imp.piSlug
-  try {
-    const f = JSON.parse(imp.frozenJson) as CongeladoPi
-    pi = f.title || f.piName || imp.piSlug
-  } catch {
-    /* congelado ilegible: el slug basta */
+/** Las anotaciones de un reporte, listas para la vista: raíces y respuestas, en orden de creación. */
+export function anotacionesDeLaVista(notas: Nota[], tree: ResolvedNode, email: string): AnotacionVista[] {
+  const raizDe = new Map<string, string>()
+  const porId = new Map(notas.map((n) => [n.id, n]))
+  const raiz = (n: Nota): Nota => {
+    let x = n
+    const vistos = new Set<string>()
+    while (x.parentId && porId.has(x.parentId) && !vistos.has(x.id)) {
+      vistos.add(x.id)
+      x = porId.get(x.parentId)!
+    }
+    return x
   }
-  const dato = imp.watermark ? fechaDia(imp.watermark) : 'sin marca de frescura'
-  return `Reporte de ${pi} · dato del ${dato}`
+  for (const n of notas) raizDe.set(n.id, raiz(n).id)
+  return notas.map((n) => {
+    const obj = n.parentId ? null : n.refRota ? null : objetivoDe(n.objetivoJson, n.objetivoTipo)
+    return {
+      id: n.id,
+      ...(n.parentId ? { parentId: n.parentId } : {}),
+      autor: nombreVisible(n.autor),
+      correo: n.autor,
+      fecha: fechaHoraChile(n.createdAt),
+      editada: !!n.editedAt,
+      contenido: n.contenido,
+      mia: n.autor === email,
+      obj,
+      rotulo: n.parentId ? '' : obj ? rotuloObjetivo(obj, tree) : `Sin ubicación en este reporte (${describirObjetivo(n.objetivoJson, n.objetivoTipo, tree)})`,
+      respuestas: n.parentId ? 0 : notas.filter((x) => x.id !== n.id && raizDe.get(x.id) === n.id).length,
+    }
+  })
+}
+
+/** Las raíces en el orden del DOCUMENTO (#75): lo que el índice muestra. */
+export function enOrdenDeDocumento(vistas: AnotacionVista[], tree: ResolvedNode): AnotacionVista[] {
+  return vistas
+    .map((v, i) => ({ v, i }))
+    .filter(({ v }) => !v.parentId)
+    .sort((a, b) => compararClaves(claveDeOrden(a.v.obj, tree), claveDeOrden(b.v.obj, tree)) || a.i - b.i)
+    .map(({ v }) => v)
+}
+
+/** Una anotación y su hilo, en HTML (la franja del reporte completo). Las acciones las cablea el gesto. */
+function hiloEstatico(raiz: AnotacionVista, todas: AnotacionVista[]): string {
+  const nota = (n: AnotacionVista, resp: boolean): string =>
+    `<div class="ng-nota${resp ? ' ng-resp' : ''}" data-id="${escapeHtml(n.id)}">` +
+    `<div class="ng-meta" title="${escapeHtml(n.correo)}">${escapeHtml(n.autor)} · ${escapeHtml(n.fecha)}${n.editada ? ' · editada' : ''}</div>` +
+    `<div class="ng-texto">${escapeHtml(n.contenido || '(anotación retirada)')}</div>` +
+    `<div class="ng-acc"><button type="button" data-accion="responder" data-id="${escapeHtml(n.id)}">Responder</button>` +
+    (n.mia
+      ? `<button type="button" data-accion="editar" data-id="${escapeHtml(n.id)}">Editar</button><button type="button" data-accion="borrar" data-id="${escapeHtml(n.id)}">Borrar</button>`
+      : '') +
+    `</div></div>`
+  const respuestas: AnotacionVista[] = []
+  const cola = todas.filter((x) => x.parentId === raiz.id)
+  while (cola.length) {
+    const x = cola.shift()!
+    respuestas.push(x)
+    cola.unshift(...todas.filter((y) => y.parentId === x.id))
+  }
+  const plegadas = respuestas.length
+    ? `<details class="franja-resp"><summary>${respuestas.length === 1 ? '1 respuesta' : `${respuestas.length} respuestas`}</summary>${respuestas.map((r) => nota(r, true)).join('')}</details>`
+    : ''
+  return `<div class="franja-item">${nota(raiz, false)}${plegadas}</div>`
+}
+
+/**
+ * La FRANJA del reporte completo (#75), arriba del cuerpo: las anotaciones sobre el reporte entero (y
+ * las que no se pueden ubicar en él, que no desaparecen), con sus respuestas plegadas, y el botón
+ * «Anotar el reporte completo».
+ */
+export function franjaReporteCompleto(vistas: AnotacionVista[], conTablas = false): string {
+  const raices = vistas.filter((v) => !v.parentId && (v.obj === null || v.obj.tipo === 'impresion'))
+  return (
+    `<section class="reporte-franja" aria-label="Sobre el reporte completo">` +
+    `<div class="franja-cab"><strong>Sobre el reporte completo</strong>` +
+    `<span class="franja-botones">` +
+    (conTablas ? `<button type="button" class="franja-anotar" data-accion="sel-modo" title="Casillas para elegir varias filas sin teclado">Seleccionar filas</button>` : '') +
+    `<button type="button" class="franja-anotar" id="anotar-reporte" data-accion="anotar-reporte">Anotar el reporte completo</button></span></div>` +
+    raices
+      .map((r) => (r.obj ? '' : `<div class="franja-sin">${escapeHtml(r.rotulo)}</div>`) + hiloEstatico(r, vistas))
+      .join('') +
+    `<div class="franja-nueva" hidden><textarea aria-label="Anotación sobre el reporte completo" placeholder="Anota el reporte completo…"></textarea>` +
+    `<div class="ng-botones"><button type="button" class="add" data-accion="anotar">Anotar</button></div></div>` +
+    `</section>`
+  )
+}
+
+/**
+ * El ÍNDICE de anotaciones (#75), en la pestaña «Anotaciones» de la bandeja: en el orden del documento,
+ * cada entrada con lo anotado, el comienzo del texto, el autor, la fecha y sus respuestas. Clic lleva
+ * a lo anotado y abre su globo (lo cablea el gesto).
+ */
+export function indiceAnotaciones(vistas: AnotacionVista[], tree?: ResolvedNode): string {
+  const raices = tree ? enOrdenDeDocumento(vistas, tree) : vistas.filter((v) => !v.parentId)
+  const ayuda =
+    `<div class="ann-ayuda">Para anotar: clic en una fila, una celda, un total o un indicador. ` +
+    `<b>Shift + clic</b> o <b>Ctrl/⌘ + clic</b> suma filas a la selección.</div>`
+  if (!raices.length) return `<div class="tray-empty">Sin anotaciones todavía.</div>${ayuda}`
+  const extracto = (t: string): string => (t.length > 140 ? `${t.slice(0, 140).trimEnd()}…` : t)
+  return (
+    `<div class="ann-orden">En el orden del documento. Clic = ir a lo anotado.</div>` +
+    `<ol class="ann-lista">` +
+    raices
+      .map(
+        (r) =>
+          `<li><a class="ann-idx" href="#" data-nota="${escapeHtml(r.id)}">` +
+          `<span class="ann-que">${escapeHtml(r.rotulo)}</span>` +
+          `<span class="ann-texto">«${escapeHtml(extracto(r.contenido || '(anotación retirada)'))}»</span>` +
+          `<span class="ann-meta">${escapeHtml(r.autor)} · ${escapeHtml(r.fecha)}${r.respuestas ? ` · ${r.respuestas === 1 ? '1 respuesta' : `${r.respuestas} respuestas`}` : ''}</span>` +
+          `</a></li>`,
+      )
+      .join('') +
+    `</ol>${ayuda}`
+  )
+}
+
+/**
+ * EL nombre de un reporte (#79): uno solo, el mismo en «Mis reportes» (y su búsqueda), «Compartidos
+ * conmigo», el `<h1>` y el `<title>` del detalle, la barra y la cabecera y el pie del PDF. Antes eran
+ * dos funciones (`tituloDe` en la lista, `tituloReporte` en el detalle) y el mismo reporte se nombraba
+ * distinto en cada lugar.
+ *
+ * Nombre de omisión: `<PI> · <vista> · dato del <DD-MM-AAAA>`. La vista es su título congelado
+ * (`pageTitle`, desde 0.54.0); un reporte anterior usa el id de la vista, y sin vista el segmento no va.
+ */
+export function nombreReporte(imp: Pick<Impresion, 'piSlug' | 'frozenJson' | 'watermark'> & { nombre?: string }): string {
+  const propio = (imp.nombre ?? '').trim()
+  if (propio) return propio
+  let f: Partial<CongeladoPi> = {}
+  try {
+    f = (JSON.parse(imp.frozenJson) ?? {}) as Partial<CongeladoPi>
+  } catch {
+    /* congelado ilegible: el slug y la fecha bastan */
+  }
+  const pi = f.title || f.piName || imp.piSlug
+  const vista = f.pageTitle || f.page
+  const marca = imp.watermark || f.watermark
+  const dato = marca ? `dato del ${fechaDiaChile(marca)}` : 'sin fecha del dato'
+  return [pi, vista, dato].filter(Boolean).join(' · ')
 }
 
 /**
@@ -696,51 +880,225 @@ export function nombreDescarga(imp: Impresion, frozen: CongeladoPi, ext: 'pdf' |
  * `watermark`; sin ella, el tema dice «corte no disponible») y, con `print`, en papel: sin bandeja ni
  * scripts y con la paleta de impresión. Lo usan la vista, el PDF y sus pruebas: un solo lugar.
  */
-export function paramsRenderCongelado(frozen: CongeladoPi, opts?: { print?: boolean }): Record<string, unknown> {
+export function paramsRenderCongelado(frozen: CongeladoPi, opts?: RenderCongeladoOpts): Record<string, unknown> {
+  // CAP-239 · La vista de trabajo de un reporte lleva la barra de la plataforma (en papel, nunca).
+  const barra = opts?.reporte && !opts.print
   return {
     piece: sinDrills(frozen.resolved),
     title: frozen.title,
     theme: frozen.theme,
     palette: frozen.palette,
     ...(opts?.print ? { print: true } : {}),
+    ...(opts?.reporte ? { reporte: opts.reporte } : {}),
+    ...(barra
+      ? { topbar: { ...(opts?.marca ?? { plataforma: { nombre: 'Vergis' } }), inicioUrl: `/${frozen.piSlug}`, ...(opts?.avatar ? { avatar: opts.avatar } : {}) } }
+      : {}),
     meta: {
       asOf: frozen.watermark ? { cutoff: frozen.watermark, source: 'watermark' } : undefined,
-      code: frozen.piSlug,
+      code: opts?.codigo ?? frozen.piSlug,
     },
   }
 }
 
-/** La cabecera del PDF: «Reporte de <PI> · dato del <fecha> · creado por <dueño> el <fecha>». */
-export function cabeceraPdf(imp: Impresion): string {
-  return `${tituloReporte(imp)} · creado por ${imp.owner} el ${fechaCorta(imp.createdAt)}`
+/**
+ * CAP-239 · El congelado con el theme con que se presenta: el suyo (desde 0.54.0) o, en uno anterior que
+ * no lo guardó, el que HOY resuelve su PI (la misma resolución que Mira: el theme del render html del
+ * spec gana; si falta, el default de plataforma por tipo de pieza). Sin spec (el PI ya no existe), tal
+ * cual: el render cae al default.
+ */
+export function conThemeDelPi(frozen: CongeladoPi, spec?: MiraSpec): CongeladoPi {
+  if (frozen.theme || !spec) return frozen
+  const html = (spec.delivery?.render ?? []).find((r) => r.format === 'html') as { theme?: string } | undefined
+  const { theme, palette } = resolveTheme(frozen.resolved, html?.theme)
+  return { ...frozen, ...(theme ? { theme } : {}), ...(palette && !frozen.palette ? { palette } : {}) }
 }
 
-/** Pone la cabecera al inicio del `<body>` del documento (o al inicio, si el HTML no lo trae). */
-export function conCabecera(html: string, texto: string): string {
-  const cab =
-    `<div class="reporte-cabecera" style="margin:0 0 14px;padding:0 0 8px;border-bottom:1px solid #cbd5e1;font-size:11px;color:#475569">` +
-    `${escapeHtml(texto)}</div>`
-  const m = html.match(/<body[^>]*>/i)
-  if (!m || m.index == null) return cab + html
-  const fin = m.index + m[0].length
-  return html.slice(0, fin) + cab + html.slice(fin)
+/** `PI-16 · Documentos de compra › Cruce`: el PI y la vista de origen de un reporte. */
+function origenReporte(frozen: CongeladoPi, codigo?: string): string {
+  const pi = `${codigo ?? frozen.piSlug} · ${frozen.title || frozen.piName || frozen.piSlug}`
+  const vista = frozen.pageTitle || frozen.page
+  return vista ? `${pi} › ${vista}` : pi
 }
 
-/** El grupo «Descargar» de la vista: PDF (si hay sidecar) y CSV por tabla (si hay tablas). */
-function grupoDescargar(id: string, tablas: ResolvedNode[], conPdf: boolean): string {
-  const base = `/reportes/${escapeHtml(id)}`
-  const links: string[] = []
-  if (conPdf) links.push(`<a href="${base}/pdf" title="El reporte como PDF, tal como se congeló">PDF</a>`)
+/** `dato del 30-11-2026` o `sin fecha del dato`. */
+function datoDe(imp: Impresion, frozen: CongeladoPi): string {
+  const marca = imp.watermark || frozen.watermark
+  return marca ? `dato del ${fechaDiaChile(marca)}` : 'sin fecha del dato'
+}
+
+/** `02-12-2026 10:20` (la hora en UTC, como la guarda el store). */
+function fechaHoraChile(iso: string): string {
+  return `${fechaDiaChile(iso)} ${(iso ?? '').slice(11, 16)}`.trim()
+}
+
+/**
+ * El reporte en papel (#76): la cabecera de documento —nombre; PI y vista; fecha del dato; autor y fecha
+ * de creación; id corto— y el pie de cada hoja —nombre y fecha del dato; la página la pone `@page`—.
+ */
+export function documentoPapel(imp: Impresion, frozen: CongeladoPi, codigo?: string): ReporteDocumento {
+  const nombre = nombreReporte(imp)
+  const dato = datoDe(imp, frozen)
+  const cabecera =
+    `<header class="reporte-doc-cab"><div class="rdc-izq"><h1>${escapeHtml(nombre)}</h1>` +
+    `<div class="rdc-origen">${escapeHtml(origenReporte(frozen, codigo))}</div></div>` +
+    `<div class="rdc-der"><strong>${escapeHtml(dato.charAt(0).toUpperCase() + dato.slice(1))}</strong><br>` +
+    `Creado por ${escapeHtml(nombreVisible(imp.owner))} (${escapeHtml(imp.owner)}) el ${escapeHtml(fechaHoraChile(imp.createdAt))}<br>` +
+    `Reporte congelado · id ${escapeHtml(imp.id.replace(/-/g, '').slice(0, 8))}</div></header>`
+  // El nombre de omisión ya dice la fecha del dato; un nombre propio no, y el pie la agrega.
+  return { nombre, papel: { cabecera, pie: imp.nombre ? `${nombre} · ${dato}` : nombre } }
+}
+
+/**
+ * La identificación del reporte en la vista de trabajo (#76): el nombre (con el ✎ del dueño, #80), el
+ * PI y la vista de origen, la fecha del dato, el autor y la fecha de creación, y «congelado, solo
+ * lectura». A la derecha, las acciones: PDF (si hay sidecar), CSV por tabla y Compartir (solo el dueño).
+ */
+export function identificacionReporte(
+  imp: Impresion,
+  frozen: CongeladoPi,
+  o: { esDueno: boolean; token: string; codigo?: string; conPdf: boolean; comparticiones: { receptor: string; createdAt: string; revocadaAt?: string }[] },
+): string {
+  const id = escapeHtml(imp.id)
+  const base = `/reportes/${id}`
+  const tablas = tablasDelCongelado(frozen.resolved)
+  const acciones: string[] = []
+  if (o.conPdf) acciones.push(`<a class="ri-btn" href="${base}/pdf" title="El reporte como PDF, tal como se congeló">PDF</a>`)
   tablas.forEach((t, k) => {
     const rotulo = tablas.length > 1 ? `CSV · ${escapeHtml(String(t.title ?? `tabla ${k + 1}`))}` : 'CSV'
-    links.push(`<a href="${base}/csv${tablas.length > 1 ? `?tabla=t${k}` : ''}" title="Las filas de la tabla congelada, valores sin formato">${rotulo}</a>`)
+    acciones.push(`<a class="ri-btn" href="${base}/csv${tablas.length > 1 ? `?tabla=t${k}` : ''}" title="Las filas de la tabla congelada, valores sin formato">${rotulo}</a>`)
   })
-  if (!links.length) return ''
-  return `<div class="faceta imp-descargar"><span class="faceta-title">Descargar</span>${links.join('')}</div>`
+  if (o.esDueno) {
+    const filas =
+      o.comparticiones
+        .map(
+          (c) =>
+            `<tr><td>${escapeHtml(c.receptor)}</td><td>${escapeHtml(fechaCorta(c.createdAt))}</td>` +
+            `<td>${c.revocadaAt ? 'revocada ' + escapeHtml(fechaCorta(c.revocadaAt)) : 'vigente'}</td>` +
+            `<td class="r">${
+              c.revocadaAt
+                ? '<span class="sub">—</span>'
+                : `<form method="post" action="${base}/revocar"><input type="hidden" name="_csrf" value="${escapeHtml(o.token)}"><input type="hidden" name="receptor" value="${escapeHtml(c.receptor)}"><button class="del">Revocar</button></form>`
+            }</td></tr>`,
+        )
+        .join('') || `<tr><td colspan="4" class="sub">Sin compartir.</td></tr>`
+    acciones.push(
+      `<details class="ri-compartir"><summary class="ri-btn">Compartir</summary><div class="ri-pop">` +
+        `<form method="post" action="${base}/compartir" class="row">` +
+        `<input type="hidden" name="_csrf" value="${escapeHtml(o.token)}">` +
+        `<input name="receptor" placeholder="correo@dominio" aria-label="Receptor"><button class="add">Compartir</button></form>` +
+        `<p class="sub">Quien lo reciba verá exactamente lo que tú viste y podrá anotarlo. Lo encontrará en «Compartidos conmigo».</p>` +
+        `<table><thead><tr><th>Receptor</th><th>Desde</th><th>Estado</th><th></th></tr></thead><tbody>${filas}</tbody></table>` +
+        `</div></details>`,
+    )
+  }
+  const meta =
+    `Reporte de <b>${escapeHtml(origenReporte(frozen, o.codigo))}</b> · <b>${escapeHtml(datoDe(imp, frozen))}</b> · ` +
+    `creado por <span title="${escapeHtml(imp.owner)}">${escapeHtml(nombreVisible(imp.owner))}</span> el ${escapeHtml(fechaHoraChile(imp.createdAt))}` +
+    `${imp.explicita ? '' : ' · nacido de una anotación (versión anterior)'} · congelado, solo lectura`
+  return (
+    `<div class="reporte-ident">` +
+    `<div class="ri-izq"><div class="ri-titulo"><h1 class="ri-nombre">${escapeHtml(nombreReporte(imp))}</h1>${o.esDueno ? formRenombrar(imp, o.token, base) : ''}</div>` +
+    `<div class="ri-meta">${meta}</div></div>` +
+    (acciones.length ? `<div class="ri-acc">${acciones.join('')}</div>` : '') +
+    `</div>`
+  )
+}
+
+/** Estilo del ✎ de renombrar: variables del theme con fallback claro. */
+const RENOMBRAR_CSS =
+  `details.renombrar{display:inline-block;margin-left:6px;vertical-align:middle}` +
+  `details.renombrar>summary{list-style:none;cursor:pointer;color:var(--muted,var(--fg-dim,#64748b));font-size:13px;padding:0 4px}` +
+  `details.renombrar>summary::-webkit-details-marker{display:none}details.renombrar>summary:hover{color:var(--accent,var(--green,#2563eb))}` +
+  `.renombrar-form{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}` +
+  `.renombrar-form input[name=nombre]{min-width:min(360px,70vw);padding:6px 8px;font:inherit;font-size:13px;border:1px solid var(--border,#e2e8f0);border-radius:7px;background:var(--bg,#fff);color:var(--fg,#1f2937)}` +
+  `.renombrar-form .omision{font-size:12px;background:none;border:none;color:var(--muted,var(--fg-dim,#64748b));cursor:pointer;text-decoration:underline}`
+
+/** La hoja de la vista de trabajo del reporte (pantalla). Variables del theme con fallback claro. */
+const VISTA_REPORTE_CSS =
+  RENOMBRAR_CSS +
+  `.reporte-ident{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin:0 0 14px}` +
+  `.reporte-ident .ri-izq{min-width:0}` +
+  `.reporte-ident .ri-titulo{display:flex;align-items:center;flex-wrap:wrap;gap:4px}` +
+  `.reporte-ident h1.ri-nombre{font-size:21px;line-height:1.25;margin:0;color:var(--fg,#1f2937)}` +
+  `.reporte-ident .ri-meta{margin-top:3px;font-size:12.5px;line-height:1.5;color:var(--fg-dim,var(--muted,#64748b))}` +
+  `.reporte-ident .ri-meta b{color:var(--fg,#334155);font-weight:600}` +
+  `.reporte-ident .ri-acc{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;flex:none}` +
+  `.reporte-ident .ri-btn{display:inline-block;padding:7px 14px;font-size:12.5px;background:var(--card,var(--panel,#fff));color:var(--fg,#1f2937);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none;cursor:pointer;list-style:none}` +
+  `.reporte-ident .ri-btn::-webkit-details-marker{display:none}.reporte-ident .ri-btn:hover{color:var(--green,#2563eb);border-color:var(--green,#2563eb)}` +
+  `.ri-compartir{position:relative}.ri-compartir .ri-pop{position:absolute;right:0;top:40px;z-index:30;width:min(460px,86vw);padding:12px 14px;background:var(--panel,var(--card,#fff));border:1px solid var(--border,#e2e8f0);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18);font-size:12.5px}` +
+  `.ri-compartir .row{display:flex;gap:6px}.ri-compartir input[name=receptor]{flex:1;padding:6px 8px;font:inherit;border:1px solid var(--border,#e2e8f0);border-radius:7px}` +
+  `.ri-compartir table{width:100%;font-size:12px}.ri-compartir .sub{color:var(--fg-dim,#64748b)}` +
+  `.reporte-cuerpo{margin-bottom:22px}` +
+  `.reporte-cuerpo tr[data-nkey] td,.reporte-cuerpo td.vt-total,.reporte-cuerpo section.kpi{cursor:pointer}` +
+  `.reporte-cuerpo .obj-sel{outline:2px solid var(--green,#2563eb);outline-offset:-2px}` +
+  // Marcas (#75): la celda de marcas no es dato; la esquina de la celda o el total anotado.
+  `.reporte-cuerpo .nota-marca{width:1%;white-space:nowrap;text-align:right;padding-left:4px;padding-right:4px}` +
+  `.nota-marca-btn{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;font-size:11px;font-weight:700;line-height:1.5;border-radius:9px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;cursor:pointer}` +
+  `.nota-marca-btn:hover{background:#fde68a}` +
+  `.reporte-cuerpo td.nota-esquina{position:relative}.reporte-cuerpo td.nota-esquina::after{content:"";position:absolute;top:0;right:0;border-style:solid;border-width:0 7px 7px 0;border-color:transparent #f59e0b transparent transparent}` +
+  `.reporte-cuerpo section.kpi{position:relative}.nota-marca-kpi{position:absolute;top:6px;right:6px}` +
+  `.reporte-cuerpo tr.anotada td:first-child{box-shadow:inset 3px 0 0 #f59e0b}` +
+  `.reporte-cuerpo tr.nota-luz td{background:#fef9c3!important}` +
+  // El globo: anclado a lo anotado, encima de todo menos la barra.
+  `.nota-globo{position:absolute;z-index:35;box-sizing:border-box;padding:12px 14px;background:var(--panel,var(--card,#fff));color:var(--fg,#1f2937);border:1px solid var(--border,#e2e8f0);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:13px;max-height:70vh;overflow:auto}` +
+  `.nota-globo .ng-cerrar{float:right;background:none;border:none;color:var(--fg-dim,#94a3b8);cursor:pointer;font-size:14px}` +
+  `.ng-titulo,.ng-cab,.ng-sobre{font-size:12px;color:var(--fg-dim,#64748b);margin:0 0 6px}` +
+  `.ng-hilo{border-bottom:1px solid var(--border,#e2e8f0);padding-bottom:8px;margin-bottom:8px}` +
+  `.ng-nota{margin:6px 0}.ng-nota.ng-resp{margin-left:16px;padding-left:10px;border-left:2px solid var(--border,#e2e8f0)}` +
+  `.ng-meta{font-size:11.5px;color:var(--fg-dim,#64748b)}.ng-texto{white-space:pre-wrap;margin:2px 0 3px}` +
+  `.ng-acc button,.franja-anotar{background:none;border:none;padding:0 10px 0 0;color:var(--green,var(--accent,#2563eb));cursor:pointer;font:inherit;font-size:12px}` +
+  `.ng-opciones label{display:block;font-size:12.5px;margin:2px 0;cursor:pointer}` +
+  `.nota-globo textarea,.reporte-franja textarea,.ng-editor textarea{display:block;width:100%;box-sizing:border-box;min-height:60px;margin:6px 0;padding:7px 9px;font:inherit;font-size:13px;border:1px solid var(--border,#e2e8f0);border-radius:7px;background:var(--bg,#fff);color:var(--fg,#1f2937)}` +
+  `.ng-botones{display:flex;gap:8px}.ng-botones button{padding:6px 12px;border-radius:7px;border:1px solid var(--border,#e2e8f0);background:var(--card,#fff);color:var(--fg,#1f2937);cursor:pointer;font:inherit;font-size:12.5px}` +
+  `.ng-botones button.add{background:var(--green,var(--accent,#2563eb));border-color:var(--green,var(--accent,#2563eb));color:#fff}` +
+  // La franja del reporte completo, arriba del cuerpo.
+  `.reporte-franja{margin:0 0 14px;padding:10px 14px;border:1px solid #f59e0b;border-radius:9px;background:#fffbeb;color:#1f2937;font-size:13px}` +
+  `.reporte-franja .franja-cab{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.reporte-franja .franja-cab strong{color:#b45309}` +
+  `.reporte-franja .franja-item{margin-top:6px}.reporte-franja .franja-sin{font-size:11.5px;color:#92400e;margin-top:6px}` +
+  `.reporte-franja .ng-meta{color:#78716c}.reporte-franja .franja-resp summary{cursor:pointer;font-size:12px;color:#78716c}` +
+  `.reporte-franja .nota-luz-franja,.reporte-franja.nota-luz-franja{outline:2px solid #f59e0b}` +
+  // El índice de la bandeja.
+  `.ann-orden,.ann-ayuda{font-size:12px;color:var(--fg-dim,#64748b);margin:0 0 10px}.ann-ayuda{margin-top:12px}` +
+  `.ann-lista{list-style:none;margin:0;padding:0}.ann-lista li{margin:0 0 8px}` +
+  `.ann-idx{display:block;padding:9px 11px;border:1px solid var(--border,#e2e8f0);border-radius:8px;text-decoration:none;color:var(--fg,#1f2937)}.ann-idx:hover{border-color:#f59e0b;background:#fffbeb}` +
+  `.ann-que{display:block;font-size:12px;font-weight:700;color:#b45309}.ann-texto{display:block;font-size:12.5px;margin:2px 0}.ann-meta{display:block;font-size:11px;color:var(--fg-dim,#64748b)}` +
+  // Varias filas (#77): la barra flotante, las casillas y las filas elegidas.
+  `.sel-barra{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:45;display:flex;align-items:center;gap:12px;padding:9px 14px;border-radius:10px;background:#0f172a;color:#fff;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.3)}` +
+  `.sel-barra button{padding:6px 12px;border-radius:7px;border:1px solid #fff;background:#fff;color:#0f172a;cursor:pointer;font:inherit;font-size:12.5px}.sel-barra button.add{background:#2563eb;border-color:#2563eb;color:#fff}` +
+  `.reporte-cuerpo.sel-activa tr.sel-fila td{background:#dbeafe!important}` +
+  `.reporte-cuerpo input.sel-casilla{margin:0 8px 0 0;vertical-align:middle;cursor:pointer}` +
+  `.franja-botones{display:flex;gap:4px;flex-wrap:wrap}.franja-anotar.activo{font-weight:700}` +
+  `@media print{.nota-marca,.nota-marca-kpi,.nota-globo,.reporte-franja,.sel-barra,.sel-casilla,.reporte-ident .ri-acc{display:none!important}}` +
+  `@media (max-width:700px){.reporte-ident{flex-direction:column}.reporte-ident .ri-acc{justify-content:flex-start}}`
+
+/** Largo máximo del nombre propio de un reporte (#80), en caracteres. */
+export const NOMBRE_MAX = 120
+
+/**
+ * El ✎ de renombrar (#80): un `<details>` con el formulario, sin JavaScript. Lo dibujan el detalle y
+ * «Mis reportes», solo para el dueño. «Usar el nombre de omisión» manda el nombre vacío.
+ */
+export function formRenombrar(imp: Impresion, token: string, volver: string): string {
+  const id = escapeHtml(imp.id)
+  return (
+    `<details class="renombrar"><summary title="Cambiar el nombre" aria-label="Cambiar el nombre del reporte">✎</summary>` +
+    `<form method="post" action="/reportes/${id}/renombrar" class="renombrar-form">` +
+    `<input type="hidden" name="_csrf" value="${escapeHtml(token)}"><input type="hidden" name="volver" value="${escapeHtml(volver)}">` +
+    `<input name="nombre" maxlength="${NOMBRE_MAX}" value="${escapeHtml(imp.nombre ?? '')}" placeholder="${escapeHtml(nombreReporte({ ...imp, nombre: undefined }))}" aria-label="Nombre del reporte">` +
+    `<button class="add">Guardar</button>` +
+    (imp.nombre ? `<button class="omision" name="nombre" value="" formnovalidate title="Vuelve al nombre que se arma con el PI, la vista y la fecha del dato">Usar el nombre de omisión</button>` : '') +
+    `</form></details>`
+  )
 }
 
 function fechaDia(iso: string): string {
   return (iso ?? '').slice(0, 10)
+}
+
+/** `AAAA-MM-DD…` → `DD-MM-AAAA`, la fecha como se lee en Chile. Lo que no tenga esa forma, tal cual. */
+export function fechaDiaChile(iso: string): string {
+  const m = (iso ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : (iso ?? '').slice(0, 10)
 }
 
 function fechaCorta(iso: string): string {

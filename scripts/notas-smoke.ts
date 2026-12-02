@@ -11,7 +11,7 @@ import { rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequestHandler } from '../server/routes'
-import { createNotas } from '../server/notas'
+import { createNotas, paramsRenderCongelado } from '../server/notas'
 import { csrfFactory } from '../server/ui'
 import { SqliteNotasStore, renderHtmlPiece, type ResolvedNode } from '@vergis/capabilities'
 import type { MiraSpec } from '@vergis/mira'
@@ -33,7 +33,7 @@ const ok = (cond: boolean, msg: string): void => {
 
 // ── El «dato gobernado»: ana ve el folio 762; beto ve el 763. caro no abre el PI. ─────────────────
 const FILAS: Record<string, Record<string, unknown>[]> = {
-  'ana@x.com': [{ folio: '762', monto: 100 }],
+  'ana@x.com': [{ folio: '762', monto: 100 }, { folio: '764', monto: 5 }],
   'beto@x.com': [{ folio: '763', monto: 200 }],
 }
 const ABREN = new Set(['ana@x.com', 'beto@x.com'])
@@ -78,8 +78,8 @@ const notas = createNotas({
     autor: userDe(h as Record<string, unknown>),
     resolved: tablaDe(userDe(h as Record<string, unknown>)),
   }),
-  renderCongelado: async (f) =>
-    ((await renderHtmlPiece.execute({ piece: f.resolved, title: f.title }, { agent: 'smoke' })) as { html: string }).html,
+  // El MISMO render que monta `serve-rls.ts` (modo reporte, barra, cabecera de documento).
+  renderCongelado: async (f, o) => ((await renderHtmlPiece.execute(paramsRenderCongelado(f, o), { agent: 'smoke' })) as { html: string }).html,
   avatarFor: async () => '<div class="avm"></div>',
   audit: () => {},
   secret: SECRET,
@@ -179,7 +179,7 @@ console.log('\n2 · POST /pi-16/notas — el gesto retirado')
   ok((await store.listImpresiones('ana@x.com')).length === 0, 'no nació ningún reporte')
 }
 
-// 3 · Crear reporte, y la ruta vieja /imprimir
+// 3 · Crear reporte; la ruta vieja /imprimir se retiró en 0.54.0
 console.log('\n3 · POST /pi-16/reporte — «Crear reporte»')
 const rep = await call('POST', '/pi-16/reporte', 'ana@x.com', { page: 'principal' })
 ok(rep.status === 200, 'responde 200')
@@ -188,8 +188,9 @@ ok(rep.json['url'] === `/reportes/${repId}`, 'su URL vive bajo /reportes')
 const repRow = await store.getImpresion(repId)
 ok(repRow?.watermark === '2026-11-30T03:00:00.000Z' && repRow?.specVersion === '2.1·abc12345', 'congela su procedencia')
 const viejo = await call('POST', '/pi-16/imprimir', 'ana@x.com', {})
-ok(viejo.status === 200 && String(viejo.json['url']).startsWith('/reportes/'), 'POST /pi-16/imprimir responde lo mismo durante 0.51.x')
-const repViejo = String(viejo.json['id'])
+ok(viejo.status === 404, `POST /pi-16/imprimir ya no existe (0.54.0): ${viejo.status}`)
+const otro = await call('POST', '/pi-16/reporte', 'ana@x.com', {})
+const repViejo = String(otro.json['id'])
 
 // 4 · Anotar dentro del reporte
 console.log('\n4 · POST /reportes/<id>/anotaciones — se anota el reporte')
@@ -197,9 +198,22 @@ console.log('\n4 · POST /reportes/<id>/anotaciones — se anota el reporte')
   const a = await call('POST', `/reportes/${repId}/anotaciones`, 'ana@x.com', { contenido: 'el 762 no cuadra', objetivo: { tipo: 'fila', tabla: 0, fila: 0 } })
   ok(a.status === 200, 'anotar una fila del reporte → 200')
   const vista = await (await fetch(base + `/reportes/${repId}`, { headers: { 'x-test-user': 'ana@x.com' } })).text()
-  ok(vista.includes('Reporte de Folios · dato del 2026-11-30'), 'el título dice «Reporte de <PI> · dato del <fecha>»')
+  ok(vista.includes('Folios · principal · dato del 30-11-2026'), 'el título es el nombre del reporte: «<PI> · <vista> · dato del <fecha>»')
   ok(vista.includes('>Anotar el reporte completo</button>'), 'el reporte trae «Anotar el reporte completo»')
-  ok(vista.includes('el 762 no cuadra') && vista.includes('sobre la fila 1 · 762'), 'la anotación aparece en su panel, sobre su fila')
+  ok(vista.includes('el 762 no cuadra') && vista.includes('Fila · folio 762'), 'la anotación aparece en el índice, nombrada por su fila')
+  // 0.54.0 · editar y borrar la anotación propia; otro recibe 403.
+  const aid = String(a.json['id'])
+  const ed = await call('POST', `/reportes/${repId}/anotaciones/${aid}/editar`, 'ana@x.com', { contenido: 'el 762 no cuadra (revisado)' })
+  ok(ed.status === 200, 'POST …/anotaciones/<id>/editar del autor → 200')
+  const multi = await call('POST', `/reportes/${repId}/anotaciones`, 'ana@x.com', { contenido: 'dos filas', objetivo: { tipo: 'fila', tabla: 0, filas: [1, 0, 1] } })
+  ok(multi.status === 200, 'anotar varias filas (#77) → 200')
+  const mn = await store.getNota(String(multi.json['id']))
+  ok(JSON.parse(mn?.objetivoJson ?? '{}').filas?.join(',') === '0,1', 'y se guardan colapsadas y ordenadas')
+  const bo = await call('POST', `/reportes/${repId}/anotaciones/${String(multi.json['id'])}/borrar`, 'ana@x.com', {})
+  ok(bo.status === 200, 'POST …/anotaciones/<id>/borrar del autor → 200')
+  // 0.54.0 · renombrar (#80): el dueño.
+  const rn = await call('POST', `/reportes/${repId}/renombrar`, 'ana@x.com', undefined, `_csrf=${csrf('ana@x.com')}&nombre=Cierre%20noviembre`)
+  ok(rn.status === 200 && rn.json['nombre'] === 'Cierre noviembre', 'POST /reportes/<id>/renombrar del dueño → 200 y el nombre nuevo')
 }
 
 // 5 · GET /reportes y las redirecciones de /impresiones

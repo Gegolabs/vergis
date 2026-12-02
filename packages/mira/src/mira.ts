@@ -70,6 +70,11 @@ export interface MiraOutput {
   resolved?: ResolvedNode
   /** Veredicto de frescura de esta corrida: el `watermark` es la procedencia del dato congelado. */
   freshness?: { watermark?: string; stale?: boolean }
+  /**
+   * Con qué se presentó esta corrida: theme y paleta resueltos, y el título de la vista activa (solo
+   * en un PI de varias vistas). Un reporte los congela para verse como el PI que lo produjo (0.54.0).
+   */
+  presentation?: { theme?: string; palette?: string; pageTitle?: string }
 }
 
 /**
@@ -324,6 +329,11 @@ export class MiraBotlet implements Botlet {
       artifacts,
       resolved,
       freshness: { watermark: freshness.watermark?.toISOString(), stale: freshness.stale },
+      presentation: {
+        // La MISMA resolución que usa `renderHtml` (theme del render html declarado o default de plataforma).
+        ...resolveTheme(resolved, renders.find((r) => r.format === 'html')?.theme),
+        ...(pagesNav ? { pageTitle: pagesNav.items.find((p) => p.id === pagesNav.active)?.title } : {}),
+      },
     }
   }
 
