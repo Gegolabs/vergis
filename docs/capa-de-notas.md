@@ -40,7 +40,8 @@ parámetros de navegación), la fecha del dato (`watermark`), la versión del sp
 es un enlace a una vista: es un documento. Abrirlo mañana muestra lo de ayer, que es exactamente lo
 que hace que anotarlo signifique algo.
 
-Nace **solo** de **«Crear reporte»**, en la bandeja del PI. Crear dos veces la misma vista son dos
+Nace **solo** de **«Crear reporte»**, en el tab **Vista** de la bandeja del PI, sección «Sacar una
+copia», junto a las descargas del momento (PDF y CSV). Crear dos veces la misma vista son dos
 reportes: es un acto deliberado, no una reutilización.
 
 El reporte congela dato **ya filtrado por la RLS de su dueño**: nació de un render bajo su identidad,
@@ -89,8 +90,9 @@ las dos (son personales). El archivo se llama `reporte-<slug>-<fecha del dato>-<
 
 ## 4 · El comentario del PI
 
-Cada PI tiene **un hilo**: la conversación de todos sobre ese PI, con respuestas. La bandeja lo abre
-con **«Comentar el PI»**, que muestra el número de comentarios como insignia.
+Cada PI tiene **un hilo**: la conversación de todos sobre ese PI, con respuestas. Vive en su propio
+tab de la bandeja, **Comentarios**, con el número de comentarios en la pestaña, y se lee la primera vez
+que se abre el tab.
 
 - **Autorización.** Lee y escribe el hilo quien puede abrir el PI (el gate de artefacto, `canAccess`).
   Quien no puede recibe `404`, al leer y al escribir, igual que si el PI no existiera. No se consulta

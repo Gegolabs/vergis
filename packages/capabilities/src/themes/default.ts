@@ -5,20 +5,25 @@ import type { Theme } from './index'
 /** Theme claro por defecto (el look base de v0.1). */
 export const defaultTheme: Theme = {
   name: 'default',
+  pagePad: 24,
   tokens: {
     chartBar: '#2563eb',
     chartText: '#334155',
     chartAxis: '#e2e8f0',
     chartSeries: ['#2563eb', '#f59e0b', '#16a34a', '#dc2626', '#9333ea', '#0891b2', '#ea580c', '#65a30d'],
   },
-  wrap({ title, body, meta, controls }) {
+  wrap({ title, body, meta, controls, topbar }) {
     // El theme default es claro y sin paletas conmutables; `palette` no aplica.
     // El corte as-of es convención de PLATAFORMA (#108): el bloque va en el header de TODO theme, y
     // por eso el header existe siempre (antes solo aparecía cuando había `controls`).
     // «Volver al catálogo» (#136 · D2): este theme no tiene logo — su marca de header es el título,
     // y esa marca es el enlace al índice (`/`). Va primera y empuja el resto a la derecha.
     const brand = `<a class="brand" href="/" title="Volver al catálogo" aria-label="Volver al catálogo">${escapeHtml(title)}</a>`
-    const header = `<div class="app-header">${brand}${controls ?? ''}${asOfBlock(meta?.asOf)}</div>`
+    // CAP-238 · Con la barra superior de la plataforma, la marca y el título viven en ella: la cabecera
+    // del theme queda solo con el corte as-of. Sin barra (papel, congelado) es la cabecera de siempre.
+    const header = topbar
+      ? `${topbar}<div class="app-header">${controls ?? ''}${asOfBlock(meta?.asOf)}</div>`
+      : `<div class="app-header">${brand}${controls ?? ''}${asOfBlock(meta?.asOf)}</div>`
     return `<!DOCTYPE html>
 <html lang="es">
 <head>

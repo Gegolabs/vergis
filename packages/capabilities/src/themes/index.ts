@@ -40,6 +40,9 @@ export interface Palette {
 
 export interface Theme {
   name: string
+  /** CAP-238 · Relleno lateral del `body` del theme, en px: la barra superior lo anula para ir de
+   *  borde a borde y pegarse arriba. Sin declarar, 20. */
+  pagePad?: number
   tokens: ThemeTokens
   /**
    * Tokens de chart POR PALETA. Los colores del chart se hornean en el SVG server-side, así que un
@@ -60,8 +63,10 @@ export interface Theme {
   printPalette?: string
   /** Envuelve el body semántico en el documento HTML completo (head, css, cromo).
    *  `controls` (opcional) es el disparador de interacción (Faceta), ubicado en el header.
-   *  `palette` (opcional) fija la paleta inicial del theme (default-theme por tipo de PI). */
-  wrap(args: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string }): string
+   *  `palette` (opcional) fija la paleta inicial del theme (default-theme por tipo de PI).
+   *  `topbar` (opcional, CAP-238) es la barra superior de la plataforma, ya renderizada: presente, el
+   *  theme la pone primera y saca de su cabecera la marca y el título (quedan en la barra). */
+  wrap(args: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string; topbar?: string }): string
 }
 
 import { defaultTheme } from './default'

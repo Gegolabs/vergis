@@ -75,8 +75,6 @@ export const TABLE_INTERACTIVE_CSS = `
 .tray .vt-group-actions button:hover{color:var(--green,#2563eb);border-color:var(--green,#2563eb)}
 .tray .vt-tray-section .vt-clear-all{width:100%;padding:8px;font-size:12px;background:var(--card,#fff);color:var(--fg-dim,#64748b);border:1px solid var(--border,#e2e8f0);border-radius:7px;cursor:pointer}
 .tray .vt-tray-section .vt-clear-all:hover{color:var(--red,#dc2626);border-color:var(--red,#dc2626)}
-.tray .vt-tray-section .vt-export{width:100%;padding:8px;font-size:12px;background:var(--card,#fff);color:var(--fg-dim,#64748b);border:1px solid var(--border,#e2e8f0);border-radius:7px;cursor:pointer}
-.tray .vt-tray-section .vt-export:hover{color:var(--green,#16a34a);border-color:var(--green,#16a34a)}
 .tray .vt-kit-target{margin-bottom:16px}
 .tray .vt-kit-target .vt-kit-target-sel{width:100%;box-sizing:border-box;padding:7px 9px;font-size:13px;border:1px solid var(--border,#e2e8f0);border-radius:7px;background:var(--bg,#fff);color:var(--fg,#1f2937);cursor:pointer}
 .tray .vt-kit-target .vt-kit-target-sel:hover{border-color:var(--green,#2563eb)}
@@ -107,7 +105,6 @@ export const MAGNITUDE_CSS = `
 
 export const TRAY_CSS = `
 .tray{display:flex;flex-direction:column}
-/* «Volver al catálogo» (#136): primera entrada de la bandeja, enlace discreto al índice (/). */
 .tray-foot{margin-top:auto;padding-top:14px;text-align:center}
 .tray-version{font-size:10px;color:var(--fg-dim,#94a3b8);opacity:.6;letter-spacing:.03em}
 .tray-version a{color:inherit;text-decoration:none}
@@ -115,11 +112,12 @@ export const TRAY_CSS = `
 .tray-credit{border-top:none;padding-top:3px;font-size:9px;line-height:1.5;color:var(--fg-dim,#94a3b8);opacity:.32;word-break:break-word}
 .tray-tabin{position:absolute;width:0;height:0;opacity:0;pointer-events:none}
 .tray-tabs{display:flex;gap:2px;margin-bottom:14px;border-bottom:1px solid var(--border,#e2e8f0)}
-.tray-tablabel{flex:1;text-align:center;font-size:12px;padding:7px 4px;cursor:pointer;color:var(--fg-dim,#94a3b8);border-bottom:2px solid transparent;margin-bottom:-1px;user-select:none}
+.tray-tablabel{flex:1 1 auto;white-space:nowrap;text-align:center;font-size:12px;padding:7px 3px;cursor:pointer;color:var(--fg-dim,#94a3b8);border-bottom:2px solid transparent;margin-bottom:-1px;user-select:none}
 .tray-tablabel:hover{color:var(--fg,#1f2937)}
-#vergis-tt-controles:checked~.tray-tabs .tt-controles,#vergis-tt-guardados:checked~.tray-tabs .tt-guardados,#vergis-tt-config:checked~.tray-tabs .tt-config{color:var(--green,#2563eb);border-bottom-color:var(--green,#2563eb);font-weight:600}
+#vergis-tt-controles:checked~.tray-tabs .tt-controles,#vergis-tt-vista:checked~.tray-tabs .tt-vista,#vergis-tt-comentarios:checked~.tray-tabs .tt-comentarios,#vergis-tt-config:checked~.tray-tabs .tt-config{color:var(--green,#2563eb);border-bottom-color:var(--green,#2563eb);font-weight:600}
 .tray-panel{display:none}
-#vergis-tt-controles:checked~.tray-panel-controles,#vergis-tt-guardados:checked~.tray-panel-guardados,#vergis-tt-config:checked~.tray-panel-config{display:block}
+#vergis-tt-controles:checked~.tray-panel-controles,#vergis-tt-vista:checked~.tray-panel-vista,#vergis-tt-comentarios:checked~.tray-panel-comentarios,#vergis-tt-config:checked~.tray-panel-config{display:block}
+.tray-vista-titulo{margin-bottom:4px}
 .tray-empty{font-size:12px;line-height:1.5;color:var(--fg-dim,#94a3b8);padding:10px 2px}
 .tray-saved .vt-save-new{display:flex;gap:6px;margin:6px 0 14px}
 .tray-saved .vt-save-name{flex:1;min-width:0;box-sizing:border-box;padding:6px 8px;font-size:13px;border:1px solid var(--border,#e2e8f0);border-radius:6px;background:var(--bg,#fff);color:var(--fg,#1f2937)}

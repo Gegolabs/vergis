@@ -238,6 +238,10 @@ export class MiraBotlet implements Botlet {
     // nombra al operador y NO se borra — si la spec vuelve a declararlo, reaparece.
     const pins = this.resolvePins(spec, ctx.params?.['pins'], host)
 
+    // CAP-238 · La BARRA SUPERIOR de la plataforma (marcas de la instancia, destino del título, avatar).
+    // Es presentación del serving, como las notas: Mira no la lee, solo la pasa al render.
+    const topbar = ctx.params?.['topbar']
+
     // 5a · Interacción declarada acotada (doc 2 §10): si hay filtro, se materializan
     // los datasets para que la Faceta filtre client-side, sin nuevas queries.
     let interactive: { datasets: Record<string, Record<string, unknown>[]>; filters: NonNullable<NonNullable<MiraSpec['interactions']>['filters']> } | undefined
@@ -288,7 +292,7 @@ export class MiraBotlet implements Botlet {
         host.log({ type: 'mira-render-skip', botletId: this.id, format: r.format, reason: 'no soportado en v0.1' })
         continue
       }
-      html = await this.renderHtml(resolved, spec, freshness, interactive, pagesNav, controlsResolved, carryCtx, filtersResolved, fltCarry, r.theme, host, identity, notasRender, asOfParam, print, pdfUrl, { contextSeals, back, drillFrom, stateKey, fltNav }, pins)
+      html = await this.renderHtml(resolved, spec, freshness, interactive, pagesNav, controlsResolved, carryCtx, filtersResolved, fltCarry, r.theme, host, identity, notasRender, asOfParam, print, pdfUrl, { contextSeals, back, drillFrom, stateKey, fltNav }, pins, topbar)
       host.log({ type: 'mira-render', botletId: this.id, format: 'html' })
     }
 
@@ -558,6 +562,7 @@ export class MiraBotlet implements Botlet {
     pdfUrl?: string,
     drill?: { contextSeals: unknown[]; back: { title: string; query: string }[]; drillFrom?: string; stateKey?: string; fltNav?: { ctx: CtxValues; from?: string } },
     pins?: { pinned: string[]; pinOwner?: { action: string; csrf: string; refs: string[] } },
+    topbar?: unknown,
   ): Promise<string> {
     // Theme/paleta por TIPO de PI (default de plataforma; el theme del spec, si existe, gana).
     const { theme, palette } = resolveTheme(resolved, themeOverride)
@@ -592,6 +597,8 @@ export class MiraBotlet implements Botlet {
         // CAP-234 · Solo viajan si hay algo: sin fijados ni dueño, los params son los de siempre.
         ...(pins?.pinned.length ? { pinned: pins.pinned } : {}),
         ...(pins?.pinOwner ? { pinOwner: pins.pinOwner } : {}),
+        // CAP-238 · Solo viaja si el serving la mandó: sin ella, la cabecera del theme de siempre.
+        ...(topbar ? { topbar } : {}),
       },
       identity,
     ))

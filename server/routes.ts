@@ -519,7 +519,10 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
         .indexReports(all, identity)
         .then((v) => (svc ? v.filter((r) => principalPermitePi(svc!, r.code)) : v))
         .then(async (visible) => {
-          if (visible.length === 1) {
+          // CAP-238 · `/?catalogo` es el catálogo DE VERDAD aunque haya un solo PI visible: es el destino
+          // de la marca de la plataforma, y un clic en el logo que devuelve al mismo PI sería un no-op.
+          const pideCatalogo = new URLSearchParams((req.url ?? '').split('?')[1] ?? '').has('catalogo')
+          if (visible.length === 1 && !pideCatalogo) {
             // Un solo visible: se sirve EN LA RAÍZ, como siempre… mientras sea Mira. Un Let de otra
             // familia emite su propio HTML con enlaces relativos a `/<slug>` (imágenes, API, reportes):
             // servirlo en `/` le rompería cada URL que emite. Por eso redirige en vez de renderizar.

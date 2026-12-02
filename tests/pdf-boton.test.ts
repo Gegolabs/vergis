@@ -1,5 +1,5 @@
-// Botón «Descargar PDF» (issue #65 · D9) — grupo «Descargar» a nivel de DOCUMENTO, server-rendered en
-// el tab Controles de la bandeja. Su href preserva la navegación SERVER-SIDE (página activa + `ctx.*`
+// Botón «PDF» (issue #65 · D9) — a nivel de DOCUMENTO, server-rendered en la sección «Sacar una copia»
+// del tab Vista de la bandeja (CAP-238), junto a «Crear reporte» y al CSV. Su href preserva la navegación SERVER-SIDE (página activa + `ctx.*`
 // + `flt.*`): el PDF congela exactamente lo que el consumidor está mirando del lado del servidor.
 //
 // El binario es UNO solo: sin `pdfUrl` no hay botón (y sin la env no hay endpoint). Un botón muerto es
@@ -28,7 +28,7 @@ async function render(params: Record<string, unknown>): Promise<string> {
   return html
 }
 
-describe('bandeja · grupo «Descargar» (D9)', () => {
+describe('bandeja · el PDF en «Sacar una copia» (D9 · CAP-238)', () => {
   it('el href preserva página activa, ctx y flt del servidor', async () => {
     const filters: FilterResolved[] = [{ id: 'tipo', label: 'Tipo', multi: true, options: ['a', 'b'], selected: ['a'] }]
     const html = await render({
@@ -40,9 +40,13 @@ describe('bandeja · grupo «Descargar» (D9)', () => {
       fltCarry: { tipo: ['a'] },
     })
     expect(html).toContain('href="/pi-01/pdf?page=resumen&amp;ctx.oc=123&amp;flt.tipo=a"')
-    expect(html).toContain('class="faceta tray-descargar"')
-    expect(html).toContain('<div class="faceta-title">Descargar</div>')
-    expect(html).toContain('Descargar PDF')
+    expect(html).toContain('<div class="faceta-title">Sacar una copia</div>')
+    expect(html).toMatch(/<a class="tray-pdfbtn tray-copia-btn" href="[^"]*"[^>]*>PDF<\/a>/)
+    // …y vive en el panel Vista, no en Controles.
+    const vista = html.slice(html.indexOf('<div class="tray-panel tray-panel-vista">'), html.indexOf('<div class="tray-panel tray-panel-config">'))
+    expect(vista).toContain('tray-pdfbtn')
+    // Con PDF del servidor, «Imprimir» no se ofrece: dos caminos al mismo resultado confunden.
+    expect(html).not.toContain('class="tray-print')
   })
 
   it('sin página ni contexto → el href es la URL pelada', async () => {
@@ -53,27 +57,23 @@ describe('bandeja · grupo «Descargar» (D9)', () => {
   it('sin pdfUrl → superficie idéntica a hoy: ni botón ni sección', async () => {
     const html = await render({ piece: PIECE })
     expect(html).not.toContain('tray-pdfbtn')
-    expect(html).not.toContain('tray-descargar')
+    // Sin PDF del servidor, «Imprimir» queda como el único camino al papel.
+    expect(html).toContain('<button type="button" class="tray-print tray-copia-btn" onclick="window.print()">Imprimir</button>')
   })
 
   it('en print el botón no existe (el shell de la bandeja no se compone)', async () => {
     const html = await render({ piece: PIECE, pdfUrl: '/pi-01/pdf', print: true })
     expect(html).not.toContain('tray-pdfbtn')
-    expect(html).not.toContain('tray-descargar')
+    expect(html).not.toContain('tray-copia')
   })
 
-  it('dashboard SIN tabla ni filtros pero con pdfUrl → la sección existe y Controles es el tab por defecto', async () => {
-    const html = await render({ piece: DASHBOARD, pdfUrl: '/pi-02/pdf' })
-    expect(html).toContain('tray-descargar')
-    expect(html).toContain('id="vergis-tt-controles" class="tray-tabin" checked')
-    expect(html).not.toContain('Esta vista no tiene filtros disponibles.')
-    // El CSS del botón viaja solo cuando hay sección que estilar.
-    expect(html).toContain('.tray .tray-pdfbtn')
-  })
-
-  it('el mismo dashboard sin pdfUrl aterriza en Config con su empty-state', async () => {
-    const html = await render({ piece: DASHBOARD })
-    expect(html).toContain('id="vergis-tt-config" class="tray-tabin" checked')
-    expect(html).toContain('Esta vista no tiene filtros disponibles.')
+  it('dashboard SIN tabla ni filtros, con o sin pdfUrl → aterriza en Vista; Controles dice que no hay filtros', async () => {
+    for (const pdfUrl of ['/pi-02/pdf', undefined]) {
+      const html = await render({ piece: DASHBOARD, ...(pdfUrl ? { pdfUrl } : {}) })
+      expect(html).toContain('id="vergis-tt-vista" class="tray-tabin" checked')
+      expect(html).not.toMatch(/id="vergis-tt-(controles|config)"[^>]*\schecked/)
+      expect(html).toContain('Este PI no tiene filtros.')
+      expect(html.includes('tray-pdfbtn')).toBe(!!pdfUrl)
+    }
   })
 })

@@ -68,6 +68,7 @@ const CHART_TOKENS_BY_PALETTE: Record<string, ThemeTokens> = {
  */
 export const robleTheme: Theme = {
   name: 'roble',
+  pagePad: 20,
   tokens: CHART_TOKENS_GRUVBOX,
   chartTokensByPalette: CHART_TOKENS_BY_PALETTE,
   palettes: [
@@ -77,7 +78,7 @@ export const robleTheme: Theme = {
   ],
   // Papel (#65 · D6): «blanco» es el juego calibrado sobre fondo blanco de este theme.
   printPalette: 'blanco',
-  wrap({ title, body, meta, controls, palette }: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string }) {
+  wrap({ title, body, meta, controls, palette, topbar }: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string; topbar?: string }) {
     const initialPalette = palette && ['gruvbox', 'claro', 'blanco'].includes(palette) ? palette : 'gruvbox'
     // «Volver al catálogo» (#136 · D2): el logo del header es el enlace al índice (`/`). El `<a>`
     // hereda las dimensiones del `<img>` y no altera el layout del header.
@@ -263,7 +264,13 @@ export const robleTheme: Theme = {
 </style>
 </head>
 <body>
-<header class="app-header">${logo}<h1>${escapeHtml(title)}</h1>${controls ?? ''}${metaBlock}</header>
+${
+  // CAP-238 · Con la barra superior de la plataforma, el logo fijo y el título salen de la cabecera del
+  // theme (la marca de la plataforma es configuración de la instancia): queda el corte as-of.
+  topbar
+    ? `${topbar}<div class="app-header app-header-asof">${controls ?? ''}${metaBlock}</div>`
+    : `<header class="app-header">${logo}<h1>${escapeHtml(title)}</h1>${controls ?? ''}${metaBlock}</header>`
+}
 ${body}
 <div class="app-footer">
   <span class="footer-org">${escapeHtml(meta?.org ?? '')}${meta?.org && meta?.classification ? ' · ' : ''}${meta?.classification ? `<span class="footer-conf">${escapeHtml(classificationLabel(meta.classification))}</span>` : ''}</span>

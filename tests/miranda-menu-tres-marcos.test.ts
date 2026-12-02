@@ -174,9 +174,14 @@ describe('#307 · la causa raíz: el menú se arma en varios marcos y ninguno pu
     expect(j, 'no se encontró `avatarFor` en serve-rls.ts').toBeGreaterThan(-1)
     const cuerpo = SERVE.slice(j, SERVE.indexOf('},', j))
     expect(cuerpo, '/reportes arma su avatar sin resolver el scope de Miranda').toMatch(/hasMirandaFor\(email, isAdmin\)/)
-    // Y el catálogo tampoco re-deriva el predicado a mano: lo pide a la misma función.
-    const k = SERVE.indexOf('const renderIndexPage =')
-    expect(k, 'no se encontró `renderIndexPage` en serve-rls.ts').toBeGreaterThan(-1)
+    // Y el catálogo tampoco re-deriva el predicado a mano: lo pide a la misma función. Desde CAP-238 el
+    // menú del catálogo vive en `avatarDeIdentidad` (lo comparte con la barra superior de cada PI), y
+    // `renderIndexPage` lo pide a esa función.
+    const r = SERVE.indexOf('const renderIndexPage =')
+    expect(r, 'no se encontró `renderIndexPage` en serve-rls.ts').toBeGreaterThan(-1)
+    expect(SERVE.slice(r, SERVE.indexOf('const canOpenPi =', r))).toMatch(/await avatarDeIdentidad\(emailLc\)/)
+    const k = SERVE.indexOf('async function avatarDeIdentidad(')
+    expect(k, 'no se encontró `avatarDeIdentidad` en serve-rls.ts').toBeGreaterThan(-1)
     const catalogo = SERVE.slice(k, SERVE.indexOf('const canOpenPi =', k))
     expect(catalogo).toMatch(/const hasMiranda = await hasMirandaFor\(emailLc, isAdmin\)/)
     expect(catalogo, 'el catálogo re-deriva el scope en vez de usar la función única').not.toMatch(/isMember\(config\.miranda\.scopeGroup/)

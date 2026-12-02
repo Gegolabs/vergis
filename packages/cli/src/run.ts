@@ -104,6 +104,11 @@ export interface RunOptions {
    * jamás la spec. Ausente ⇒ el render de siempre.
    */
   pins?: { refs: string[]; owner?: { action: string; csrf: string } }
+  /**
+   * CAP-238 · La barra superior de la plataforma (marcas de la instancia, destino del título, avatar).
+   * La pone el serving SOLO para la página viva de un PI; ausente ⇒ la cabecera del theme de siempre.
+   */
+  topbar?: unknown
 }
 
 export interface RunOutcome {
@@ -185,6 +190,7 @@ export async function runSpec(options: RunOptions): Promise<RunOutcome> {
       print: options.print,
       pdfUrl: options.pdfUrl,
       pins: options.pins,
+      topbar: options.topbar,
     },
   })
   botler.stop()

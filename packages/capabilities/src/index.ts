@@ -37,7 +37,9 @@ export { TABLE_SSR_MAX_ROWS, TABLE_PRINT_MAX_ROWS, magnitudeColumns } from './re
 export { MAGNITUDE_CSS } from './piece-css'
 export { renderCsvPiece } from './render-csv-piece'
 export type { ResolvedNode, TableColumn, TableGroupDecl, ChartSort, FilterResolved, PagesNav } from './piece-types'
-export { renderNotasTraySection, llaveCanonicaDeFila, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'
+export { renderNotasCrearReporte, renderNotasComentariosPanel, renderNotasBadge, llaveCanonicaDeFila, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'
+export { renderTopBar, renderTopBarTray, TOPBAR_CSS, CATALOGO_HREF } from './topbar'
+export type { BrandMark, InstanceBrand, TopbarParams, TopbarView } from './topbar'
 export type { NotasRenderContext, TablaAncla } from './notas-render'
 export {
   TABLE_RUNTIME_SOURCE,

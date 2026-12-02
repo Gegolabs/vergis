@@ -58,16 +58,20 @@ const PYL: TableGroupDecl = { by: ['n1', 'n2'], label: 'cuenta', open: 1 }
  * tabla con `sortBy`, plana, con `start: collapsed`, con drill y tonos, estática, en papel, y un spec
  * completo (parse → compose → render). Si se rompe por otro cambio legítimo de la tabla, se recalcula con
  * el `main` de ese momento — nunca con la rama.
+ * Y por CAP-238 (bandeja por intención): diferenciado el HTML de `main` (0c57173) contra la rama, lo
+ * único distinto es la bandeja —tabs Controles · Vista · Config, la sección «Sacar una copia» con el CSV
+ * y el «Imprimir», el CSV fuera del kit de Controles y su CSS— más dos comentarios del runtime de tabla
+ * que viajan en el documento. La tabla no cambia, y el papel conserva su hash.
  */
 describe('golden · sin las llaves nuevas, el documento es el de main byte a byte', () => {
   const GOLDEN: Record<string, string> = {
-    'interactiva-sortBy': 'ca71d8a7f5a769e0e41fcb2c5362a66820b31054dbfc68c303a24d07f4d2c60f',
-    'interactiva-plana': '8fa9c8b8b548fbcc14911074ac39b3c1fdf51566c53a0acbb3a6940742d5567d',
-    'interactiva-collapsed': 'e8b792ea9a0f89e521fc20ed7f3c77a7860c8fbdf87eeca81b7744e44de63089',
-    'interactiva-drill-tones': '052875178d47db55077bc1a607de480bb365d1d28cd546ddfa3efa0843514bdf',
-    estatica: 'e3a156fa2cc01a1be192a877b97ae2a122bca73d59ae04320920217750aa19ee',
+    'interactiva-sortBy': '2c4b52b985d9dafeb8d7d8ca0d795fb64b8deeb4555773c81feec1b26844f1e4',
+    'interactiva-plana': 'b899fadfda523db38ae9567a82986dbac51eb13fb4ba4a113761219a95064873',
+    'interactiva-collapsed': '660ef48d485c181e6fbbe808c7898f2b8f28f383d4a155b33f87429c87daa6eb',
+    'interactiva-drill-tones': '84071f1c3ece968cb6aadeaa878f684b5c93ee374df916f1e8d4861f85287cd3',
+    estatica: '6f0854bbc31a6ba03c75474a5176edfcd761399550d1c8a6257a53f0686173cf',
     papel: '5d0e7db23440ba43a00e8be1780aa6e1b56b627e3c3c60d5be9acf28fb526cc5',
-    spec: '88c1438adc234c05f315bdc944c2ff94f3cd015e91f2495918cc2ebed3728c7e',
+    spec: '29e28dd36ba6921580b1a970ba370f9933b324217cf02e2241693961a59b70c0',
   }
   it.each(CASOS)('%s', async (n, node, opts) => {
     expect(sha(await html(node, opts))).toBe(GOLDEN[n])

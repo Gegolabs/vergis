@@ -160,7 +160,8 @@ export function avatarMenu(opts: {
   const it = (href: string, label: string): string => `<a href="${href}">${escapeHtml(label)}</a>`
   const rd = encodeURIComponent(opts.signoutRd ?? '/admin')
   let m = `<div class="avhead">${escapeHtml(email || '(anónima)')}${isAdmin ? '<span class="avrole">admin</span>' : ''}</div>`
-  m += it('/', 'Catálogo de PIs')
+  // CAP-238 · `/?catalogo`: el catálogo aunque la identidad vea un solo PI (`/` la llevaría a ese PI).
+  m += it('/?catalogo', 'Catálogo de PIs')
   if (opts.hasCargas) m += it('/cargar', 'Cargar archivos')
   m += `<div class="sep"></div>`
   m += it('/admin/perfil', 'Perfil')

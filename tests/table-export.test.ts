@@ -3,14 +3,18 @@ import { TABLE_RUNTIME_SOURCE, vtCsvCell, vtCsv, vtCsvName, vtDownloadName } fro
 import { TABLE_INTERACTIVE_CSS } from '../packages/capabilities/src/piece-css'
 
 /**
- * Export CSV de la vista actual (issue #61 / TX-01): el runtime de tabla ofrece «Descargar CSV»
- * en la bandeja común. El handler exporta la VISTA (vtApply: filtros + búsqueda aplicados), con
+ * Export CSV de la vista actual (issue #61 / TX-01): el runtime de tabla exporta la tabla del kit
+ * visible desde el botón «CSV» de «Sacar una copia», en el tab Vista de la bandeja (CAP-238). El handler exporta la VISTA (vtApply: filtros + búsqueda aplicados), con
  * columnas visibles (las notas nunca viajan), separador ';' (Excel es-CL) y BOM UTF-8.
  */
 describe('table-runtime · export CSV (issue #61)', () => {
   it('el bundle del runtime incluye el botón y el handler de export', () => {
-    expect(TABLE_RUNTIME_SOURCE).toContain('vt-export')
-    expect(TABLE_RUNTIME_SOURCE).toContain('Descargar CSV (vista actual)')
+    // El kit guarda la exportación de SU tabla; el coordinador cablea el botón del tab Vista.
+    expect(TABLE_RUNTIME_SOURCE).toContain('sec.__vtExport = function(){')
+    expect(TABLE_RUNTIME_SOURCE).toContain("document.querySelector('.tray .tray-csvbtn')")
+    expect(TABLE_RUNTIME_SOURCE).toContain("'CSV de '+")
+    // …y el kit de Controles ya no trae su propio «Descargar».
+    expect(TABLE_RUNTIME_SOURCE).not.toContain('Descargar CSV (vista actual)')
     // El export respeta la vista filtrada.
     expect(TABLE_RUNTIME_SOURCE).toContain('var rc = renderCols();')
     expect(TABLE_RUNTIME_SOURCE).toContain('vtApply(rows, state)')
@@ -24,8 +28,8 @@ describe('table-runtime · export CSV (issue #61)', () => {
     expect(() => new Function(TABLE_RUNTIME_SOURCE)).not.toThrow()
   })
 
-  it('el CSS trae el estilo del botón de export', () => {
-    expect(TABLE_INTERACTIVE_CSS).toContain('.vt-export')
+  it('el CSS del kit ya no estila un botón de export propio (lo estila «Sacar una copia»)', () => {
+    expect(TABLE_INTERACTIVE_CSS).not.toContain('.vt-export')
   })
 
   it('el handler usa las funciones puras, no una copia inline', () => {
