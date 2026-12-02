@@ -63,6 +63,24 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+## 0.53.1 — 2026-12-02
+
+Corrige el pre-flight de esquema de la herramienta de anillos: negaba promociones y rollbacks compatibles en cuanto dos stores estaban en esquemas distintos.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada obligatorio.** Sin migración ni cambio de esquema; el nodo es el mismo de 0.53.0. Volver a 0.53.0 no exige restaurar nada.
+2. **La herramienta de anillos cambia:** `vergis-ops exec rollout tool 0.53.1` (o `botler-rollout` del tag) antes de instalar, como siempre. Con la herramienta de 0.53.0 o anterior, una instancia con gobierno en esquema 1 y notas en 2 —toda instancia que pasó por 0.51.0— no puede promover ni hacer rollback por anillos sin `--no-schema-gate`.
+3. **Plugin `vergis`:** sin cambios propios.
+
+### Rollout: el pre-flight de esquema compara cada store consigo mismo (#73, PR #74)
+
+`schema_gate` de `deploy/rollout/botler-rollout` tomaba el menor `schemaSupported` y el mayor `fileVersion` **entre stores distintos**. Con gobierno 1/1 y notas 2/2 respondía «el candidato soporta esquema 1 y el archivo del store está en 2» y negaba, aunque cada store era compatible. Ahora cada store se compara con su propio archivo; basta uno incompatible para negar, y el mensaje lo nombra (`el store 'notas': el candidato soporta esquema 2 y el archivo está en 3`). La línea de éxito lista cada store (`gobierno 1/1 · notas 2/2 → compatible`). El gate sigue fallando cerrado: sin `/contrato` o sin stores declarados, aborta.
+
+**Medido.** Visto en producción el 2026-12-02: un candidato con el mismo digest que el activo, negado con gobierno 1/1 y notas 2/2 en su `/contrato`. `tests/deploy-anillos.test.ts` (en CI), con el `docker` falso que ahora modela varios stores: dos stores compatibles en esquemas distintos promueven; uno incompatible niega, lo nombra y no toca el borde ni el plano de control. **Control negativo:** los dos tests fallan con el `botler-rollout` de 0.53.0.
+
+**Qué exige al operador:** la herramienta de 0.53.1. Nada más.
+
 ## 0.53.0 — 2026-12-01
 
 Todo PI vivo y el catálogo llevan la misma **barra superior fija**, y la **bandeja** se ordena en cuatro tabs por intención: Controles, Vista, Comentarios y Config.

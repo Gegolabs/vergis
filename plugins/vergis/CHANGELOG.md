@@ -7,6 +7,10 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
 
 ## Sin publicar
 
+## 0.53.1 — 2026-12-02
+
+Sin cambios propios del plugin: sube en lockstep con el Producto.
+
 ## 0.53.0 — 2026-12-01
 
 Sin cambios propios del plugin: sube en lockstep con el Producto.
