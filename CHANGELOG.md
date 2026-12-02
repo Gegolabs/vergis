@@ -63,7 +63,20 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### PDF: las tablas anchas caben en la hoja y ninguna fila se pierde (#78)
+## 0.53.2 — 2026-12-02
+
+Corrige el PDF de reportes y de PIs con tablas anchas: dejan de perder filas y caben en la hoja.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada obligatorio.** Sin migración ni cambio de esquema; el sidecar `vergis-pdf` no cambia. Volver a 0.53.1 no exige restaurar nada.
+2. **Cambia lo que ven los usuarios en el PDF:** las tablas anchas salen con letra menor o en bloques de columnas, con una línea que lo dice, y toda tabla puede empezar en la página donde termina lo anterior. Conviene avisarlo a quien descargue PDF.
+3. **La herramienta de anillos** es la de 0.53.2 (`vergis-ops exec rollout tool 0.53.2`), como siempre; no cambió desde 0.53.1.
+4. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** medido con WeasyPrint 63.1 fuera del contenedor, sobre reproducciones sintéticas; no sobre el reporte que motivó el issue.
+
+### PDF: las tablas anchas caben en la hoja y ninguna fila se pierde (#78, PR #83)
 
 El PDF de un reporte (`/reportes/<id>/pdf`) y el del PI vivo (`/<slug>/pdf`) tenían dos defectos independientes con una tabla ancha y larga, medidos con WeasyPrint 63.1 (la versión del sidecar `vergis-pdf`):
 
