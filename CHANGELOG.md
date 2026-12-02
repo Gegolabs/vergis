@@ -63,6 +63,8 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+## 0.54.0 — 2026-12-02
+
 El reporte se lee como parte de la plataforma: lleva la barra superior, sus **anotaciones se ven junto a lo que anotan** (también una sobre varias filas), tiene **un solo nombre**, que su autor puede cambiar, y su PDF es un documento con cabecera y pie.
 
 **Qué exige al operador, en una mirada** (el detalle está en cada sección):
