@@ -24,8 +24,9 @@
 
 | 018 | `work/018-generador-datadoc/` — directorio · diseño (Fable) del generador del Datadoc en el nodo: la unidad de medición es la conexión (`database_ref`) y no el dominio, dos slices nuevos de instancia (`VERGIS_WRITERS`, `VERGIS_SEMANTICA`), caché del modelo medido en disco con sello por conexión, y la salida servida por el mismo `resolveStatic` de CAP-195. Los conteos de filas solo sobre tablas no gobernadas o abiertas | 2026-09-21 | 018 | issue #304 · continúa #319/CAP-195 · instancia R.O.B.L.E. (`gen-datadoc.mjs`) |
 | 019 | `work/019-consola-sql/` — directorio · diseño (Fable) de la Consola SQL: NO ejecuta bajo el SP de serving (es Admin de los workspaces y su prelude no usa `@read_only` ⇒ bypass por dos vías), sino bajo un principal de consola `Viewer` por Conector con los claims del ingeniero y `@read_only = 1` en conexión dedicada. Gate binario fail-closed por Conector, auditoría hash-encadenada, y un mecanismo bloqueante sin medir en Fabric (que `@read_only` se honre) | 2026-09-21 | 019 | issue #306 · reabre la decisión de #61 (XLSX) |
+| 022 | `work/022-reportes-054/` — directorio · diseño 0.54.0 del reporte (#75–#80): barra de la plataforma en pantalla y cabecera de documento solo en el PDF, anotaciones junto a lo que anotan (de fila, al final de la fila), una anotación sobre varias filas, un solo nombre y renombrar, y la regla de papel para tablas anchas. Trae la reproducción medida de #78 (filas perdidas en silencio y tabla fuera de la hoja, con su arnés y sus dos controles) y la maqueta con capturas. Para aprobación de César | 2026-12-02 | 022 | issues #75–#80 · CAP-236/237/238 |
 
-Próximo disponible: 020
+Próximo disponible: 023
 
 ---
 
