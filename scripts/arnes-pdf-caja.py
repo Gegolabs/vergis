@@ -11,6 +11,12 @@ RESULTANTE con PyMuPDF, sin recortar a la página:
                de la fila, sobre el texto del PDF).
   · DENTRO     ninguna de las dos.
 
+El PIE DE PÁGINA de un reporte (0.54.0: `@page` con su nombre a la izquierda y «Página N de M» a la
+derecha) va, como todo pie, en el margen inferior: fuera de la caja de contenido y dentro de la hoja.
+No cuenta como desborde SOLO si es exactamente eso —el texto declarado en el `@bottom-left` del
+documento o «Página N de M», en la franja del margen inferior, entre los márgenes laterales—; se informa
+aparte («pie N»). Cualquier otro texto en esa franja, o el pie fuera de ella, sigue siendo DESBORDA.
+
     python scripts/arnes-pdf-caja.py <OUT>
 
 rc 0 = controles válidos y todos los casos DENTRO y completos · rc 1 = controles válidos y algún caso
@@ -51,8 +57,30 @@ def fetcher(url, *a, **k):
     raise ValueError("bloqueado: " + url[:80])
 
 
+PAGINA_RE = re.compile(r"^Página \d+ de \d+$")
+
+
+def pie_declarado(html):
+    """El texto del `@bottom-left` del documento (el pie de un reporte), o None."""
+    m = re.search(r'@bottom-left\{content:"((?:[^"\\]|\\.)*)"', html)
+    if not m:
+        return None
+    return re.sub(r"\\(.)", r"\1", m.group(1)).replace("\\3c ", "<")
+
+
+def es_pie(sp_text, r, W, H, pie):
+    """¿Es este trozo el pie de página declarado, en la franja del margen inferior?"""
+    en_franja = r.y0 >= H - MARGEN - TOL and r.y1 <= H + TOL and r.x0 >= MARGEN - TOL and r.x1 <= W - MARGEN + TOL
+    if not en_franja:
+        return False
+    t = sp_text.strip()
+    return bool(PAGINA_RE.match(t)) or (pie is not None and t in pie)
+
+
 def medir(path, filas_re, filas_n):
     html = open(path, encoding="utf-8").read()
+    pie = pie_declarado(html)
+    pies = 0
     pdf = HTML(string=html, base_url=None, url_fetcher=fetcher).write_pdf()
     open(os.path.splitext(path)[0] + ".pdf", "wb").write(pdf)
     doc = fitz.open(stream=pdf, filetype="pdf")
@@ -71,6 +99,9 @@ def medir(path, filas_re, filas_n):
                         continue
                     r = fitz.Rect(sp["bbox"])
                     max_x = max(max_x, r.x1)
+                    if not caja.contains(r) and es_pie(sp["text"], r, W, H, pie):
+                        pies += 1
+                        continue
                     if not caja.contains(r):
                         fuera += 1
                         if not ejemplo:
@@ -90,6 +121,7 @@ def medir(path, filas_re, filas_n):
         "incompleto": vistas < filas_n,
         "paginas": len(doc),
         "fuera": fuera,
+        "pies": pies,
         "max_x": max_x,
         "caja_x": caja_x,
         "filas": vistas,
@@ -116,7 +148,7 @@ def main():
         m = medir(os.path.join(out, c["archivo"]), man["filasRe"], c["filas"])
         estado = m["veredicto"] + (" INCOMPLETO" if m["incompleto"] else "")
         forma = " · partida" if m["partida"] else (" · compacta" if m["compacta"] else "")
-        linea = (f"{estado:<20} {c['archivo']:<34} {m['paginas']:>3} pág · fuera {m['fuera']:>4} · "
+        linea = (f"{estado:<20} {c['archivo']:<34} {m['paginas']:>3} pág · fuera {m['fuera']:>4} · pie {m['pies']:>3} · "
                  f"x máx {m['max_x']:.0f}/{m['caja_x']:.0f} pt · filas {m['filas']}/{c['filas']}{forma}"
                  + (f" · p.ej. {m['ejemplo']}" if m["ejemplo"] else ""))
         if c.get("espera"):
