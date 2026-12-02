@@ -237,9 +237,13 @@ describe('notas-store · migración desde 0.50.0 (esquema 1 → 2)', () => {
     await s.close()
     const db = await openSqliteDb(file)
     expect(Number(db.exec("PRAGMA user_version")[0].values[0][0])).toBe(NOTAS_SCHEMA_VERSION)
-    for (const t of ['impresion', 'comparticion', 'entrega', 'nota_llave']) {
+    for (const t of ['comparticion', 'entrega', 'nota_llave']) {
       expect(db.exec(`SELECT * FROM ${t} ORDER BY 1`)[0]?.values ?? []).toEqual(volcado[t])
     }
+    // `impresion` suma `nombre` en 0.54.0 (nula): las columnas del esquema 1, idénticas.
+    expect(
+      db.exec(`SELECT id, pi_slug, owner, created_at, last_activity, page, ctx_json, spec_version, watermark, substrate_hash, explicita, frozen_json FROM impresion ORDER BY 1`)[0].values,
+    ).toEqual(volcado['impresion'])
     expect(
       db.exec(`SELECT id, especie, autor, created_at, edited_at, contenido_tipo, contenido, audio_ref, parent_id, impresion_id, objetivo_tipo, objetivo_json, entity_ref, llave_json, campo, ref_rota FROM nota ORDER BY id`)[0].values,
     ).toEqual(volcado['nota'])
@@ -314,5 +318,98 @@ describe('notas-store · entrega (estructura D13) y retención (A7)', () => {
     expect(purgados).toEqual([vieja.id])
     expect(await s.getImpresion(vieja.id)).toBeNull()
     expect(await s.getImpresion(nueva.id)).not.toBeNull()
+  })
+})
+
+// ── Migración de 0.54.0 (`impresion.nombre`, sin subir el esquema) ──────────────────────────────────
+// El DDL de abajo es, textual, el de `notas-store.ts` en 0.53.1 (esquema 2). El fixture tiene un reporte,
+// una anotación con una respuesta y una compartición vigente.
+const DDL_V2 = [
+  `CREATE TABLE impresion (id TEXT PRIMARY KEY, pi_slug TEXT NOT NULL, owner TEXT NOT NULL, created_at TEXT NOT NULL, last_activity TEXT NOT NULL, page TEXT, ctx_json TEXT, spec_version TEXT, watermark TEXT, substrate_hash TEXT NOT NULL, explicita INTEGER NOT NULL DEFAULT 0, frozen_json TEXT NOT NULL)`,
+  `CREATE TABLE nota (id TEXT PRIMARY KEY, especie TEXT NOT NULL CHECK (especie IN ('anotacion','comentario')), autor TEXT NOT NULL, created_at TEXT NOT NULL, edited_at TEXT, contenido_tipo TEXT NOT NULL CHECK (contenido_tipo IN ('texto','voz')), contenido TEXT NOT NULL, audio_ref TEXT, parent_id TEXT, impresion_id TEXT, objetivo_tipo TEXT CHECK (objetivo_tipo IN ('celda','fila','agregado','elemento','impresion')), objetivo_json TEXT, entity_ref TEXT, llave_json TEXT, campo TEXT, ref_rota INTEGER NOT NULL DEFAULT 0, pi_slug TEXT, page TEXT, watermark TEXT, legado INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE nota_llave (nota_id TEXT NOT NULL, llave TEXT NOT NULL, valor TEXT NOT NULL, PRIMARY KEY (nota_id, llave))`,
+  `CREATE TABLE comparticion (id TEXT PRIMARY KEY, impresion_id TEXT NOT NULL, emisor TEXT NOT NULL, receptor TEXT NOT NULL, created_at TEXT NOT NULL, revocada_at TEXT)`,
+  `CREATE TABLE entrega (id TEXT PRIMARY KEY, impresion_id TEXT NOT NULL, destinatario TEXT NOT NULL, canal TEXT NOT NULL CHECK (canal IN ('enlace')), enviado_at TEXT, enviado_por TEXT)`,
+  `CREATE INDEX idx_impresion_owner ON impresion (owner, last_activity)`,
+  `CREATE INDEX idx_nota_impresion ON nota (impresion_id)`,
+  `CREATE INDEX idx_nota_pi ON nota (pi_slug, especie, legado)`,
+  `CREATE INDEX idx_nota_parent ON nota (parent_id)`,
+  `CREATE INDEX idx_comparticion_receptor ON comparticion (receptor)`,
+]
+
+async function archivoV2(): Promise<{ file: string; volcado: Record<string, unknown[][]> }> {
+  const dir = mkdtempSync(join(tmpdir(), 'notas-v2-'))
+  const file = join(dir, 'notas.sqlite')
+  const db = await openSqliteDb(null)
+  for (const d of DDL_V2) db.run(d)
+  db.run('PRAGMA user_version = 2')
+  db.run(`INSERT INTO impresion VALUES ('imp-1','pi-16','ana@x.com','2026-12-01T10:00:00.000Z','2026-12-01T11:00:00.000Z','cruce',NULL,'2.1·abcd1234','2026-11-30T03:00:00.000Z','hash-1',1,'{"title":"Documentos de compra","page":"cruce","resolved":{"type":"table","rows":[{"folio":"100474"}]}}')`)
+  db.run(`INSERT INTO nota VALUES ('an-1','anotacion','ana@x.com','2026-12-01T10:30:00.000Z',NULL,'texto','no cuadra',NULL,NULL,'imp-1','fila','{"fila":0,"tabla":0,"tipo":"fila"}',NULL,NULL,NULL,0,NULL,NULL,NULL,0)`)
+  db.run(`INSERT INTO nota VALUES ('an-2','anotacion','beto@x.com','2026-12-01T10:40:00.000Z',NULL,'texto','revisado',NULL,'an-1','imp-1',NULL,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL,0)`)
+  db.run(`INSERT INTO comparticion VALUES ('cp-1','imp-1','ana@x.com','beto@x.com','2026-12-01T10:35:00.000Z',NULL)`)
+  persistSqliteDb(db, file)
+  const volcado: Record<string, unknown[][]> = {}
+  for (const t of ['impresion', 'nota', 'comparticion', 'entrega', 'nota_llave']) volcado[t] = db.exec(`SELECT * FROM ${t} ORDER BY 1`)[0]?.values ?? []
+  db.close()
+  return { file, volcado }
+}
+
+describe('notas-store · migración de 0.54.0 (impresion.nombre, esquema 2 sin subir)', () => {
+  it('todo legible e idéntico en bruto salvo la columna nueva; respaldo pre-054 una vez; el esquema no sube', async () => {
+    const { file, volcado } = await archivoV2()
+    const s = await SqliteNotasStore.open(file)
+    expect(existsSync(`${file}.pre-054.bak`)).toBe(true)
+    // El cinturón de `sqlite.ts` (que respalda al SUBIR el esquema) no corre: el esquema no sube.
+    expect(existsSync(`${file}.pre-3.bak`)).toBe(false)
+    expect((await s.getImpresion('imp-1'))!.nombre).toBeUndefined()
+    expect((await s.notasDe('imp-1')).map((n) => n.id)).toEqual(['an-1', 'an-2'])
+    expect(await s.tieneComparticionVigente('imp-1', 'beto@x.com')).toBe(true)
+    await s.close()
+
+    const db = await openSqliteDb(file)
+    expect(Number(db.exec('PRAGMA user_version')[0].values[0][0])).toBe(2)
+    expect(NOTAS_SCHEMA_VERSION).toBe(2)
+    for (const t of ['nota', 'comparticion', 'entrega', 'nota_llave']) expect(db.exec(`SELECT * FROM ${t} ORDER BY 1`)[0]?.values ?? []).toEqual(volcado[t])
+    // `impresion`: las columnas de antes, idénticas; la nueva, al final y nula.
+    const imp = db.exec(`SELECT * FROM impresion ORDER BY 1`)[0]
+    expect(imp.columns.at(-1)).toBe('nombre')
+    expect(imp.values.map((r) => r.slice(0, -1))).toEqual(volcado['impresion'])
+    expect(imp.values.map((r) => r.at(-1))).toEqual([null])
+    db.close()
+  })
+
+  it('reabrir es idempotente: no duplica la columna ni rehace el respaldo', async () => {
+    const { file } = await archivoV2()
+    const s1 = await SqliteNotasStore.open(file)
+    await s1.renombrarReporte('imp-1', 'ana@x.com', 'Cierre noviembre')
+    await s1.close()
+    const { statSync } = await import('node:fs')
+    const bak1 = statSync(`${file}.pre-054.bak`).mtimeMs
+    const s2 = await SqliteNotasStore.open(file)
+    expect((await s2.getImpresion('imp-1'))!.nombre).toBe('Cierre noviembre')
+    await s2.close()
+    expect(statSync(`${file}.pre-054.bak`).mtimeMs).toBe(bak1)
+    const db = await openSqliteDb(file)
+    expect(db.exec(`PRAGMA table_info(impresion)`)[0].values.filter((v) => v[1] === 'nombre')).toHaveLength(1)
+    db.close()
+  })
+
+  it('el respaldo es el archivo exacto de antes (sin la columna)', async () => {
+    const { file } = await archivoV2()
+    await (await SqliteNotasStore.open(file)).close()
+    const db = await openSqliteDb(`${file}.pre-054.bak`)
+    expect(db.exec(`PRAGMA table_info(impresion)`)[0].values.map((v) => v[1])).not.toContain('nombre')
+    db.close()
+  })
+
+  it('renombrar: solo el dueño; vacío vuelve al nombre de omisión; el congelado no cambia', async () => {
+    const s = await SqliteNotasStore.open(null)
+    const imp = await abrir(s)
+    await expect(s.renombrarReporte(imp.id, 'beto@x.com', 'X')).rejects.toBeInstanceOf(NotasConflict)
+    expect((await s.renombrarReporte(imp.id, 'ANA@x.com', '  Para el comité  ')).nombre).toBe('Para el comité')
+    expect((await s.getImpresion(imp.id))!.nombre).toBe('Para el comité')
+    expect((await s.getImpresion(imp.id))!.frozenJson).toBe(imp.frozenJson)
+    await s.renombrarReporte(imp.id, 'ana@x.com', '   ')
+    expect((await s.getImpresion(imp.id))!.nombre).toBeUndefined()
   })
 })
