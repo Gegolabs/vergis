@@ -67,3 +67,20 @@ describe('el render real del reporte pinta lo que el gesto de anotar lee', () =>
     expect(GESTO_REPORTE_SOURCE).toContain('section.kpi')
   })
 })
+
+// #75 · La columna de MARCAS no es dato: el render del servidor no la emite nunca (no viaja al CSV ni al
+// orden), y el gesto la agrega solo en una tabla con anotaciones, al final de cada fila. Sin anotaciones,
+// la columna no existe. La conducta en el navegador la mide `scripts/arnes-reportes-anotar.ts`.
+describe('la columna de marcas de anotación (#75)', () => {
+  it('el render no emite marcas: sin anotaciones, la columna no existe', async () => {
+    const html = await render(indexarCongelado(ROBLE))
+    expect(html).not.toContain('nota-marca')
+    expect(html).not.toContain('nota-esquina')
+  })
+
+  it('el gesto la pone solo en tablas con anotaciones, como última celda, y la re-aplica cuando el runtime reconstruye el cuerpo', () => {
+    expect(GESTO_REPORTE_SOURCE).toContain('if(k===null || !conNotas(k)) return;')
+    expect(GESTO_REPORTE_SOURCE).toContain("c.className='nota-marca'; tr.appendChild(c)")
+    expect(GESTO_REPORTE_SOURCE).toContain('obs.observe(cuerpo,{childList:true,subtree:true})')
+  })
+})

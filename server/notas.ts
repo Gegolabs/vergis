@@ -14,6 +14,7 @@
  *   GET  `/reportes/<id>/pdf`                    el reporte en PDF, desde el congelado (solo con el sidecar)
  *   GET  `/reportes/<id>/csv[?tabla=t<k>]`       una tabla del congelado en CSV (por defecto, la primera)
  *   POST `/reportes/<id>/anotaciones`            anota (o responde) sobre el reporte
+ *   POST `/reportes/<id>/anotaciones/<nid>/editar|borrar` el autor edita o borra su anotación (entera)
  *   POST `/reportes/<id>/compartir` · `/revocar` · `/borrar`
  *   POST `/reportes/<id>/renombrar`              el dueño le pone o le cambia el nombre (vacío = el de omisión)
  *   *    `/impresiones` y `/impresiones/<id>/…`  301 a su par bajo `/reportes`
@@ -51,7 +52,20 @@ import type { LogEventInput } from '@vergis/botler'
 import { page, shellNav, send, redirect, readForm, requireCsrf, csrfFactory, CsrfError } from './ui'
 import { readJsonBody, fail } from './http-util'
 import { contentDisposition, PdfUnavailableError } from './pdf'
-import { indexarCongelado, validarObjetivo, describirObjetivo, filasAnotadas, mapaDelCongelado, ObjetivoInvalido, GESTO_REPORTE_SOURCE } from './reporte-objetivo'
+import {
+  indexarCongelado,
+  validarObjetivo,
+  describirObjetivo,
+  mapaDelCongelado,
+  objetivoDe,
+  filasDelObjetivo,
+  rotuloObjetivo,
+  claveDeOrden,
+  compararClaves,
+  ObjetivoInvalido,
+  GESTO_REPORTE_SOURCE,
+  type ObjetivoReporte,
+} from './reporte-objetivo'
 
 /** Lo que un render produce y un reporte congela. */
 export interface CongeladoPi {
@@ -332,6 +346,13 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       send(res, 200, await misReportesPage(email, token, new URL(req.url ?? '/', 'http://localhost')))
       return
     }
+    const mNota = path.match(/^\/reportes\/([^/]+)\/anotaciones\/([^/]+)\/(editar|borrar)$/)
+    if (mNota) {
+      if (req.method !== 'POST') throw new NotFound('Ruta no encontrada.')
+      if (!email) throw new Forbidden('Sin identidad no se escribe nada.')
+      await editarOBorrarAnotacion(req, res, mNota[1], mNota[2], mNota[3] as 'editar' | 'borrar', email, token)
+      return
+    }
     const m = path.match(/^\/reportes\/([^/]+)(?:\/(anotaciones|compartir|revocar|borrar|renombrar|pdf|csv))?$/)
     if (!m) throw new NotFound('Ruta no encontrada.')
     const id = m[1]
@@ -407,6 +428,30 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       deps.audit({ type: 'reporte-revocar', reporte: id, receptor, by: email })
     }
     redirect(res, `/reportes/${id}`)
+  }
+
+  // ── Editar o borrar una anotación (#75) ────────────────────────────────────────────────────
+  /**
+   * Lo hace su AUTOR, sobre la anotación ENTERA: una de varias filas se edita o se borra en todas sus
+   * filas a la vez (decisión D3). Quien ve el reporte y no es el autor recibe 403; quien no ve el
+   * reporte, lo mismo que en la vista. Un id que no es una anotación de ESTE reporte ⇒ 404.
+   */
+  async function editarOBorrarAnotacion(req: IncomingMessage, res: ServerResponse, id: string, notaId: string, accion: 'editar' | 'borrar', email: string, token: string): Promise<void> {
+    const body = (await readJsonBody(req)) as Record<string, unknown>
+    requireCsrf({ _csrf: String(body['_csrf'] ?? '') }, token)
+    const imp = await exigirAcceso(id, email)
+    const nota = await deps.store.getNota(notaId)
+    if (!nota || nota.especie !== 'anotacion' || nota.impresionId !== imp.id) throw new NotFound('Anotación no encontrada.')
+    if (nota.autor !== email) throw new Forbidden('Solo el autor edita o borra su anotación.')
+    if (accion === 'editar') {
+      await deps.store.editarNota(notaId, email, contenidoDe(body))
+      deps.audit({ type: 'reporte-anotacion-editar', reporte: imp.id, anotacion: notaId, by: email })
+      json(res, 200, { ok: true, id: notaId })
+      return
+    }
+    const { vaciada } = await deps.store.borrarNota(notaId, email)
+    deps.audit({ type: 'reporte-anotacion-borrar', reporte: imp.id, anotacion: notaId, vaciada, by: email })
+    json(res, 200, { ok: true, id: notaId, vaciada })
   }
 
   // ── Renombrar (#80) ────────────────────────────────────────────────────────────────────────
@@ -598,44 +643,23 @@ export function createNotas(deps: NotasDeps): NotasHandler {
     const frozen = JSON.parse(imp.frozenJson) as CongeladoPi
     const notas = await deps.store.notasDe(imp.id)
     const { tablas } = mapaDelCongelado(frozen.resolved)
-    const anotadas = filasAnotadas(notas.map((n) => ({ tipo: n.objetivoTipo, json: n.objetivoJson })))
     const comparticiones = await deps.store.comparticionesDe(imp.id)
     const esDueno = imp.owner === email
     const pi = deps.resolve(frozen.piSlug)
+    const vistas = anotacionesDeLaVista(notas, frozen.resolved, email)
 
-    const hilo = notas
-      .map((n) => {
-        const responder =
-          `<form class="notas-responder" data-parent="${escapeHtml(n.id)}">` +
-          `<textarea placeholder="Responder…" aria-label="Responder"></textarea><button type="button" class="add">Responder</button></form>`
-        return (
-          `<li class="nota" data-id="${escapeHtml(n.id)}"${n.parentId ? ` data-parent="${escapeHtml(n.parentId)}"` : ''}>` +
-          `<div class="sub">${escapeHtml(n.autor)} · ${escapeHtml(fechaCorta(n.createdAt))}${n.editedAt ? ' · editada' : ''}` +
-          `${n.parentId ? '' : ((d) => (d ? ' · ' + escapeHtml(d) : ''))(describirObjetivo(n.objetivoJson, n.objetivoTipo, frozen.resolved))}` +
-          `${n.refRota ? ' · referencia no resuelta' : ''}</div>` +
-          `<div>${escapeHtml(n.contenido || '(anotación retirada)')}</div>` +
-          responder +
-          `</li>`
-        )
-      })
-      .join('')
-
+    // Lo que el gesto necesita: las columnas de cada tabla (para la celda de una tabla estática, que no
+    // rotula sus encabezados) y cada anotación con su objetivo ya leído. Viaja como JSON, nunca
+    // interpolado en el script: el texto lo escribió una persona.
     const cfgGesto = {
       csrf: token,
       url: `/reportes/${imp.id}/anotaciones`,
-      tablas: tablas.map((t, k) => ({ campos: (t.columnsSpec ?? []).map((c) => ({ field: c.field, label: String(c.label ?? c.field) })), anotadas: anotadas[`t${k}`] ?? [] })),
+      tablas: tablas.map((t) => ({ campos: (t.columnsSpec ?? []).map((c) => ({ field: c.field, label: String(c.label ?? c.field) })) })),
+      notas: vistas,
     }
     const script =
       `<script type="application/json" id="reporte-gesto">${JSON.stringify(cfgGesto).replace(/</g, '\\u003c')}</script>` +
       `<script>${GESTO_REPORTE_SOURCE}</script>`
-
-    const anotar =
-      `<section class="reporte-anotar"><h2>Anotaciones</h2>` +
-      `<div id="nota-nueva"><textarea placeholder="Anota este reporte…" aria-label="Nueva anotación"></textarea>` +
-      `<div class="nota-acciones"><button class="add" id="anotar-reporte" title="La anotación es sobre el reporte completo">Anotar el reporte completo</button>` +
-      `<button class="add" id="anotar-seleccion" hidden>Anotar la selección</button></div></div>` +
-      `<div id="nota-objetivo" role="status" aria-live="polite">Para anotar una fila, una celda, un total o un indicador, haz clic sobre él en el reporte.</div>` +
-      `<ul class="notas">${hilo || '<li class="sub">Sin anotaciones todavía.</li>'}</ul></section>`
 
     const html = await deps.renderCongelado(
       { ...frozen, resolved: indexarCongelado(sinDrills(frozen.resolved)) },
@@ -645,9 +669,10 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         reporte: {
           nombre: nombreReporte(imp),
           identificacion: identificacionReporte(imp, frozen, { esDueno, token, codigo: pi?.code, conPdf: !!deps.convertirPdf, comparticiones }),
-          anotaciones: { panel: '', total: notas.filter((n) => !n.parentId).length },
+          antesDelCuerpo: franjaReporteCompleto(vistas),
+          anotaciones: { panel: indiceAnotaciones(vistas, frozen.resolved), total: vistas.filter((n) => !n.parentId).length },
           css: VISTA_REPORTE_CSS,
-          tail: anotar + script,
+          tail: script,
         },
       },
     )
@@ -658,6 +683,140 @@ export function createNotas(deps: NotasDeps): NotasHandler {
 }
 
 // ── Helpers puros ─────────────────────────────────────────────────────────────────────────────
+
+/** Una anotación como la ve la vista del reporte (y como viaja al gesto). */
+export interface AnotacionVista {
+  id: string
+  parentId?: string
+  /** Nombre visible del autor; el correo va aparte (`correo`), como en el hilo del PI. */
+  autor: string
+  correo: string
+  fecha: string
+  editada: boolean
+  contenido: string
+  /** ¿Es de quien mira? Solo el autor edita o borra. */
+  mia: boolean
+  /** El objetivo leído; null si no se puede ubicar en este reporte (de una versión anterior). */
+  obj: ObjetivoReporte | null
+  /** Cómo se nombra lo anotado (índice y globo). */
+  rotulo: string
+  /** Respuestas que cuelgan de ella (solo raíces). */
+  respuestas: number
+}
+
+/** Las anotaciones de un reporte, listas para la vista: raíces y respuestas, en orden de creación. */
+export function anotacionesDeLaVista(notas: Nota[], tree: ResolvedNode, email: string): AnotacionVista[] {
+  const raizDe = new Map<string, string>()
+  const porId = new Map(notas.map((n) => [n.id, n]))
+  const raiz = (n: Nota): Nota => {
+    let x = n
+    const vistos = new Set<string>()
+    while (x.parentId && porId.has(x.parentId) && !vistos.has(x.id)) {
+      vistos.add(x.id)
+      x = porId.get(x.parentId)!
+    }
+    return x
+  }
+  for (const n of notas) raizDe.set(n.id, raiz(n).id)
+  return notas.map((n) => {
+    const obj = n.parentId ? null : n.refRota ? null : objetivoDe(n.objetivoJson, n.objetivoTipo)
+    return {
+      id: n.id,
+      ...(n.parentId ? { parentId: n.parentId } : {}),
+      autor: nombreVisible(n.autor),
+      correo: n.autor,
+      fecha: fechaHoraChile(n.createdAt),
+      editada: !!n.editedAt,
+      contenido: n.contenido,
+      mia: n.autor === email,
+      obj,
+      rotulo: n.parentId ? '' : obj ? rotuloObjetivo(obj, tree) : `Sin ubicación en este reporte (${describirObjetivo(n.objetivoJson, n.objetivoTipo, tree)})`,
+      respuestas: n.parentId ? 0 : notas.filter((x) => x.id !== n.id && raizDe.get(x.id) === n.id).length,
+    }
+  })
+}
+
+/** Las raíces en el orden del DOCUMENTO (#75): lo que el índice muestra. */
+export function enOrdenDeDocumento(vistas: AnotacionVista[], tree: ResolvedNode): AnotacionVista[] {
+  return vistas
+    .map((v, i) => ({ v, i }))
+    .filter(({ v }) => !v.parentId)
+    .sort((a, b) => compararClaves(claveDeOrden(a.v.obj, tree), claveDeOrden(b.v.obj, tree)) || a.i - b.i)
+    .map(({ v }) => v)
+}
+
+/** Una anotación y su hilo, en HTML (la franja del reporte completo). Las acciones las cablea el gesto. */
+function hiloEstatico(raiz: AnotacionVista, todas: AnotacionVista[]): string {
+  const nota = (n: AnotacionVista, resp: boolean): string =>
+    `<div class="ng-nota${resp ? ' ng-resp' : ''}" data-id="${escapeHtml(n.id)}">` +
+    `<div class="ng-meta" title="${escapeHtml(n.correo)}">${escapeHtml(n.autor)} · ${escapeHtml(n.fecha)}${n.editada ? ' · editada' : ''}</div>` +
+    `<div class="ng-texto">${escapeHtml(n.contenido || '(anotación retirada)')}</div>` +
+    `<div class="ng-acc"><button type="button" data-accion="responder" data-id="${escapeHtml(n.id)}">Responder</button>` +
+    (n.mia
+      ? `<button type="button" data-accion="editar" data-id="${escapeHtml(n.id)}">Editar</button><button type="button" data-accion="borrar" data-id="${escapeHtml(n.id)}">Borrar</button>`
+      : '') +
+    `</div></div>`
+  const respuestas: AnotacionVista[] = []
+  const cola = todas.filter((x) => x.parentId === raiz.id)
+  while (cola.length) {
+    const x = cola.shift()!
+    respuestas.push(x)
+    cola.unshift(...todas.filter((y) => y.parentId === x.id))
+  }
+  const plegadas = respuestas.length
+    ? `<details class="franja-resp"><summary>${respuestas.length === 1 ? '1 respuesta' : `${respuestas.length} respuestas`}</summary>${respuestas.map((r) => nota(r, true)).join('')}</details>`
+    : ''
+  return `<div class="franja-item">${nota(raiz, false)}${plegadas}</div>`
+}
+
+/**
+ * La FRANJA del reporte completo (#75), arriba del cuerpo: las anotaciones sobre el reporte entero (y
+ * las que no se pueden ubicar en él, que no desaparecen), con sus respuestas plegadas, y el botón
+ * «Anotar el reporte completo».
+ */
+export function franjaReporteCompleto(vistas: AnotacionVista[]): string {
+  const raices = vistas.filter((v) => !v.parentId && (v.obj === null || v.obj.tipo === 'impresion'))
+  return (
+    `<section class="reporte-franja" aria-label="Sobre el reporte completo">` +
+    `<div class="franja-cab"><strong>Sobre el reporte completo</strong>` +
+    `<button type="button" class="franja-anotar" id="anotar-reporte" data-accion="anotar-reporte">Anotar el reporte completo</button></div>` +
+    raices
+      .map((r) => (r.obj ? '' : `<div class="franja-sin">${escapeHtml(r.rotulo)}</div>`) + hiloEstatico(r, vistas))
+      .join('') +
+    `<div class="franja-nueva" hidden><textarea aria-label="Anotación sobre el reporte completo" placeholder="Anota el reporte completo…"></textarea>` +
+    `<div class="ng-botones"><button type="button" class="add" data-accion="anotar">Anotar</button></div></div>` +
+    `</section>`
+  )
+}
+
+/**
+ * El ÍNDICE de anotaciones (#75), en la pestaña «Anotaciones» de la bandeja: en el orden del documento,
+ * cada entrada con lo anotado, el comienzo del texto, el autor, la fecha y sus respuestas. Clic lleva
+ * a lo anotado y abre su globo (lo cablea el gesto).
+ */
+export function indiceAnotaciones(vistas: AnotacionVista[], tree?: ResolvedNode): string {
+  const raices = tree ? enOrdenDeDocumento(vistas, tree) : vistas.filter((v) => !v.parentId)
+  const ayuda =
+    `<div class="ann-ayuda">Para anotar: clic en una fila, una celda, un total o un indicador. ` +
+    `<b>Shift + clic</b> o <b>Ctrl/⌘ + clic</b> suma filas a la selección.</div>`
+  if (!raices.length) return `<div class="tray-empty">Sin anotaciones todavía.</div>${ayuda}`
+  const extracto = (t: string): string => (t.length > 140 ? `${t.slice(0, 140).trimEnd()}…` : t)
+  return (
+    `<div class="ann-orden">En el orden del documento. Clic = ir a lo anotado.</div>` +
+    `<ol class="ann-lista">` +
+    raices
+      .map(
+        (r) =>
+          `<li><a class="ann-idx" href="#" data-nota="${escapeHtml(r.id)}">` +
+          `<span class="ann-que">${escapeHtml(r.rotulo)}</span>` +
+          `<span class="ann-texto">«${escapeHtml(extracto(r.contenido || '(anotación retirada)'))}»</span>` +
+          `<span class="ann-meta">${escapeHtml(r.autor)} · ${escapeHtml(r.fecha)}${r.respuestas ? ` · ${r.respuestas === 1 ? '1 respuesta' : `${r.respuestas} respuestas`}` : ''}</span>` +
+          `</a></li>`,
+      )
+      .join('') +
+    `</ol>${ayuda}`
+  )
+}
 
 /**
  * EL nombre de un reporte (#79): uno solo, el mismo en «Mis reportes» (y su búsqueda), «Compartidos
@@ -862,12 +1021,38 @@ const VISTA_REPORTE_CSS =
   `.reporte-cuerpo{margin-bottom:22px}` +
   `.reporte-cuerpo tr[data-nkey] td,.reporte-cuerpo td.vt-total,.reporte-cuerpo section.kpi{cursor:pointer}` +
   `.reporte-cuerpo .obj-sel{outline:2px solid var(--green,#2563eb);outline-offset:-2px}` +
-  `.reporte-cuerpo tr.anotada td:first-child{box-shadow:inset 3px 0 0 var(--green,#2563eb)}` +
-  `#nota-objetivo{font-size:12.5px;margin:8px 0 10px;color:var(--fg-dim,#64748b)}#nota-objetivo label{margin-right:14px;cursor:pointer}` +
-  `.nota-acciones{display:flex;flex-direction:column;gap:6px}` +
-  `ul.notas{list-style:none;padding:0}ul.notas li.nota{padding:11px 14px;margin:8px 0;background:var(--card,#fff);border:1px solid var(--border,#e2e8f0);border-radius:9px}ul.notas li.nota[data-parent]{margin-left:26px}` +
-  `.notas-responder{display:flex;gap:8px;margin-top:8px}.notas-responder textarea,#nota-nueva textarea{flex:1;min-height:38px;border:1px solid var(--border,#e2e8f0);border-radius:7px;padding:7px 9px;font:inherit;font-size:13px}` +
-  `#nota-nueva{display:flex;gap:8px;max-width:640px}` +
+  // Marcas (#75): la celda de marcas no es dato; la esquina de la celda o el total anotado.
+  `.reporte-cuerpo .nota-marca{width:1%;white-space:nowrap;text-align:right;padding-left:4px;padding-right:4px}` +
+  `.nota-marca-btn{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;font-size:11px;font-weight:700;line-height:1.5;border-radius:9px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;cursor:pointer}` +
+  `.nota-marca-btn:hover{background:#fde68a}` +
+  `.reporte-cuerpo td.nota-esquina{position:relative}.reporte-cuerpo td.nota-esquina::after{content:"";position:absolute;top:0;right:0;border-style:solid;border-width:0 7px 7px 0;border-color:transparent #f59e0b transparent transparent}` +
+  `.reporte-cuerpo section.kpi{position:relative}.nota-marca-kpi{position:absolute;top:6px;right:6px}` +
+  `.reporte-cuerpo tr.anotada td:first-child{box-shadow:inset 3px 0 0 #f59e0b}` +
+  `.reporte-cuerpo tr.nota-luz td{background:#fef9c3!important}` +
+  // El globo: anclado a lo anotado, encima de todo menos la barra.
+  `.nota-globo{position:absolute;z-index:35;box-sizing:border-box;padding:12px 14px;background:var(--panel,var(--card,#fff));color:var(--fg,#1f2937);border:1px solid var(--border,#e2e8f0);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.22);font-size:13px;max-height:70vh;overflow:auto}` +
+  `.nota-globo .ng-cerrar{float:right;background:none;border:none;color:var(--fg-dim,#94a3b8);cursor:pointer;font-size:14px}` +
+  `.ng-titulo,.ng-cab,.ng-sobre{font-size:12px;color:var(--fg-dim,#64748b);margin:0 0 6px}` +
+  `.ng-hilo{border-bottom:1px solid var(--border,#e2e8f0);padding-bottom:8px;margin-bottom:8px}` +
+  `.ng-nota{margin:6px 0}.ng-nota.ng-resp{margin-left:16px;padding-left:10px;border-left:2px solid var(--border,#e2e8f0)}` +
+  `.ng-meta{font-size:11.5px;color:var(--fg-dim,#64748b)}.ng-texto{white-space:pre-wrap;margin:2px 0 3px}` +
+  `.ng-acc button,.franja-anotar{background:none;border:none;padding:0 10px 0 0;color:var(--green,var(--accent,#2563eb));cursor:pointer;font:inherit;font-size:12px}` +
+  `.ng-opciones label{display:block;font-size:12.5px;margin:2px 0;cursor:pointer}` +
+  `.nota-globo textarea,.reporte-franja textarea,.ng-editor textarea{display:block;width:100%;box-sizing:border-box;min-height:60px;margin:6px 0;padding:7px 9px;font:inherit;font-size:13px;border:1px solid var(--border,#e2e8f0);border-radius:7px;background:var(--bg,#fff);color:var(--fg,#1f2937)}` +
+  `.ng-botones{display:flex;gap:8px}.ng-botones button{padding:6px 12px;border-radius:7px;border:1px solid var(--border,#e2e8f0);background:var(--card,#fff);color:var(--fg,#1f2937);cursor:pointer;font:inherit;font-size:12.5px}` +
+  `.ng-botones button.add{background:var(--green,var(--accent,#2563eb));border-color:var(--green,var(--accent,#2563eb));color:#fff}` +
+  // La franja del reporte completo, arriba del cuerpo.
+  `.reporte-franja{margin:0 0 14px;padding:10px 14px;border:1px solid #f59e0b;border-radius:9px;background:#fffbeb;color:#1f2937;font-size:13px}` +
+  `.reporte-franja .franja-cab{display:flex;align-items:baseline;justify-content:space-between;gap:10px}.reporte-franja .franja-cab strong{color:#b45309}` +
+  `.reporte-franja .franja-item{margin-top:6px}.reporte-franja .franja-sin{font-size:11.5px;color:#92400e;margin-top:6px}` +
+  `.reporte-franja .ng-meta{color:#78716c}.reporte-franja .franja-resp summary{cursor:pointer;font-size:12px;color:#78716c}` +
+  `.reporte-franja .nota-luz-franja,.reporte-franja.nota-luz-franja{outline:2px solid #f59e0b}` +
+  // El índice de la bandeja.
+  `.ann-orden,.ann-ayuda{font-size:12px;color:var(--fg-dim,#64748b);margin:0 0 10px}.ann-ayuda{margin-top:12px}` +
+  `.ann-lista{list-style:none;margin:0;padding:0}.ann-lista li{margin:0 0 8px}` +
+  `.ann-idx{display:block;padding:9px 11px;border:1px solid var(--border,#e2e8f0);border-radius:8px;text-decoration:none;color:var(--fg,#1f2937)}.ann-idx:hover{border-color:#f59e0b;background:#fffbeb}` +
+  `.ann-que{display:block;font-size:12px;font-weight:700;color:#b45309}.ann-texto{display:block;font-size:12.5px;margin:2px 0}.ann-meta{display:block;font-size:11px;color:var(--fg-dim,#64748b)}` +
+  `@media print{.nota-marca,.nota-marca-kpi,.nota-globo,.reporte-franja,.reporte-ident .ri-acc{display:none!important}}` +
   `@media (max-width:700px){.reporte-ident{flex-direction:column}.reporte-ident .ri-acc{justify-content:flex-start}}`
 
 /** Largo máximo del nombre propio de un reporte (#80), en caracteres. */

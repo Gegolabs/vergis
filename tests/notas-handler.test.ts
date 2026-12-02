@@ -374,11 +374,12 @@ describe('comentarios y anotaciones · handler', () => {
         ['agregado', { tipo: 'agregado', tabla: 0, campo: 'monto' }],
         ['agregado', { tipo: 'agregado', kpi: 0 }],
       ])
+      // La vista nombra lo anotado (índice y globo, #75).
       const vista = (await get(`/reportes/${r.id}`, 'ana@x.com')).body
-      expect(vista).toContain('sobre la fila 2 · 762')
-      expect(vista).toContain('sobre Monto de la fila 2 · 762')
-      expect(vista).toContain('sobre el total de Monto')
-      expect(vista).toContain('sobre el indicador Ventas')
+      expect(vista).toContain('Fila · folio 762')
+      expect(vista).toContain('Monto de la fila · folio 762')
+      expect(vista).toContain('Total de Monto')
+      expect(vista).toContain('Indicador «Ventas»')
     })
 
     it('un objetivo que el reporte no tiene se rechaza con 400, y no se escribe nada (control: el válido pasa)', async () => {
@@ -411,7 +412,7 @@ describe('comentarios y anotaciones · handler', () => {
         identityOf: (hd) => ({ user: (hd as Record<string, string>)['x-test-user'] }),
         canOpenPi: async () => true,
         congelar: async () => { throw new Error('no se congela al mirar') },
-        renderCongelado: async (f, o) => { renders.push(f.resolved); return `<div id="congelado"></div>${o?.reporte?.tail ?? ''}` },
+        renderCongelado: async (f, o) => { renders.push(f.resolved); return `${o?.reporte?.antesDelCuerpo ?? ''}<div id="congelado"></div>${o?.reporte?.tail ?? ''}` },
         avatarFor: async () => '',
         audit: () => {},
         secret: SECRET,
@@ -425,16 +426,11 @@ describe('comentarios y anotaciones · handler', () => {
       expect(JSON.parse((await store.getImpresion(r.id))!.frozenJson).resolved.elements[1].rows[0]).not.toHaveProperty('__fila')
       const cfg = JSON.parse(/<script type="application\/json" id="reporte-gesto">([\s\S]*?)<\/script>/.exec(res.body)![1])
       expect(cfg.url).toBe(`/reportes/${r.id}/anotaciones`)
-      expect(cfg.tablas[0].anotadas).toEqual([1])
+      // Cada anotación viaja con su objetivo ya leído: el gesto pone la marca en su fila.
+      expect(cfg.notas.map((n: { obj: unknown }) => n.obj)).toEqual([{ tipo: 'fila', tabla: 0, fila: 1 }])
       expect(cfg.tablas[0].campos.map((c: { field: string }) => c.field)).toEqual(['folio', 'monto'])
-      expect(res.body).toContain('haz clic sobre él en el reporte')
-      // La anotación general es el gesto primero y siempre a la vista; la de la selección aparece
-      // oculta hasta que se elige algo (la conducta la mide el arnés en el navegador).
-      const general = res.body.indexOf('<button class="add" id="anotar-reporte"')
-      const seleccion = res.body.indexOf('<button class="add" id="anotar-seleccion" hidden>')
-      expect(general).toBeGreaterThan(-1)
-      expect(seleccion).toBeGreaterThan(general)
-      expect(res.body).toContain('>Anotar el reporte completo</button>')
+      // «Anotar el reporte completo» está en la franja de arriba, siempre a la vista.
+      expect(res.body).toMatch(/<section class="reporte-franja"[^>]*>[\s\S]*>Anotar el reporte completo<\/button>/)
     })
   })
 
