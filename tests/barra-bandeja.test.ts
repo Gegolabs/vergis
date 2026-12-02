@@ -95,6 +95,18 @@ describe.each(['roble', 'default'])('barra superior · theme %s', (theme) => {
     expect(html).toContain('.vtop{position:sticky;top:0;')
   })
 
+  it('la banda de contexto se apila debajo de la barra: su regla viaja con la barra y solo con ella', async () => {
+    // La posición real se mide en el navegador (`scripts/arnes-barra-bandeja.ts`, medida 1b); acá solo
+    // que la regla y la banda salgan juntas, y que sin barra la banda siga pegándose en `top:0`.
+    const seals = [{ key: 'a', label: 'Alcance', value: 'Uno' }]
+    const con = await render({ theme, topbar: TOPBAR, piece: TABLA, contextSeals: seals })
+    expect(con).toContain('.vtop~.vctxbar{top:50px}')
+    expect(con.indexOf('<header class="vtop"')).toBeLessThan(con.indexOf('<div class="vctxbar"'))
+    const sin = await render({ theme, piece: TABLA, contextSeals: seals })
+    expect(sin).toContain('<div class="vctxbar"')
+    expect(sin).not.toContain('.vtop~.vctxbar')
+  })
+
   it('control negativo: en papel y sin `topbar` (congelado, vistas previas) la barra NO va', async () => {
     expect(barra(await render({ theme, topbar: TOPBAR, piece: TABLA, print: true }))).toBe('')
     expect(barra(await render({ theme, piece: TABLA }))).toBe('')

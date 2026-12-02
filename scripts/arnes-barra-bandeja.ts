@@ -5,6 +5,8 @@
  *
  * Lo que mide, por la interfaz (en los dos themes):
  *  1. La barra es STICKY: tras bajar 2 000 px, su borde superior sigue en 0 y la barra se ve.
+ *  1b. La banda de contexto (`.vctxbar`, también sticky) queda apilada DEBAJO de la barra tras bajar:
+ *     empieza donde la barra termina y lo que se ve en su centro es la banda, no la barra.
  *  2. A 1 280 px, los cinco elementos se ven y en orden de izquierda a derecha: plataforma, título,
  *     vista actual, bandeja, avatar, organización.
  *  3. A 390 px: título, bandeja y avatar visibles dentro del ancho; vista actual, nombre de la
@@ -15,7 +17,8 @@
  *  5. El tab Comentarios lee el hilo del PI al abrirlo (un GET) y lo muestra.
  *
  * Control negativo (corre siempre, después): la misma página con la barra sin `position: sticky`
- * tiene que fallar la medida 1; si no falla, el arnés no ve lo que dice medir.
+ * tiene que fallar la medida 1, y con la banda pegada en `top:0` (sin la regla que la apila) tiene que
+ * fallar la 1b; si alguna no falla, el arnés no ve lo que dice medir.
  *
  *   PLAYWRIGHT_MODULE=/ruta/a/node_modules/playwright [PLAYWRIGHT_BROWSERS_PATH=…] npx tsx scripts/arnes-barra-bandeja.ts
  *
@@ -58,7 +61,7 @@ const TOPBAR: TopbarParams = {
 }
 
 let lecturasHilo = 0
-async function pagina(theme: string, sinSticky = false): Promise<string> {
+async function pagina(theme: string, sinSticky = false, sinApilar = false): Promise<string> {
   const { html } = (await renderHtmlPiece.execute(
     {
       piece: PIEZA,
@@ -68,10 +71,12 @@ async function pagina(theme: string, sinSticky = false): Promise<string> {
       pages: { items: [{ id: 'resumen', title: 'Resumen' }, { id: 'detalle', title: 'Detalle por folio' }], active: 'detalle' },
       notas: { crearReporteUrl: '/pi/reporte', comentariosUrl: '/pi/comentarios', reportesUrl: '/reportes', comentarios: 1, csrf: 't' },
       pdfUrl: '/pi/pdf',
+      contextSeals: [{ key: 'alcance', label: 'Alcance', value: 'Una unidad de prueba' }],
       topbar: TOPBAR,
     },
     { agent: 'arnes' },
   )) as { html: string }
+  if (sinApilar) return html.replace('</body>', '<style>.vtop~.vctxbar{top:0!important}</style></body>')
   return sinSticky ? html.replace('</body>', '<style>.vtop{position:static!important}</style></body>') : html
 }
 
@@ -84,7 +89,7 @@ const server: Server = createServer((req, res) => {
     return
   }
   const theme = u.searchParams.get('theme') ?? 'roble'
-  void pagina(theme, u.searchParams.has('sinsticky')).then((h) => {
+  void pagina(theme, u.searchParams.has('sinsticky'), u.searchParams.has('sinapilar')).then((h) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(h)
   })
@@ -119,11 +124,30 @@ async function sticky(theme: string, sinSticky: boolean): Promise<{ top: number;
   return r
 }
 
+/** La banda de contexto tras bajar: dónde queda respecto de la barra y qué se ve en su centro. */
+async function banda(theme: string, sinApilar: boolean): Promise<{ hay: boolean; top: number; barraBottom: number; encima: string }> {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const p = await ctx.newPage()
+  await p.goto(`${base}/pi?theme=${theme}${sinApilar ? '&sinapilar' : ''}`)
+  await p.evaluate('window.scrollTo(0, 2000)')
+  await p.waitForTimeout(150)
+  const r = (await p.evaluate(`(function(){ var c=document.querySelector('.vctxbar'), t=document.querySelector('.vtop'); if(!c||!t) return { hay:false, top:0, barraBottom:0, encima:'' };
+    var b=c.getBoundingClientRect(), tb=t.getBoundingClientRect(); var e=document.elementFromPoint(b.left+b.width/2, b.top+b.height/2);
+    return { hay:true, top:b.top, barraBottom:tb.bottom, encima: e ? (e.closest('.vctxbar') ? 'banda' : (e.closest('.vtop') ? 'barra' : e.tagName)) : 'nada' } })()`)) as { hay: boolean; top: number; barraBottom: number; encima: string }
+  await ctx.close()
+  return r
+}
+const bandaApilada = (b: { hay: boolean; top: number; barraBottom: number; encima: string }): boolean => b.hay && Math.abs(b.top - b.barraBottom) < 1.5 && b.encima === 'banda'
+
 for (const theme of ['roble', 'default']) {
   console.log(`\n── theme ${theme}`)
   // 1 · sticky
   const s = await sticky(theme, false)
   ok(s.scrollY >= 1500 && Math.abs(s.top) < 1 && s.visible, `[${theme}] 1 · la barra sigue arriba tras bajar`, `scrollY=${s.scrollY} top=${s.top}`)
+
+  // 1b · la banda de contexto, apilada debajo de la barra
+  const bd = await banda(theme, false)
+  ok(bandaApilada(bd), `[${theme}] 1b · la banda de contexto queda visible debajo de la barra tras bajar`, `banda.top=${bd.top} barra.bottom=${bd.barraBottom} encima=${bd.encima}`)
 
   // 2 · orden a 1280
   {
@@ -195,6 +219,10 @@ console.log('\n── control negativo')
 const neg = await sticky('roble', true)
 const negFalla = !(Math.abs(neg.top) < 1 && neg.visible)
 console.log(`${negFalla ? 'OK  ' : 'FALLA'} sin position:sticky la barra se va con el scroll — top=${neg.top}`)
+// Control negativo de la 1b: con la banda pegada en top:0, la barra la tapa y la medida tiene que fallar.
+const negB = await banda('roble', true)
+const negBFalla = !bandaApilada(negB)
+console.log(`${negBFalla ? 'OK  ' : 'FALLA'} sin la regla que la apila, la barra tapa la banda — banda.top=${negB.top} encima=${negB.encima}`)
 
 await browser.close()
 server.close()
@@ -202,7 +230,7 @@ if (fallas.length) {
   console.log(`\n${fallas.length} falla(s).`)
   process.exit(1)
 }
-if (!negFalla) {
+if (!negFalla || !negBFalla) {
   console.log('\nEl control negativo no falló: el arnés no ve lo que dice medir.')
   process.exit(3)
 }

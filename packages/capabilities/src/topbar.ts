@@ -108,6 +108,10 @@ export function renderTopBarTray(): string {
  * `--vpad` es el relleno lateral de la página: la barra lo anula con margen negativo para ir de borde a
  * borde y pegarse arriba.
  *
+ * La banda de contexto (`.vctxbar`, también sticky) se apila DEBAJO de la barra: su `top` es el alto
+ * de la barra (`min-height:50px`; nada en ella envuelve). Sin esa regla las dos se pegan en `top:0` y la
+ * barra, que va encima, tapa la banda al bajar.
+ *
  * Teléfono: se ocultan, en este orden, la vista actual, el nombre de la plataforma (queda su logo) y la
  * marca de la organización. El título, la bandeja y el avatar no se ocultan nunca.
  */
@@ -136,6 +140,7 @@ a.vtop-pi:hover,.vtop-plat:hover{color:var(--green,var(--accent,#2563eb))}
 .vtop .avmenu .sep{border-top:1px solid var(--border,#e2e8f0);margin:4px 0}
 .vtop .avmenu .avlbl{font-size:10px;color:var(--fg-dim,var(--muted,#64748b));text-transform:uppercase;letter-spacing:.05em;padding:6px 11px 2px}
 .app-header-asof{justify-content:flex-end;margin-bottom:12px;padding-right:0}
+.vtop~.vctxbar{top:50px}
 @media (max-width:900px){.vtop-vista{display:none}}
 @media (max-width:640px){.vtop{gap:8px}.vtop-plat{padding-right:8px}.vtop-plat.con-logo .vtop-plat-nombre{display:none}.vtop-tray-txt{display:none}}
 @media (max-width:480px){.vtop-org{display:none}}
