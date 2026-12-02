@@ -96,7 +96,6 @@ import {
   publicarArtefacto,
   requireRootKey,
   parseDomainsConfig,
-  manageableDomains,
   parseIntakeConfig,
   parseIntakeGuiasConfig,
   credentialProviderFor,
@@ -196,6 +195,7 @@ import { slotProcessedDir } from '../packages/capabilities/src/intake'
 import { createBackgroundLoops } from './control-loops'
 import { createContractJournal } from './contract-delta'
 import { avatarMenu, csrfFactory } from './ui'
+import { gestionMenuScope } from './menu-scope'
 import { resolveBrand } from './brand-config'
 import type { InstanceBrand, TopbarParams } from '@vergis/capabilities'
 import { readOnlyRoleOf, resolvePins, type PinsParam } from './pinned-filters'
@@ -1157,7 +1157,7 @@ async function renderReport(report: Report, headers: GateHeaders, nav: NavQuery 
  */
 async function topbarFor(report: Report, headers: GateHeaders): Promise<TopbarParams> {
   const email = (identityFor(headers).user ?? '').trim().toLowerCase()
-  const avatar = email ? (await avatarDeIdentidad(email)).avatar : undefined
+  const avatar = email ? await avatarDeIdentidad(email) : undefined
   return { ...brandVivo, inicioUrl: `/${report.slug}`, ...(avatar ? { avatar } : {}) }
 }
 
@@ -1331,7 +1331,7 @@ const INDEX_LOGO = (() => {
 })()
 
 type GovByCode = Map<string, { owner: string; collaborators: string[]; defaultCollaborators: string[] }>
-const indexHtml = (reports: Report[], title: string, avatar = '', gov?: GovByCode, cargar = false): string =>
+const indexHtml = (reports: Report[], title: string, avatar = '', gov?: GovByCode): string =>
   renderCatalog(
     reports.map((r) => {
       const g = gov?.get(r.code)
@@ -1339,7 +1339,7 @@ const indexHtml = (reports: Report[], title: string, avatar = '', gov?: GovByCod
     }),
     title,
     // CAP-238 · El catálogo lleva la MISMA barra superior que los PI, con la marca viva de la instancia.
-    { brand: brandVivo, avatar, cargar },
+    { brand: brandVivo, avatar },
   )
 
 // ¿Esta identidad ve la entrada «Miranda» en el menú del avatar? UNA sola definición para las TRES
@@ -1367,41 +1367,31 @@ const indexReports = async (all: Report[], identity: IdentityContext): Promise<R
   return visible
 }
 /**
- * El menú de identidad COMPLETO de una identidad: el del catálogo, y desde CAP-238 también el de la
- * barra superior de cada PI. Una sola definición para las dos superficies (la lección de #307).
+ * El menú de identidad COMPLETO de una identidad. Una sola definición para TODAS las superficies que lo
+ * pintan desde este módulo: el catálogo, la barra superior de cada PI (CAP-238), `/reportes`,
+ * `/novedades` y la consola (la lección de #307). «Gestión» y «Cargar archivos» los decide
+ * `gestionMenuScope` (#82), con la misma autorización que sus puertas; `/admin` arma el suyo en
+ * `buildAvatar` con los dominios que ya resolvió, bajo el mismo criterio.
  */
-async function avatarDeIdentidad(emailLc: string): Promise<{ avatar: string; hasCargas: boolean }> {
-  const isAdmin = governance ? await governance.isAdmin(emailLc) : false
-  let hasDomains = isAdmin
-  // #269·§5.1 · «Cargar archivos» (avatar y cabecera): quien gestiona al menos un dominio con tipos de
-  // archivo declarados. Misma autorización que la puerta (`canMng` de admin.ts).
-  let hasCargas = isAdmin && intakeSlotsCfg.length > 0
-  if (!hasDomains && governance && domainsCfg.length) {
-    const ug = await governance.groupsOf(emailLc)
-    // Las dos vías de grupo son unión (#183): el default-steward-group abre todos los dominios; un
-    // `group:<id>` en los `stewards:` de un dominio abre ese. Los mismos grupos alimentan a las dos.
-    const todos = ug.some((g) => stewardGroups.includes(g))
-    const propios = manageableDomains(domainsCfg, emailLc, false, ug)
-    hasDomains = todos || propios.length > 0
-    hasCargas = intakeSlotsCfg.some((sl) => todos || propios.some((d) => d.id === (sl.domain ?? '')))
-  }
+async function avatarDeIdentidad(email: string): Promise<string> {
+  const emailLc = email.trim().toLowerCase()
+  const { isAdmin, hasDomains, hasCargas } = await gestionMenuScope(governance, emailLc, { domains: domainsCfg, stewardGroups, intakeSlots: intakeSlotsCfg })
   // Entrada «Miranda» en el menú: solo si el flag está ON y la identidad tiene el scope (admin o grupo).
   const hasMiranda = await hasMirandaFor(emailLc, isAdmin)
   const hasConsola = await hasConsolaFor(emailLc, isAdmin)
-  const avatar = avatarMenu({ email: emailLc, isAdmin, hasDomains, hasCargas, hasMiranda, hasConsola, sections: INSTANCE_CFG.menuSections, signoutRd: SIGNOUT_RD || '/' })
-  return { avatar, hasCargas }
+  return avatarMenu({ email: emailLc, isAdmin, hasDomains, hasCargas, hasMiranda, hasConsola, sections: INSTANCE_CFG.menuSections, signoutRd: SIGNOUT_RD || '/' })
 }
 const renderIndexPage = async (visible: Report[], identity: IdentityContext): Promise<string> => {
   const idxTitle = (governance ? await governance.getSetting('index_title') : null) || INDEX_TITLE
   const emailLc = (identity.user ?? '').toLowerCase()
-  const { avatar, hasCargas } = await avatarDeIdentidad(emailLc)
+  const avatar = await avatarDeIdentidad(emailLc)
   const govByCode: GovByCode = new Map()
   if (governance) {
     const groups = await governance.listGroups()
     const glabel = new Map(groups.map((g) => [g.id, g.label]))
     await Promise.all(visible.map(async (r) => { govByCode.set(r.code, await piGovSummary(r.code, glabel)) }))
   }
-  return indexHtml(visible, idxTitle, avatar, govByCode, hasCargas)
+  return indexHtml(visible, idxTitle, avatar, govByCode)
 }
 const canOpenPi = (report: Report, identity: IdentityContext): Promise<boolean> =>
   piAclEnabled && governance ? piManagementRole(report.code, identity.user).then(canOpen) : Promise.resolve(true)
@@ -1449,14 +1439,9 @@ const server = createServer(
       leerChangelog: leerChangelogEmbarcado,
       version: VERGIS_VERSION,
       identityOf: (headers) => ({ user: identityFor(headers as GateHeaders).user }),
-      avatarFor: async (email) => {
-        const isAdmin = governance ? await governance.isAdmin(email) : false
-        // `hasMirandaFor` es LA definición compartida del scope (#307): un marco que arma su menú
-        // con su propio cálculo es exactamente la causa raíz que ese issue cerró.
-        const hasMiranda = await hasMirandaFor(email, isAdmin)
-        const hasConsola = await hasConsolaFor(email, isAdmin)
-        return avatarMenu({ email, isAdmin, hasDomains: isAdmin, hasCargas: isAdmin && intakeSlotsCfg.length > 0, hasMiranda, hasConsola, sections: INSTANCE_CFG.menuSections, signoutRd: SIGNOUT_RD || '/' })
-      },
+      // `avatarDeIdentidad` es LA definición compartida del menú (#307, #82): un marco que arma su menú
+      // con su propio cálculo es exactamente la causa raíz que esos issues cerraron.
+      avatarFor: (email) => avatarDeIdentidad(email),
       brand: INDEX_TITLE,
     }),
     getPiConfig: () => piConfig,
@@ -1590,11 +1575,8 @@ try {
     // El mismo sidecar y el mismo `config.pdf` que `/<slug>/pdf`: sin `VERGIS_PDF_SERVICE_URL` no hay
     // cliente, y `/reportes/<id>/pdf` responde 404 como la del PI.
     ...(config.pdf.serviceUrl ? { convertirPdf: createPdfClient({ serviceUrl: config.pdf.serviceUrl, timeoutMs: config.pdf.timeoutMs }) } : {}),
-    avatarFor: async (email) => {
-      const isAdmin = governance ? await governance.isAdmin(email) : false
-      const hasMiranda = await hasMirandaFor(email, isAdmin)
-      return avatarMenu({ email, isAdmin, hasDomains: isAdmin, hasCargas: isAdmin && intakeSlotsCfg.length > 0, hasMiranda, sections: INSTANCE_CFG.menuSections, signoutRd: SIGNOUT_RD || '/' })
-    },
+    // El mismo menú que el catálogo (#307, #82): `avatarDeIdentidad`.
+    avatarFor: (email) => avatarDeIdentidad(email),
     audit: (e) => console.log(`[vergis-notas] ${JSON.stringify(e)}`),
     secret: CSRF_SECRET,
     brandTitle: INDEX_TITLE,
@@ -2968,19 +2950,9 @@ if (config.consola.enabled) {
       },
       log: consolaLog,
       brandTitle: INDEX_TITLE,
-      avatar: async (email) => {
-        const isAdmin = govParaConsola ? await govParaConsola.isAdmin(email) : false
-        return avatarMenu({
-          email,
-          isAdmin,
-          hasDomains: isAdmin,
-          hasCargas: isAdmin && intakeSlotsCfg.length > 0,
-          hasMiranda: await hasMirandaFor(email, isAdmin),
-          hasConsola: true, // ya pasó el scope para llegar acá
-          sections: INSTANCE_CFG.menuSections,
-          signoutRd: SIGNOUT_RD || '/',
-        })
-      },
+      // El mismo menú que el catálogo (#307, #82). «Consola SQL» sale de `hasConsolaFor`, la misma
+      // definición del scope que esta puerta ya hizo pasar.
+      avatar: (email) => avatarDeIdentidad(email),
       // #405 · se resuelve por request, sobre el `datadoc` vivo (CAP-197): el enlace no depende del
       // orden en que este archivo cablea las dos capacidades.
       datadoc: () => destinoDatadoc(config.consola.datadocUrl, datadoc !== null),
@@ -3612,7 +3584,7 @@ function reloadInstanceSlices(reason: string): void {
       brandVivo = brand
       console.log(
         `[hot-reload] marca de la instancia (${reason}): plataforma «${brand.plataforma.nombre}»` +
-          (brand.organizacion ? ` · organización «${brand.organizacion.nombre}» ${brand.organizacion.url ? 'con enlace' : 'sin enlace'}` : ' · sin organización'),
+          (brand.organizacion ? ` · organización «${brand.organizacion.nombre}» ${brand.organizacion.url ? 'con enlace' : 'sin enlace'}${brand.organizacion.lado === 'izquierda' ? ', a la izquierda' : ''}` : ' · sin organización'),
       )
       for (const w of warnings) console.log(`[hot-reload] VERGIS_BRAND (${reason}): ${w}`)
       contract.record({ reason, ok: true }, [{ source: 'brand', path: BRAND_PATH }])

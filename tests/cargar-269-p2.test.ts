@@ -446,7 +446,7 @@ describe('#269·§6.2.2 · recorrido local de `/cargar` (identidad forjada, sin 
     expect((await go(h.admin, 'GET', '/cargar/productos')).body).toContain('">Retirado</span>')
   })
 
-  it('/cargar: tarjetas por área con su estado; entradas desde el avatar, el catálogo y el home del dominio', async () => {
+  it('/cargar: tarjetas por área con su estado; entradas desde el avatar y el home del dominio', async () => {
     const h = await arnes(SLOTS_DISJUNTOS)
     await h.store.recordUpload({ slotId: 'productos', filename: 'oc-1-products-details.xlsx', sha256: 'f'.repeat(64), bytes: 1, uploadedBy: 'x@ejemplo.cl', uploadedAt: iso(-5), triggered: true, origen: 'upload', ok: true })
     const g = (await go(h.admin, 'GET', '/cargar')).body
@@ -465,7 +465,7 @@ describe('#269·§6.2.2 · recorrido local de `/cargar` (identidad forjada, sin 
     expect(home.indexOf('Cargar archivos de Comercial')).toBeGreaterThan(-1)
     expect(avatarMenu({ email: USUARIO, isAdmin: false, hasDomains: true, hasCargas: true })).toContain('<a href="/cargar">Cargar archivos</a>')
     expect(avatarMenu({ email: USUARIO, isAdmin: false, hasDomains: true })).not.toContain('/cargar')
-    expect(indexHtml([], 'Mira', { cargar: true })).toContain('<a class="cargar" href="/cargar">Cargar archivos</a>')
+    // #82 · el cuerpo del catálogo ya no lleva la entrada: vive en el menú del avatar.
     expect(indexHtml([], 'Mira')).not.toContain('/cargar')
   })
 

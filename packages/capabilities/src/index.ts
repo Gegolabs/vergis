@@ -40,8 +40,8 @@ export { MAGNITUDE_CSS } from './piece-css'
 export { renderCsvPiece } from './render-csv-piece'
 export type { ResolvedNode, TableColumn, TableGroupDecl, ChartSort, FilterResolved, PagesNav } from './piece-types'
 export { renderNotasCrearReporte, renderNotasComentariosPanel, renderNotasBadge, llaveCanonicaDeFila, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'
-export { renderTopBar, renderTopBarTray, TOPBAR_CSS, CATALOGO_HREF } from './topbar'
-export type { BrandMark, InstanceBrand, TopbarParams, TopbarView } from './topbar'
+export { renderTopBar, renderTopBarTray, TOPBAR_CSS, CATALOGO_HREF, BRAND_SIDES } from './topbar'
+export type { BrandMark, BrandSide, InstanceBrand, TopbarParams, TopbarView } from './topbar'
 export type { NotasRenderContext, TablaAncla } from './notas-render'
 export {
   TABLE_RUNTIME_SOURCE,

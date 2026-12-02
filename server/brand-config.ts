@@ -1,7 +1,8 @@
 /**
  * MARCA DE LA INSTANCIA (`VERGIS_BRAND`, CAP-238) — las dos marcas de la barra superior: la de la
- * plataforma (a la izquierda; lleva al catálogo) y la de la organización (a la derecha; lleva a donde la
- * instancia declare, o a ninguna parte).
+ * plataforma (a la izquierda; lleva al catálogo) y la de la organización (a la derecha por omisión, o a
+ * la izquierda de la de la plataforma si se declara `lado: izquierda`; lleva a donde la instancia
+ * declare, o a ninguna parte).
  *
  * ```yaml
  * plataforma:
@@ -11,11 +12,13 @@
  *   logo: organizacion.svg
  *   nombre: Mi organización
  *   url:                   # vacío ⇒ el logo se muestra sin enlace
+ *   lado: derecha          # izquierda | derecha (omitido ⇒ derecha, la barra de siempre)
  * ```
  *
  * Semántica de fallas (contrato de #117): un archivo declarado sin ninguna de las dos claves raíz es un
  * error (lo rompió un merge o un truncado); una marca sin `nombre`, o un `url` que no es `http(s)://` ni
- * una ruta absoluta del nodo, también — una marca es poca cosa y escribirla mal no tiene arreglo
+ * una ruta absoluta del nodo, también; y un `lado` fuera de `izquierda | derecha`, o declarado en la
+ * plataforma (que no se mueve), también — una marca es poca cosa y escribirla mal no tiene arreglo
  * razonable. Un LOGO que no se puede leer, en cambio, no tumba nada: la marca cae a su nombre en texto y
  * queda el aviso (el arranque y la recarga lo imprimen).
  *
@@ -24,12 +27,14 @@
  */
 import { readFileSync } from 'node:fs'
 import { dirname, extname, isAbsolute, resolve } from 'node:path'
-import type { BrandMark, InstanceBrand } from '@vergis/capabilities'
+import { BRAND_SIDES, type BrandMark, type BrandSide, type InstanceBrand } from '@vergis/capabilities'
 
 export interface BrandDecl {
   nombre: string
   logo?: string
   url?: string
+  /** Solo la organización: extremo de la barra. Omitido ⇒ `derecha`. */
+  lado?: BrandSide
 }
 
 export interface BrandConfig {
@@ -55,6 +60,14 @@ function parseMark(raw: unknown, clave: 'plataforma' | 'organizacion'): BrandDec
     if (!/^(https?:\/\/[^\s]+|\/[^\s]*)$/i.test(url))
       throw new Error(`'organizacion.url' debe ser una URL http(s):// o una ruta absoluta del nodo (vacío ⇒ sin enlace).`)
     out.url = url
+  }
+  if (raw['lado'] != null && raw['lado'] !== '') {
+    if (clave === 'plataforma') throw new Error(`'plataforma.lado' no se declara: se mueve la marca de la organización ('organizacion.lado').`)
+    const lado = typeof raw['lado'] === 'string' ? raw['lado'].trim() : ''
+    if (!(BRAND_SIDES as readonly string[]).includes(lado))
+      throw new Error(`'organizacion.lado' debe ser ${BRAND_SIDES.join(' o ')} (omitido ⇒ derecha); llegó ${JSON.stringify(raw['lado'])}.`)
+    // `derecha` es la omisión: no se guarda, para que la marca resuelta sea la de siempre, byte a byte.
+    if (lado === 'izquierda') out.lado = 'izquierda'
   }
   return out
 }
@@ -100,6 +113,7 @@ export function resolveBrand(
   const mark = (d: BrandDecl, clave: string): BrandMark => {
     const m: BrandMark = { nombre: d.nombre }
     if (d.url) m.url = d.url
+    if (d.lado) m.lado = d.lado
     if (d.logo) {
       const p = isAbsolute(d.logo) || !cfgPath ? resolve(d.logo) : resolve(dirname(cfgPath), d.logo)
       try {
