@@ -1111,17 +1111,61 @@ export function vtCsvCell(v: unknown, sep: string): string {
 }
 
 /**
+ * Un número para el CSV del CLIENTE (#87), que se abre en un Excel con coma decimal y punto de miles
+ * (es-CL; por eso el separador es `;`). Escrito con punto, `1234567.891` no es un decimal para esa
+ * planilla. Devuelve el texto de la celda, o `null` si el valor no es numérico (y entonces rige
+ * `vtCsvCell`).
+ *
+ * Numérico = `number` finito, o string de driver con forma decimal simple (`-2644239500`,
+ * `1234.5`). Con `format: int_0` se redondea al entero, como se ve en pantalla; un string entero
+ * se deja tal cual (un BIGINT puede no caber en un `number`). Todo otro número va con su valor
+ * crudo y la coma como separador decimal, sin separador de miles (un porcentaje sigue `0,432`).
+ * Un `number` en notación exponencial (`1e-7`) se deja crudo: no es un caso de dato de negocio.
+ *
+ * El CSV de delivery (`render-csv-piece`, separador `,`) no la usa: es para máquinas.
+ * AUTOCONTENIDA: viaja al browser vía `.toString()` (PURE_FNS).
+ */
+export function vtCsvNum(v: unknown, format?: string): string | null {
+  let s: string
+  if (typeof v === 'number') {
+    if (!isFinite(v)) return null
+    s = String(v)
+  } else if (typeof v === 'string' && /^[+-]?\d+(\.\d+)?$/.test(v)) {
+    s = v
+  } else return null
+  if (/e/i.test(s)) return s
+  if (format === 'int_0') {
+    if (/^[+-]?\d+$/.test(s)) return s.charAt(0) === '+' ? s.slice(1) : s
+    const r = Math.round(Number(s))
+    return String(r === 0 ? 0 : r)
+  }
+  return s.replace('.', ',')
+}
+
+/**
  * Armado del CSV del export del cliente (GH #61 / D6): línea de header (`label ?? field`) más
  * una línea por fila, con las COLUMNAS VISIBLES únicamente — los campos ocultos del payload
  * (tokens de notas, claves de drill) no están en `cols` y por eso no viajan: garantía estructural.
  * Separador `;`, líneas unidas con CRLF (convención Windows/Excel).
  *
+ * Los números pasan por `vtCsvNum` (#87): coma decimal, y redondeados si la columna es `int_0`.
+ * Su salida va directo a la celda, sin `vtCsvCell`: un negativo con coma (`-1234,5`) no es un
+ * `Number` y la neutralización de fórmulas lo prefijaría con `'`.
+ *
  * SIN BOM: el BOM es asunto del envoltorio (el handler lo antepone en el Blob; el CSV de delivery
  * lo mantiene opt-in).
  */
-export function vtCsv(cols: { field: string; label?: string }[], rows: Record<string, unknown>[]): string {
+export function vtCsv(cols: { field: string; label?: string; format?: string }[], rows: Record<string, unknown>[]): string {
   const lines = [cols.map((c) => vtCsvCell(c.label == null ? c.field : c.label, ';')).join(';')]
-  for (const r of rows) lines.push(cols.map((c) => vtCsvCell(r[c.field], ';')).join(';'))
+  for (const r of rows)
+    lines.push(
+      cols
+        .map((c) => {
+          const n = vtCsvNum(r[c.field], c.format)
+          return n == null ? vtCsvCell(r[c.field], ';') : n
+        })
+        .join(';'),
+    )
   return lines.join('\r\n')
 }
 
@@ -1205,6 +1249,7 @@ const PURE_FNS = [
   vtTotals,
   vtGroupHeadCells,
   vtCsvCell,
+  vtCsvNum,
   vtCsv,
   vtCsvName,
   // `vtCsvName` la llama: sin ella emitida acá, el CSV del navegador rompería.

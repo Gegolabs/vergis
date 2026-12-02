@@ -85,6 +85,7 @@ export {
   vtGroupHeadCells,
   vtCsvCell,
   vtCsv,
+  vtCsvNum,
   vtCsvName,
   vtDownloadName,
 } from './table-runtime'

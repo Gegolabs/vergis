@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { TABLE_RUNTIME_SOURCE, vtCsvCell, vtCsv, vtCsvName, vtDownloadName } from '../packages/capabilities/src/table-runtime'
+import { TABLE_RUNTIME_SOURCE, vtCsvCell, vtCsv, vtCsvNum, vtCsvName, vtDownloadName } from '../packages/capabilities/src/table-runtime'
 import { TABLE_INTERACTIVE_CSS } from '../packages/capabilities/src/piece-css'
 
 /**
@@ -101,6 +101,45 @@ describe('vtCsv · armado del CSV del cliente (GH #61 / D6)', () => {
     expect(csv).not.toContain('SECRETO')
     expect(csv).not.toContain('drillKey')
     expect(csv).not.toContain('k1')
+  })
+})
+
+describe('vtCsvNum · números del CSV del cliente para Excel con coma decimal (#87)', () => {
+  it('coma decimal, sin separador de miles', () => {
+    expect(vtCsvNum(1234567.891)).toBe('1234567,891')
+    expect(vtCsvNum('1234.5')).toBe('1234,5')
+    expect(vtCsvNum(-0.432, 'percent_1')).toBe('-0,432')
+    expect(vtCsvNum(640838)).toBe('640838')
+  })
+
+  it('int_0 se redondea como se ve en pantalla', () => {
+    expect(vtCsvNum(1234567.891, 'int_0')).toBe('1234568')
+    expect(vtCsvNum('-1234.5', 'int_0')).toBe('-1234')
+    expect(vtCsvNum(-0.4, 'int_0')).toBe('0')
+  })
+
+  it('un string entero de driver no pasa por Number (BIGINT)', () => {
+    expect(vtCsvNum('-9007199254740993', 'int_0')).toBe('-9007199254740993')
+    expect(vtCsvNum('+12', 'int_0')).toBe('12')
+  })
+
+  it('lo no numérico devuelve null (rige vtCsvCell)', () => {
+    expect(vtCsvNum('uno')).toBeNull()
+    expect(vtCsvNum('1.234.567')).toBeNull()
+    expect(vtCsvNum('=1+1')).toBeNull()
+    expect(vtCsvNum(null)).toBeNull()
+    expect(vtCsvNum(Number.NaN)).toBeNull()
+    expect(vtCsvNum(new Date('2026-12-02'))).toBeNull()
+  })
+
+  it('vtCsv: un negativo con coma no recibe el prefijo de fórmula, y int_0 llega redondeado', () => {
+    const cols = [{ field: 'm', label: 'Monto', format: 'int_0' }, { field: 'p', format: 'percent_1' }, { field: 'x' }]
+    const csv = vtCsv(cols, [{ m: -1234.56, p: 0.432, x: -5.5 }, { m: '-2644239500', p: null, x: 'texto' }])
+    expect(csv.split('\r\n')).toEqual(['Monto;p;x', '-1235;0,432;-5,5', '-2644239500;;texto'])
+  })
+
+  it('viaja al navegador con el runtime de tabla', () => {
+    expect(TABLE_RUNTIME_SOURCE).toContain('function vtCsvNum')
   })
 })
 
