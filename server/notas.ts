@@ -15,6 +15,7 @@
  *   GET  `/reportes/<id>/csv[?tabla=t<k>]`       una tabla del congelado en CSV (por defecto, la primera)
  *   POST `/reportes/<id>/anotaciones`            anota (o responde) sobre el reporte
  *   POST `/reportes/<id>/compartir` · `/revocar` · `/borrar`
+ *   POST `/reportes/<id>/renombrar`              el dueño le pone o le cambia el nombre (vacío = el de omisión)
  *   *    `/impresiones` y `/impresiones/<id>/…`  301 a su par bajo `/reportes`
  *
  * Las reglas que gobiernan este archivo:
@@ -313,7 +314,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       send(res, 200, await misReportesPage(email, token, new URL(req.url ?? '/', 'http://localhost')))
       return
     }
-    const m = path.match(/^\/reportes\/([^/]+)(?:\/(anotaciones|compartir|revocar|borrar|pdf|csv))?$/)
+    const m = path.match(/^\/reportes\/([^/]+)(?:\/(anotaciones|compartir|revocar|borrar|renombrar|pdf|csv))?$/)
     if (!m) throw new NotFound('Ruta no encontrada.')
     const id = m[1]
     const op = m[2]
@@ -358,11 +359,15 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       return
     }
 
-    // compartir · revocar · borrar — formularios del DUEÑO.
+    // compartir · revocar · borrar · renombrar — formularios del DUEÑO.
     const f = await readForm(req)
     requireCsrf(f, token)
     const imp = await deps.store.getImpresion(id)
     if (!imp) throw new NotFound('El reporte no existe.')
+    if (op === 'renombrar') {
+      await renombrar(req, res, imp, email, f)
+      return
+    }
     if (imp.owner !== email) throw new Forbidden('Solo el dueño del reporte puede compartirlo, revocarlo o borrarlo.')
 
     if (op === 'borrar') {
@@ -384,6 +389,31 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       deps.audit({ type: 'reporte-revocar', reporte: id, receptor, by: email })
     }
     redirect(res, `/reportes/${id}`)
+  }
+
+  // ── Renombrar (#80) ────────────────────────────────────────────────────────────────────────
+  /**
+   * El nombre lo pone el DUEÑO. Quien lo recibe compartido lo puede ver pero no cambiar (403: ya sabe
+   * que el reporte existe); un tercero recibe 404, sin delatar que existe. El contenido del reporte no
+   * cambia. Vacío vuelve al nombre de omisión.
+   */
+  async function renombrar(req: IncomingMessage, res: ServerResponse, imp: Impresion, email: string, f: Record<string, string>): Promise<void> {
+    if (imp.owner !== email) {
+      if (await deps.store.tieneComparticionVigente(imp.id, email)) throw new Forbidden('Solo el dueño del reporte puede cambiarle el nombre.')
+      throw new NotFound('El reporte no existe.')
+    }
+    const nuevo = (f['nombre'] ?? '').trim()
+    if ([...nuevo].length > NOMBRE_MAX) throw new BadRequest(`El nombre de un reporte tiene hasta ${NOMBRE_MAX} caracteres.`)
+    const antes = nombreReporte(imp)
+    const hecho = await deps.store.renombrarReporte(imp.id, email, nuevo || null)
+    const despues = nombreReporte(hecho)
+    deps.audit({ type: 'reporte-renombrar', reporte: imp.id, antes, despues, propio: !!hecho.nombre, by: email })
+    if ((req.headers['accept'] ?? '').includes('application/json')) {
+      json(res, 200, { ok: true, id: imp.id, nombre: despues, propio: !!hecho.nombre })
+      return
+    }
+    // Vuelve a donde se pidió: la lista o el detalle de ESTE reporte. Nada más (no es un redirect abierto).
+    redirect(res, f['volver'] === '/reportes' ? '/reportes' : `/reportes/${imp.id}`)
   }
 
   // ── Descargas del reporte: PDF y CSV, desde el congelado ───────────────────────────────────
@@ -485,6 +515,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
 
     const filaMia = (imp: Impresion): string =>
       `<tr><td><a href="/reportes/${escapeHtml(imp.id)}">${escapeHtml(nombreReporte(imp))}</a>` +
+      formRenombrar(imp, token, '/reportes') +
       `<div class="sub">${escapeHtml(imp.piSlug)}${imp.page ? ' · ' + escapeHtml(imp.page) : ''}${imp.explicita ? '' : ' · nacido de una anotación (versión anterior)'}</div></td>` +
       `<td>${escapeHtml(fechaCorta(imp.createdAt))}</td>` +
       `<td>${notasDe.get(imp.id) ?? 0}</td>` +
@@ -514,6 +545,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       `<button class="add">Filtrar</button></form>`
 
     const body =
+      `<style>${RENOMBRAR_CSS}</style>` +
       `<p class="sub">Un reporte es lo que viste, congelado tal como lo viste: filas, forma, recorte y fecha del dato. Se anota para uno mismo; lo que no compartes no aparece en la lista de nadie más.</p>` +
       filtros +
       `<h2>Míos</h2>` +
@@ -620,6 +652,7 @@ ul.notas li.nota[data-parent]{margin-left:26px}
 .imp-descargar .faceta-title{font-size:12px;font-weight:600;color:var(--muted);margin-right:4px}
 .imp-descargar a{display:inline-block;padding:7px 14px;font-size:12px;background:var(--card,#fff);color:var(--muted,#64748b);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none}
 .imp-descargar a:hover{color:var(--green,#16a34a);border-color:var(--green,#16a34a)}
+${RENOMBRAR_CSS}
 #nota-nueva{display:flex;gap:8px;max-width:640px}
 #nota-nueva textarea{flex:1;min-height:64px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font:inherit;font-size:13px}
 </style>`
@@ -629,6 +662,7 @@ ul.notas li.nota[data-parent]{margin-left:26px}
       nombreReporte(imp),
       css +
         `<p><a href="/reportes">← Mis reportes</a></p>` +
+        (esDueno ? formRenombrar(imp, token, `/reportes/${imp.id}`) : '') +
         banner +
         descargarGrupo +
         `<div class="imp-cuerpo">${cuerpo}</div>` +
@@ -728,6 +762,35 @@ export function conCabecera(html: string, texto: string): string {
   if (!m || m.index == null) return cab + html
   const fin = m.index + m[0].length
   return html.slice(0, fin) + cab + html.slice(fin)
+}
+
+/** Estilo del ✎ de renombrar: variables del theme con fallback claro. */
+const RENOMBRAR_CSS =
+  `details.renombrar{display:inline-block;margin-left:6px;vertical-align:middle}` +
+  `details.renombrar>summary{list-style:none;cursor:pointer;color:var(--muted,var(--fg-dim,#64748b));font-size:13px;padding:0 4px}` +
+  `details.renombrar>summary::-webkit-details-marker{display:none}details.renombrar>summary:hover{color:var(--accent,var(--green,#2563eb))}` +
+  `.renombrar-form{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}` +
+  `.renombrar-form input[name=nombre]{min-width:min(360px,70vw);padding:6px 8px;font:inherit;font-size:13px;border:1px solid var(--border,#e2e8f0);border-radius:7px;background:var(--bg,#fff);color:var(--fg,#1f2937)}` +
+  `.renombrar-form .omision{font-size:12px;background:none;border:none;color:var(--muted,var(--fg-dim,#64748b));cursor:pointer;text-decoration:underline}`
+
+/** Largo máximo del nombre propio de un reporte (#80), en caracteres. */
+export const NOMBRE_MAX = 120
+
+/**
+ * El ✎ de renombrar (#80): un `<details>` con el formulario, sin JavaScript. Lo dibujan el detalle y
+ * «Mis reportes», solo para el dueño. «Usar el nombre de omisión» manda el nombre vacío.
+ */
+export function formRenombrar(imp: Impresion, token: string, volver: string): string {
+  const id = escapeHtml(imp.id)
+  return (
+    `<details class="renombrar"><summary title="Cambiar el nombre" aria-label="Cambiar el nombre del reporte">✎</summary>` +
+    `<form method="post" action="/reportes/${id}/renombrar" class="renombrar-form">` +
+    `<input type="hidden" name="_csrf" value="${escapeHtml(token)}"><input type="hidden" name="volver" value="${escapeHtml(volver)}">` +
+    `<input name="nombre" maxlength="${NOMBRE_MAX}" value="${escapeHtml(imp.nombre ?? '')}" placeholder="${escapeHtml(nombreReporte({ ...imp, nombre: undefined }))}" aria-label="Nombre del reporte">` +
+    `<button class="add">Guardar</button>` +
+    (imp.nombre ? `<button class="omision" name="nombre" value="" formnovalidate title="Vuelve al nombre que se arma con el PI, la vista y la fecha del dato">Usar el nombre de omisión</button>` : '') +
+    `</form></details>`
+  )
 }
 
 /** El grupo «Descargar» de la vista: PDF (si hay sidecar) y CSV por tabla (si hay tablas). */
