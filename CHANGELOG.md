@@ -63,7 +63,22 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### Plataforma: barra superior fija y bandeja ordenada por intención (CAP-238)
+## 0.53.0 — 2026-12-01
+
+Todo PI vivo y el catálogo llevan la misma **barra superior fija**, y la **bandeja** se ordena en cuatro tabs por intención: Controles, Vista, Comentarios y Config.
+
+**Qué exige al operador, en una mirada** (el detalle está en su sección):
+
+1. **Nada obligatorio.** Sin migración y sin cambio de esquema en ningún store: volver a 0.52.x no exige restaurar nada.
+2. **Configuración nueva, opcional: `VERGIS_BRAND`**, un YAML con las marcas de la plataforma y de la organización (montar el archivo y sus logos). Sin ella, la plataforma cae a `VERGIS_INDEX_TITLE` / `VERGIS_INDEX_LOGO` y no hay marca de organización. **Si se declara, un archivo mal formado tumba el arranque**; en una recarga en caliente se rechaza y queda lo vigente.
+3. **Cambia lo que ven los usuarios:** la barra reemplaza la cabecera del theme; «Inicio» y «Catálogo» salen de la cabecera de navegación (los reemplazan el título del PI y la marca de la plataforma); la uña del borde derecho pasa a ser el botón «Bandeja»; «Crear reporte», PDF y CSV pasan al tab Vista, bajo «Sacar una copia», y el hilo del PI a su propio tab Comentarios. Conviene avisarlo a quien use la instancia. **El papel, el PDF y el reporte congelado no cambian.**
+4. **Ruta nueva:** `/?catalogo` sirve el catálogo aunque la identidad vea un solo PI. `/` sigue llevando a ese PI.
+5. **Plugin `vergis`:** sin cambios propios. El `vergis-ops.json` tiene la misma forma que en 0.51.0.
+6. **La ruta de transición `POST /<slug>/imprimir` sigue respondiendo igual que `/reporte` durante 0.53.x.** 0.52.0 corrió su retiro a 0.53.0, y esta versión no la retira: el retiro pasa a 0.54.0. Un cliente que todavía la use no pierde nada con esta versión.
+
+**Sin corroborar contra una instancia:** la barra y la bandeja se midieron con pruebas en CI y con un arnés en Chromium real en los dos themes, no en una instancia viva.
+
+### Plataforma: barra superior fija y bandeja ordenada por intención (CAP-238, PR #72)
 
 Todo PI vivo y el catálogo se identifican y se navegan igual: una **barra superior fija**, la misma en los dos themes, y una **bandeja con cuatro tabs por intención**. El theme pone colores y tipografía; la estructura es del Producto.
 

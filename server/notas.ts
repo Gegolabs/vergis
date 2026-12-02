@@ -4,7 +4,7 @@
  *
  * Rutas:
  *   POST `/<slug>/reporte`                       «Crear reporte»: congela la vista actual
- *   POST `/<slug>/imprimir`                      igual que `/reporte` durante 0.51.x y 0.52.x; se retira en 0.53.0
+ *   POST `/<slug>/imprimir`                      igual que `/reporte` durante 0.51.x, 0.52.x y 0.53.x; se retira en 0.54.0
  *   POST `/<slug>/notas`                         410: en el PI se comenta; se anota en un reporte
  *   GET  `/<slug>/comentarios`                   el hilo del PI
  *   POST `/<slug>/comentarios`                   comenta el PI (o responde con `parentId`)
