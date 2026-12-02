@@ -159,14 +159,17 @@ describe('render · la opción viaja solo cuando se declara', () => {
  * Y por #78 (regla de papel de las tablas): el papel con tabla lleva la hoja `PAPEL_TABLA_CSS` (flujo en
  * bloque, encabezado repetido, escalones). Verificado: quitando esa hoja del HTML de la rama, el hash es
  * el golden anterior; la tabla angosta queda en el escalón normal y su sección no cambia.
+ * Y por #87 (CSV del navegador con coma decimal): diferenciado el runtime de tabla de `main` (b59109e)
+ * contra la rama, lo único distinto es `vtCsvNum` y la línea de `vtCsv` que la usa; la estática y el
+ * papel, sin runtime, conservan su hash.
  */
 describe('golden · un spec sin la opción se ve igual que en main, byte a byte', () => {
   const GOLDEN: [string, Partial<ResolvedNode>, { print?: boolean }, string][] = [
-    ['interactiva', {}, {}, '8844b065b360f76ff034a216ef6ddecd13243f8b19217fe24e6e29b2e41a210b'],
-    ['interactiva · tones', { columnsSpec: cols(true) }, {}, 'ff616688567e3c658dc484f6c822a9c3cdd755608b9bdcb04258f920b85a3629'],
+    ['interactiva', {}, {}, '90d75c354fb4c107e2d3faa549aad2ea292c2b0a334098a927fd941be4261ba2'],
+    ['interactiva · tones', { columnsSpec: cols(true) }, {}, '42bf4be0b97a43dbdcd2b0375b6b2f8d2ee35478bf3d80b9cc6a6ab3d36bba00'],
     ['estática', { interactive: false }, {}, '38deef60c3269d84e55c84193ce11a6c1710c1d6fd840dbbea45025da7b4dbb1'],
     ['papel', {}, { print: true }, 'fcc8dd123c4e0dd3615cfc7d6ac5becbdd0b950ceb8935deebea195e239b3dc1'],
-    ['interactiva · drill', { drills: [{ to: 'det', by: ['empresa'] }] }, {}, 'a3e1ee0ec9d9909b9ac9b3b49f55b1d08be9ad2ea4da85e0c44977c52f85a630'],
+    ['interactiva · drill', { drills: [{ to: 'det', by: ['empresa'] }] }, {}, '9ae2bb45e0ed242c050ad4ad1cef8d3fddaf54f2e5690d4e7362b81d6cb23863'],
   ]
   it.each(GOLDEN)('%s', async (_n, over, opts, esperado) => {
     expect(sha(await html(tabla(over), opts))).toBe(esperado)

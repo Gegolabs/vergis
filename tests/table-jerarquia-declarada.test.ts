@@ -65,16 +65,19 @@ const PYL: TableGroupDecl = { by: ['n1', 'n2'], label: 'cuenta', open: 1 }
  * Y por #78 (regla de papel de las tablas): el papel con tabla lleva la hoja `PAPEL_TABLA_CSS` (flujo en
  * bloque, encabezado repetido, escalones). Verificado: quitando esa hoja del HTML de la rama, el hash es
  * el golden anterior; la tabla angosta queda en el escalón normal y su sección no cambia.
+ * Y por #87 (CSV del navegador con coma decimal): diferenciado el runtime de tabla de `main` (b59109e)
+ * contra la rama, lo único distinto es `vtCsvNum` y la línea de `vtCsv` que la usa; la estática y el
+ * papel, sin runtime, conservan su hash.
  */
 describe('golden · sin las llaves nuevas, el documento es el de main byte a byte', () => {
   const GOLDEN: Record<string, string> = {
-    'interactiva-sortBy': '2c4b52b985d9dafeb8d7d8ca0d795fb64b8deeb4555773c81feec1b26844f1e4',
-    'interactiva-plana': 'b899fadfda523db38ae9567a82986dbac51eb13fb4ba4a113761219a95064873',
-    'interactiva-collapsed': '660ef48d485c181e6fbbe808c7898f2b8f28f383d4a155b33f87429c87daa6eb',
-    'interactiva-drill-tones': '84071f1c3ece968cb6aadeaa878f684b5c93ee374df916f1e8d4861f85287cd3',
+    'interactiva-sortBy': '0c3f2c6c4f0ed6c23d418b3873d2112b0ab4cbb8db1b1fa58f7d5fc9605f0e99',
+    'interactiva-plana': '2f5d60f219d0b3b1bebc1ee82161cc712a1f5d9692b0b72b891b0a4cd73111b7',
+    'interactiva-collapsed': '66e191d9b1c304eb9c4302794a95c1cc48b4f5b90dbc9facb6493341cd99a0d8',
+    'interactiva-drill-tones': 'e6a4f1cfa2b5ec5d63dd5a30c5900ec563515d0d385d8569eb2d9371ba2c3269',
     estatica: '6f0854bbc31a6ba03c75474a5176edfcd761399550d1c8a6257a53f0686173cf',
     papel: '4bbe46346045b82538da27c18df49dca4b88e6e19e574d43eca4fd1966f7fc24',
-    spec: '29e28dd36ba6921580b1a970ba370f9933b324217cf02e2241693961a59b70c0',
+    spec: 'c6374b388052da3e9f0ca8f235be37807c626cfd83ec871a38d72181be6d859c',
   }
   it.each(CASOS)('%s', async (n, node, opts) => {
     expect(sha(await html(node, opts))).toBe(GOLDEN[n])
