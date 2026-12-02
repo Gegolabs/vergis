@@ -197,7 +197,7 @@ console.log('\n4 · POST /reportes/<id>/anotaciones — se anota el reporte')
   const a = await call('POST', `/reportes/${repId}/anotaciones`, 'ana@x.com', { contenido: 'el 762 no cuadra', objetivo: { tipo: 'fila', tabla: 0, fila: 0 } })
   ok(a.status === 200, 'anotar una fila del reporte → 200')
   const vista = await (await fetch(base + `/reportes/${repId}`, { headers: { 'x-test-user': 'ana@x.com' } })).text()
-  ok(vista.includes('Reporte de Folios · dato del 2026-11-30'), 'el título dice «Reporte de <PI> · dato del <fecha>»')
+  ok(vista.includes('Folios · principal · dato del 30-11-2026'), 'el título es el nombre del reporte: «<PI> · <vista> · dato del <fecha>»')
   ok(vista.includes('>Anotar el reporte completo</button>'), 'el reporte trae «Anotar el reporte completo»')
   ok(vista.includes('el 762 no cuadra') && vista.includes('sobre la fila 1 · 762'), 'la anotación aparece en su panel, sobre su fila')
 }

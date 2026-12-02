@@ -122,6 +122,8 @@ export interface RunOutcome {
   resolved?: ResolvedNode
   /** Frescura de la corrida: el `watermark` es la procedencia del dato congelado. */
   freshness?: { watermark?: string; stale?: boolean }
+  /** Theme, paleta y título de la vista con que se presentó la corrida (lo congela un reporte). */
+  presentation?: { theme?: string; palette?: string; pageTitle?: string }
   fallback?: { reason: string; recovery: string }
   log: LogEntry[]
   chainValid: boolean
@@ -200,6 +202,7 @@ export async function runSpec(options: RunOptions): Promise<RunOutcome> {
     html?: string
     resolved?: ResolvedNode
     freshness?: { watermark?: string; stale?: boolean }
+    presentation?: { theme?: string; palette?: string; pageTitle?: string }
   }
   return {
     ok: result.ok,
@@ -208,6 +211,7 @@ export async function runSpec(options: RunOptions): Promise<RunOutcome> {
     html: output.html,
     resolved: output.resolved,
     freshness: output.freshness,
+    presentation: output.presentation,
     fallback: result.fallback,
     log: botler.log.all(),
     chainValid: botler.log.verifyChain(),

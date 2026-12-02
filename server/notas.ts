@@ -56,7 +56,10 @@ export interface CongeladoPi {
   piName: string
   title: string
   page?: string
+  /** Título de la vista de origen (PI de varias vistas). Desde 0.54.0; un reporte anterior no lo trae. */
+  pageTitle?: string
   ctx?: Record<string, string | string[]>
+  /** Theme y paleta con que se sirvió el PI. Desde 0.54.0; sin ellos, el theme que hoy resuelva el PI. */
   theme?: string
   palette?: string
   watermark?: string
@@ -476,12 +479,12 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       if (fPi && imp.piSlug !== fPi) return false
       if (fDesde && imp.lastActivity < fDesde) return false
       if (fConNotas && !(notasDe.get(imp.id) ?? 0)) return false
-      if (q && !tituloDe(imp).toLowerCase().includes(q)) return false
+      if (q && !nombreReporte(imp).toLowerCase().includes(q)) return false
       return true
     }
 
     const filaMia = (imp: Impresion): string =>
-      `<tr><td><a href="/reportes/${escapeHtml(imp.id)}">${escapeHtml(tituloDe(imp))}</a>` +
+      `<tr><td><a href="/reportes/${escapeHtml(imp.id)}">${escapeHtml(nombreReporte(imp))}</a>` +
       `<div class="sub">${escapeHtml(imp.piSlug)}${imp.page ? ' · ' + escapeHtml(imp.page) : ''}${imp.explicita ? '' : ' · nacido de una anotación (versión anterior)'}</div></td>` +
       `<td>${escapeHtml(fechaCorta(imp.createdAt))}</td>` +
       `<td>${notasDe.get(imp.id) ?? 0}</td>` +
@@ -490,7 +493,7 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       `<input type="hidden" name="_csrf" value="${token}"><button class="del">Borrar</button></form></td></tr>`
 
     const filaCompartida = (c: { impresion: Impresion; comparticion: { emisor: string; createdAt: string } }): string =>
-      `<tr><td><a href="/reportes/${escapeHtml(c.impresion.id)}">${escapeHtml(tituloDe(c.impresion))}</a>` +
+      `<tr><td><a href="/reportes/${escapeHtml(c.impresion.id)}">${escapeHtml(nombreReporte(c.impresion))}</a>` +
       `<div class="sub">${escapeHtml(c.impresion.piSlug)}</div></td>` +
       `<td>${escapeHtml(c.comparticion.emisor)}</td>` +
       `<td>${escapeHtml(fechaCorta(c.comparticion.createdAt))}</td>` +
@@ -623,7 +626,7 @@ ul.notas li.nota[data-parent]{margin-left:26px}
 
     return page(
       `${deps.brandTitle ?? 'Vergis'} · Reporte`,
-      tituloReporte(imp),
+      nombreReporte(imp),
       css +
         `<p><a href="/reportes">← Mis reportes</a></p>` +
         banner +
@@ -645,28 +648,29 @@ ul.notas li.nota[data-parent]{margin-left:26px}
 
 // ── Helpers puros ─────────────────────────────────────────────────────────────────────────────
 
-/** Título legible de un reporte en la lista: el del congelado, con el PI y la fecha como respaldo. */
-export function tituloDe(imp: Impresion): string {
+/**
+ * EL nombre de un reporte (#79): uno solo, el mismo en «Mis reportes» (y su búsqueda), «Compartidos
+ * conmigo», el `<h1>` y el `<title>` del detalle, la barra y la cabecera y el pie del PDF. Antes eran
+ * dos funciones (`tituloDe` en la lista, `tituloReporte` en el detalle) y el mismo reporte se nombraba
+ * distinto en cada lugar.
+ *
+ * Nombre de omisión: `<PI> · <vista> · dato del <DD-MM-AAAA>`. La vista es su título congelado
+ * (`pageTitle`, desde 0.54.0); un reporte anterior usa el id de la vista, y sin vista el segmento no va.
+ */
+export function nombreReporte(imp: Pick<Impresion, 'piSlug' | 'frozenJson' | 'watermark'> & { nombre?: string }): string {
+  const propio = (imp.nombre ?? '').trim()
+  if (propio) return propio
+  let f: Partial<CongeladoPi> = {}
   try {
-    const f = JSON.parse(imp.frozenJson) as CongeladoPi
-    const base = f.title || f.piName || imp.piSlug
-    return f.page ? `${base} · ${f.page}` : base
+    f = (JSON.parse(imp.frozenJson) ?? {}) as Partial<CongeladoPi>
   } catch {
-    return `${imp.piSlug} · ${fechaCorta(imp.createdAt)}`
+    /* congelado ilegible: el slug y la fecha bastan */
   }
-}
-
-/** Título de la vista de un reporte: «Reporte de <PI> · dato del <fecha>». */
-export function tituloReporte(imp: Impresion): string {
-  let pi = imp.piSlug
-  try {
-    const f = JSON.parse(imp.frozenJson) as CongeladoPi
-    pi = f.title || f.piName || imp.piSlug
-  } catch {
-    /* congelado ilegible: el slug basta */
-  }
-  const dato = imp.watermark ? fechaDia(imp.watermark) : 'sin marca de frescura'
-  return `Reporte de ${pi} · dato del ${dato}`
+  const pi = f.title || f.piName || imp.piSlug
+  const vista = f.pageTitle || f.page
+  const marca = imp.watermark || f.watermark
+  const dato = marca ? `dato del ${fechaDiaChile(marca)}` : 'sin fecha del dato'
+  return [pi, vista, dato].filter(Boolean).join(' · ')
 }
 
 /**
@@ -710,9 +714,9 @@ export function paramsRenderCongelado(frozen: CongeladoPi, opts?: { print?: bool
   }
 }
 
-/** La cabecera del PDF: «Reporte de <PI> · dato del <fecha> · creado por <dueño> el <fecha>». */
+/** La cabecera del PDF: «<nombre del reporte> · creado por <dueño> el <fecha>». */
 export function cabeceraPdf(imp: Impresion): string {
-  return `${tituloReporte(imp)} · creado por ${imp.owner} el ${fechaCorta(imp.createdAt)}`
+  return `${nombreReporte(imp)} · creado por ${imp.owner} el ${fechaCorta(imp.createdAt)}`
 }
 
 /** Pone la cabecera al inicio del `<body>` del documento (o al inicio, si el HTML no lo trae). */
@@ -741,6 +745,12 @@ function grupoDescargar(id: string, tablas: ResolvedNode[], conPdf: boolean): st
 
 function fechaDia(iso: string): string {
   return (iso ?? '').slice(0, 10)
+}
+
+/** `AAAA-MM-DD…` → `DD-MM-AAAA`, la fecha como se lee en Chile. Lo que no tenga esa forma, tal cual. */
+export function fechaDiaChile(iso: string): string {
+  const m = (iso ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : (iso ?? '').slice(0, 10)
 }
 
 function fechaCorta(iso: string): string {

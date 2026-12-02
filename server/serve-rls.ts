@@ -1558,6 +1558,11 @@ try {
         piName: r.name,
         title: String(spec.identity?.display_name ?? r.name),
         page: pageParam,
+        // 0.54.0 · El título de la vista (nombre del reporte, #79) y el theme del PI (el reporte se ve
+        // como el PI que lo produjo, #76). Contenido del congelado, no esquema: los anteriores no los traen.
+        ...(out.presentation?.pageTitle ? { pageTitle: out.presentation.pageTitle } : {}),
+        ...(out.presentation?.theme ? { theme: out.presentation.theme } : {}),
+        ...(out.presentation?.palette ? { palette: out.presentation.palette } : {}),
         ctx,
         watermark: out.freshness?.watermark,
         specVersion,

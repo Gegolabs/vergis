@@ -183,11 +183,11 @@ describe('el reporte se exporta a PDF y CSV (CAP-237)', () => {
     expect(htmlAlSidecar[1]).not.toContain('761')
   })
 
-  it('el PDF es papel: cabecera «Reporte de … · dato del … · creado por … el …», sin scripts ni bandeja, y nombre de archivo del reporte', async () => {
+  it('el PDF es papel: cabecera «<nombre del reporte> · creado por … el …», sin scripts ni bandeja, y nombre de archivo del reporte', async () => {
     const id = await crearReporte()
     const res = await pedir('GET', `/reportes/${id}/pdf`, 'ana@x.com')
     const html = htmlAlSidecar[0]
-    expect(html).toMatch(/<div class="reporte-cabecera"[^>]*>Reporte de Folios · dato del 2026-11-30 · creado por ana@x\.com el \d{4}-\d{2}-\d{2} \d{2}:\d{2}<\/div>/)
+    expect(html).toMatch(/<div class="reporte-cabecera"[^>]*>Folios · principal · dato del 30-11-2026 · creado por ana@x\.com el \d{4}-\d{2}-\d{2} \d{2}:\d{2}<\/div>/)
     // La cabecera va DENTRO del body, como primer contenido.
     expect(html.indexOf('reporte-cabecera')).toBeGreaterThan(html.search(/<body[^>]*>/i))
     expect(html).not.toContain('<script')

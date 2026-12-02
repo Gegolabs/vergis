@@ -188,7 +188,7 @@ describe('comentarios y anotaciones · handler', () => {
     ])
     const vista = await get(`/reportes/${r.id}`, 'ana@x.com')
     expect(vista.statusCode).toBe(200)
-    expect(vista.body).toContain('Reporte de Folios · dato del 2026-11-30')
+    expect(vista.body).toContain('Folios · principal · dato del 30-11-2026')
     expect(vista.body).toContain('>Anotar el reporte completo</button>')
     expect(vista.body).toContain('el 762')
   })
