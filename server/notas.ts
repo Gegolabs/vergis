@@ -43,8 +43,10 @@ import {
   type Impresion,
   type Nota,
   type NotaObjetivoTipo,
+  type ReporteDocumento,
+  type InstanceBrand,
 } from '@vergis/capabilities'
-import type { MiraSpec, ResolvedNode } from '@vergis/mira'
+import { resolveTheme, type MiraSpec, type ResolvedNode } from '@vergis/mira'
 import type { LogEventInput } from '@vergis/botler'
 import { page, shellNav, send, redirect, readForm, requireCsrf, csrfFactory, CsrfError } from './ui'
 import { readJsonBody, fail } from './http-util'
@@ -84,8 +86,12 @@ export interface NotasDeps {
     ctx: Record<string, string | string[]> | undefined,
     headers: IncomingMessage['headers'],
   ) => Promise<CongeladoPi>
-  /** Render del árbol congelado a HTML (read-only, sin controles de datos). `print` = el papel del PDF. */
-  renderCongelado: (frozen: CongeladoPi, opts?: { print?: boolean }) => Promise<string>
+  /**
+   * Render del árbol congelado a HTML: la página ENTERA (read-only, sin drills). `print` = el papel del
+   * PDF. `reporte` = el modo reporte (CAP-239): identificación, anotaciones y cabecera de documento.
+   * `avatar` y `codigo` los usa la barra de la vista de trabajo (el serving pone las marcas de la instancia).
+   */
+  renderCongelado: (frozen: CongeladoPi, opts?: RenderCongeladoOpts) => Promise<string>
   /**
    * Cliente del sidecar HTML→PDF (`server/pdf.ts`). AUSENTE = la instancia no monta el sidecar: la ruta
    * `/reportes/<id>/pdf` responde 404 y la vista no ofrece el botón, igual que en el PI.
@@ -96,6 +102,18 @@ export interface NotasDeps {
   audit: (event: LogEventInput) => void
   secret: string
   brandTitle?: string
+}
+
+/** Opciones del render de un congelado. */
+export interface RenderCongeladoOpts {
+  print?: boolean
+  reporte?: ReporteDocumento
+  /** El menú de identidad de quien mira (la barra de la vista de trabajo). */
+  avatar?: string
+  /** El código del PI (`PI-16`) para el título de la barra; sin él, el slug. */
+  codigo?: string
+  /** Las marcas de la instancia (las pone el serving). Sin ellas, la plataforma se llama «Vergis». */
+  marca?: InstanceBrand
 }
 
 export interface NotasHandler {
@@ -455,10 +473,12 @@ export function createNotas(deps: NotasDeps): NotasHandler {
         res.end()
         return
       }
-      const html = await deps.renderCongelado(frozen, { print: true })
+      // El PDF es el reporte hecho DOCUMENTO (#76): cabecera de documento y pie con la página, sin barra,
+      // sin bandeja y sin anotaciones (son personales: decisión de 0.52.0, ratificada para 0.54.0).
+      const html = await deps.renderCongelado(frozen, { print: true, reporte: documentoPapel(imp, frozen, deps.resolve(frozen.piSlug)?.code) })
       let pdf: Uint8Array
       try {
-        pdf = await deps.convertirPdf!(conCabecera(html, cabeceraPdf(imp)))
+        pdf = await deps.convertirPdf!(html)
       } catch (e) {
         // El detalle técnico (URL interna del sidecar, status, causa) va al LOG, nunca al cuerpo.
         if (e instanceof PdfUnavailableError) {
@@ -566,17 +586,22 @@ export function createNotas(deps: NotasDeps): NotasHandler {
     )
   }
 
-  // ── Vista de un reporte (T6) ───────────────────────────────────────────────────────────────
+  // ── Vista de un reporte (T6 · CAP-239) ─────────────────────────────────────────────────────
+  /**
+   * La vista de trabajo de un reporte es UN documento (#76): la arma el render del congelado en modo
+   * reporte, con la barra de la plataforma (marca → catálogo; `<código> · <PI>` → el PI vivo, el único
+   * enlace a dato de hoy; vista `Reportes › <nombre>`; bandeja; avatar; organización) y, debajo, la
+   * identificación del reporte y sus acciones. La cabecera del theme, «Inicio», «Catálogo» y la bandeja
+   * del PI vivo no van: un reporte es un documento, no una vista del PI.
+   */
   async function vistaReporte(imp: Impresion, email: string, token: string): Promise<string> {
     const frozen = JSON.parse(imp.frozenJson) as CongeladoPi
-    // Cada fila de la copia que se muestra lleva su posición en el congelado: es lo que identifica la
-    // fila o la celda que se anota (ver `reporte-objetivo.ts`).
-    const cuerpo = await deps.renderCongelado({ ...frozen, resolved: indexarCongelado(sinDrills(frozen.resolved)) })
     const notas = await deps.store.notasDe(imp.id)
     const { tablas } = mapaDelCongelado(frozen.resolved)
     const anotadas = filasAnotadas(notas.map((n) => ({ tipo: n.objetivoTipo, json: n.objetivoJson })))
     const comparticiones = await deps.store.comparticionesDe(imp.id)
     const esDueno = imp.owner === email
+    const pi = deps.resolve(frozen.piSlug)
 
     const hilo = notas
       .map((n) => {
@@ -595,36 +620,6 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       })
       .join('')
 
-    const compartirForm = esDueno
-      ? `<h2>Compartir</h2>` +
-        `<form method="post" action="/reportes/${escapeHtml(imp.id)}/compartir" class="row">` +
-        `<input type="hidden" name="_csrf" value="${token}">` +
-        `<input name="receptor" placeholder="correo@dominio" aria-label="Receptor"><button class="add">Compartir</button></form>` +
-        `<p class="sub">Quien lo reciba verá exactamente lo que tú viste y podrá anotarlo. Lo encontrará en «Compartidos conmigo»; la notificación por correo llega en una versión próxima.</p>` +
-        `<table><thead><tr><th>Receptor</th><th>Desde</th><th>Estado</th><th></th></tr></thead><tbody>${
-          comparticiones
-            .map(
-              (c) =>
-                `<tr><td>${escapeHtml(c.receptor)}</td><td>${escapeHtml(fechaCorta(c.createdAt))}</td>` +
-                `<td>${c.revocadaAt ? 'revocada ' + escapeHtml(fechaCorta(c.revocadaAt)) : 'vigente'}</td>` +
-                `<td class="r">${
-                  c.revocadaAt
-                    ? '<span class="sub">—</span>'
-                    : `<form method="post" action="/reportes/${escapeHtml(imp.id)}/revocar"><input type="hidden" name="_csrf" value="${token}"><input type="hidden" name="receptor" value="${escapeHtml(c.receptor)}"><button class="del">Revocar</button></form>`
-                }</td></tr>`,
-            )
-            .join('') || `<tr><td colspan="4" class="sub">Sin compartir.</td></tr>`
-        }</tbody></table>`
-      : ''
-
-    const descargarGrupo = grupoDescargar(imp.id, tablasDelCongelado(frozen.resolved), !!deps.convertirPdf)
-
-    const banner =
-      `<div class="imp-banner">Creado el ${escapeHtml(fechaCorta(imp.createdAt))} por ${escapeHtml(imp.owner)}` +
-      `${imp.explicita ? '' : ' (nacido de una anotación, versión anterior)'} · solo lectura, sin drills</div>`
-
-    // Lo que el gesto necesita saber de cada tabla: sus columnas (para la celda de una tabla estática,
-    // que no rotula sus encabezados) y qué filas ya tienen anotación (para marcarlas).
     const cfgGesto = {
       csrf: token,
       url: `/reportes/${imp.id}/anotaciones`,
@@ -634,47 +629,29 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       `<script type="application/json" id="reporte-gesto">${JSON.stringify(cfgGesto).replace(/</g, '\\u003c')}</script>` +
       `<script>${GESTO_REPORTE_SOURCE}</script>`
 
-    const css = `<style>
-.imp-banner{padding:10px 14px;margin:0 0 18px;border-radius:9px;background:var(--card);border:1px solid var(--border);font-size:12.5px;color:var(--muted)}
-.imp-cuerpo{border:1px solid var(--border);border-radius:10px;padding:6px 14px;margin-bottom:22px;overflow-x:auto}
-.imp-cuerpo tr[data-nkey] td,.imp-cuerpo td.vt-total,.imp-cuerpo section.kpi{cursor:pointer}
-.imp-cuerpo .obj-sel{outline:2px solid var(--green,#2563eb);outline-offset:-2px}
-.imp-cuerpo tr.anotada td:first-child{box-shadow:inset 3px 0 0 var(--green,#2563eb)}
-#nota-objetivo{font-size:12.5px;margin:8px 0 10px;color:var(--muted)}
-.nota-acciones{display:flex;flex-direction:column;gap:6px}
-#nota-objetivo label{margin-right:14px;cursor:pointer}
-ul.notas{list-style:none;padding:0}
-ul.notas li.nota{padding:11px 14px;margin:8px 0;background:var(--card);border:1px solid var(--border);border-radius:9px}
-ul.notas li.nota[data-parent]{margin-left:26px}
-.notas-responder{display:flex;gap:8px;margin-top:8px}
-.notas-responder textarea{flex:1;min-height:38px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:7px 9px;font:inherit;font-size:13px}
-.imp-descargar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 18px}
-.imp-descargar .faceta-title{font-size:12px;font-weight:600;color:var(--muted);margin-right:4px}
-.imp-descargar a{display:inline-block;padding:7px 14px;font-size:12px;background:var(--card,#fff);color:var(--muted,#64748b);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none}
-.imp-descargar a:hover{color:var(--green,#16a34a);border-color:var(--green,#16a34a)}
-${RENOMBRAR_CSS}
-#nota-nueva{display:flex;gap:8px;max-width:640px}
-#nota-nueva textarea{flex:1;min-height:64px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font:inherit;font-size:13px}
-</style>`
+    const anotar =
+      `<section class="reporte-anotar"><h2>Anotaciones</h2>` +
+      `<div id="nota-nueva"><textarea placeholder="Anota este reporte…" aria-label="Nueva anotación"></textarea>` +
+      `<div class="nota-acciones"><button class="add" id="anotar-reporte" title="La anotación es sobre el reporte completo">Anotar el reporte completo</button>` +
+      `<button class="add" id="anotar-seleccion" hidden>Anotar la selección</button></div></div>` +
+      `<div id="nota-objetivo" role="status" aria-live="polite">Para anotar una fila, una celda, un total o un indicador, haz clic sobre él en el reporte.</div>` +
+      `<ul class="notas">${hilo || '<li class="sub">Sin anotaciones todavía.</li>'}</ul></section>`
 
-    return page(
-      `${deps.brandTitle ?? 'Vergis'} · Reporte`,
-      nombreReporte(imp),
-      css +
-        `<p><a href="/reportes">← Mis reportes</a></p>` +
-        (esDueno ? formRenombrar(imp, token, `/reportes/${imp.id}`) : '') +
-        banner +
-        descargarGrupo +
-        `<div class="imp-cuerpo">${cuerpo}</div>` +
-        `<h2>Anotaciones</h2>` +
-        `<div id="nota-nueva"><textarea placeholder="Anota este reporte…" aria-label="Nueva anotación"></textarea>` +
-        `<div class="nota-acciones"><button class="add" id="anotar-reporte" title="La anotación es sobre el reporte completo">Anotar el reporte completo</button>` +
-        `<button class="add" id="anotar-seleccion" hidden>Anotar la selección</button></div></div>` +
-        `<div id="nota-objetivo" role="status" aria-live="polite">Para anotar una fila, una celda, un total o un indicador, haz clic sobre él en el reporte.</div>` +
-        `<ul class="notas">${hilo || '<li class="sub">Sin anotaciones todavía.</li>'}</ul>` +
-        compartirForm +
-        script,
+    const html = await deps.renderCongelado(
+      { ...frozen, resolved: indexarCongelado(sinDrills(frozen.resolved)) },
+      {
+        avatar: await deps.avatarFor(email),
+        codigo: pi?.code,
+        reporte: {
+          nombre: nombreReporte(imp),
+          identificacion: identificacionReporte(imp, frozen, { esDueno, token, codigo: pi?.code, conPdf: !!deps.convertirPdf, comparticiones }),
+          anotaciones: { panel: '', total: notas.filter((n) => !n.parentId).length },
+          css: VISTA_REPORTE_CSS,
+          tail: anotar + script,
+        },
+      },
     )
+    return html
   }
 
   return { tryHandle }
@@ -734,34 +711,128 @@ export function nombreDescarga(imp: Impresion, frozen: CongeladoPi, ext: 'pdf' |
  * `watermark`; sin ella, el tema dice «corte no disponible») y, con `print`, en papel: sin bandeja ni
  * scripts y con la paleta de impresión. Lo usan la vista, el PDF y sus pruebas: un solo lugar.
  */
-export function paramsRenderCongelado(frozen: CongeladoPi, opts?: { print?: boolean }): Record<string, unknown> {
+export function paramsRenderCongelado(frozen: CongeladoPi, opts?: RenderCongeladoOpts): Record<string, unknown> {
+  // CAP-239 · La vista de trabajo de un reporte lleva la barra de la plataforma (en papel, nunca).
+  const barra = opts?.reporte && !opts.print
   return {
     piece: sinDrills(frozen.resolved),
     title: frozen.title,
     theme: frozen.theme,
     palette: frozen.palette,
     ...(opts?.print ? { print: true } : {}),
+    ...(opts?.reporte ? { reporte: opts.reporte } : {}),
+    ...(barra
+      ? { topbar: { ...(opts?.marca ?? { plataforma: { nombre: 'Vergis' } }), inicioUrl: `/${frozen.piSlug}`, ...(opts?.avatar ? { avatar: opts.avatar } : {}) } }
+      : {}),
     meta: {
       asOf: frozen.watermark ? { cutoff: frozen.watermark, source: 'watermark' } : undefined,
-      code: frozen.piSlug,
+      code: opts?.codigo ?? frozen.piSlug,
     },
   }
 }
 
-/** La cabecera del PDF: «<nombre del reporte> · creado por <dueño> el <fecha>». */
-export function cabeceraPdf(imp: Impresion): string {
-  return `${nombreReporte(imp)} · creado por ${imp.owner} el ${fechaCorta(imp.createdAt)}`
+/**
+ * CAP-239 · El congelado con el theme con que se presenta: el suyo (desde 0.54.0) o, en uno anterior que
+ * no lo guardó, el que HOY resuelve su PI (la misma resolución que Mira: el theme del render html del
+ * spec gana; si falta, el default de plataforma por tipo de pieza). Sin spec (el PI ya no existe), tal
+ * cual: el render cae al default.
+ */
+export function conThemeDelPi(frozen: CongeladoPi, spec?: MiraSpec): CongeladoPi {
+  if (frozen.theme || !spec) return frozen
+  const html = (spec.delivery?.render ?? []).find((r) => r.format === 'html') as { theme?: string } | undefined
+  const { theme, palette } = resolveTheme(frozen.resolved, html?.theme)
+  return { ...frozen, ...(theme ? { theme } : {}), ...(palette && !frozen.palette ? { palette } : {}) }
 }
 
-/** Pone la cabecera al inicio del `<body>` del documento (o al inicio, si el HTML no lo trae). */
-export function conCabecera(html: string, texto: string): string {
-  const cab =
-    `<div class="reporte-cabecera" style="margin:0 0 14px;padding:0 0 8px;border-bottom:1px solid #cbd5e1;font-size:11px;color:#475569">` +
-    `${escapeHtml(texto)}</div>`
-  const m = html.match(/<body[^>]*>/i)
-  if (!m || m.index == null) return cab + html
-  const fin = m.index + m[0].length
-  return html.slice(0, fin) + cab + html.slice(fin)
+/** `PI-16 · Documentos de compra › Cruce`: el PI y la vista de origen de un reporte. */
+function origenReporte(frozen: CongeladoPi, codigo?: string): string {
+  const pi = `${codigo ?? frozen.piSlug} · ${frozen.title || frozen.piName || frozen.piSlug}`
+  const vista = frozen.pageTitle || frozen.page
+  return vista ? `${pi} › ${vista}` : pi
+}
+
+/** `dato del 30-11-2026` o `sin fecha del dato`. */
+function datoDe(imp: Impresion, frozen: CongeladoPi): string {
+  const marca = imp.watermark || frozen.watermark
+  return marca ? `dato del ${fechaDiaChile(marca)}` : 'sin fecha del dato'
+}
+
+/** `02-12-2026 10:20` (la hora en UTC, como la guarda el store). */
+function fechaHoraChile(iso: string): string {
+  return `${fechaDiaChile(iso)} ${(iso ?? '').slice(11, 16)}`.trim()
+}
+
+/**
+ * El reporte en papel (#76): la cabecera de documento —nombre; PI y vista; fecha del dato; autor y fecha
+ * de creación; id corto— y el pie de cada hoja —nombre y fecha del dato; la página la pone `@page`—.
+ */
+export function documentoPapel(imp: Impresion, frozen: CongeladoPi, codigo?: string): ReporteDocumento {
+  const nombre = nombreReporte(imp)
+  const dato = datoDe(imp, frozen)
+  const cabecera =
+    `<header class="reporte-doc-cab"><div class="rdc-izq"><h1>${escapeHtml(nombre)}</h1>` +
+    `<div class="rdc-origen">${escapeHtml(origenReporte(frozen, codigo))}</div></div>` +
+    `<div class="rdc-der"><strong>${escapeHtml(dato.charAt(0).toUpperCase() + dato.slice(1))}</strong><br>` +
+    `Creado por ${escapeHtml(nombreVisible(imp.owner))} (${escapeHtml(imp.owner)}) el ${escapeHtml(fechaHoraChile(imp.createdAt))}<br>` +
+    `Reporte congelado · id ${escapeHtml(imp.id.replace(/-/g, '').slice(0, 8))}</div></header>`
+  // El nombre de omisión ya dice la fecha del dato; un nombre propio no, y el pie la agrega.
+  return { nombre, papel: { cabecera, pie: imp.nombre ? `${nombre} · ${dato}` : nombre } }
+}
+
+/**
+ * La identificación del reporte en la vista de trabajo (#76): el nombre (con el ✎ del dueño, #80), el
+ * PI y la vista de origen, la fecha del dato, el autor y la fecha de creación, y «congelado, solo
+ * lectura». A la derecha, las acciones: PDF (si hay sidecar), CSV por tabla y Compartir (solo el dueño).
+ */
+export function identificacionReporte(
+  imp: Impresion,
+  frozen: CongeladoPi,
+  o: { esDueno: boolean; token: string; codigo?: string; conPdf: boolean; comparticiones: { receptor: string; createdAt: string; revocadaAt?: string }[] },
+): string {
+  const id = escapeHtml(imp.id)
+  const base = `/reportes/${id}`
+  const tablas = tablasDelCongelado(frozen.resolved)
+  const acciones: string[] = []
+  if (o.conPdf) acciones.push(`<a class="ri-btn" href="${base}/pdf" title="El reporte como PDF, tal como se congeló">PDF</a>`)
+  tablas.forEach((t, k) => {
+    const rotulo = tablas.length > 1 ? `CSV · ${escapeHtml(String(t.title ?? `tabla ${k + 1}`))}` : 'CSV'
+    acciones.push(`<a class="ri-btn" href="${base}/csv${tablas.length > 1 ? `?tabla=t${k}` : ''}" title="Las filas de la tabla congelada, valores sin formato">${rotulo}</a>`)
+  })
+  if (o.esDueno) {
+    const filas =
+      o.comparticiones
+        .map(
+          (c) =>
+            `<tr><td>${escapeHtml(c.receptor)}</td><td>${escapeHtml(fechaCorta(c.createdAt))}</td>` +
+            `<td>${c.revocadaAt ? 'revocada ' + escapeHtml(fechaCorta(c.revocadaAt)) : 'vigente'}</td>` +
+            `<td class="r">${
+              c.revocadaAt
+                ? '<span class="sub">—</span>'
+                : `<form method="post" action="${base}/revocar"><input type="hidden" name="_csrf" value="${escapeHtml(o.token)}"><input type="hidden" name="receptor" value="${escapeHtml(c.receptor)}"><button class="del">Revocar</button></form>`
+            }</td></tr>`,
+        )
+        .join('') || `<tr><td colspan="4" class="sub">Sin compartir.</td></tr>`
+    acciones.push(
+      `<details class="ri-compartir"><summary class="ri-btn">Compartir</summary><div class="ri-pop">` +
+        `<form method="post" action="${base}/compartir" class="row">` +
+        `<input type="hidden" name="_csrf" value="${escapeHtml(o.token)}">` +
+        `<input name="receptor" placeholder="correo@dominio" aria-label="Receptor"><button class="add">Compartir</button></form>` +
+        `<p class="sub">Quien lo reciba verá exactamente lo que tú viste y podrá anotarlo. Lo encontrará en «Compartidos conmigo».</p>` +
+        `<table><thead><tr><th>Receptor</th><th>Desde</th><th>Estado</th><th></th></tr></thead><tbody>${filas}</tbody></table>` +
+        `</div></details>`,
+    )
+  }
+  const meta =
+    `Reporte de <b>${escapeHtml(origenReporte(frozen, o.codigo))}</b> · <b>${escapeHtml(datoDe(imp, frozen))}</b> · ` +
+    `creado por <span title="${escapeHtml(imp.owner)}">${escapeHtml(nombreVisible(imp.owner))}</span> el ${escapeHtml(fechaHoraChile(imp.createdAt))}` +
+    `${imp.explicita ? '' : ' · nacido de una anotación (versión anterior)'} · congelado, solo lectura`
+  return (
+    `<div class="reporte-ident">` +
+    `<div class="ri-izq"><div class="ri-titulo"><h1 class="ri-nombre">${escapeHtml(nombreReporte(imp))}</h1>${o.esDueno ? formRenombrar(imp, o.token, base) : ''}</div>` +
+    `<div class="ri-meta">${meta}</div></div>` +
+    (acciones.length ? `<div class="ri-acc">${acciones.join('')}</div>` : '') +
+    `</div>`
+  )
 }
 
 /** Estilo del ✎ de renombrar: variables del theme con fallback claro. */
@@ -772,6 +843,32 @@ const RENOMBRAR_CSS =
   `.renombrar-form{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}` +
   `.renombrar-form input[name=nombre]{min-width:min(360px,70vw);padding:6px 8px;font:inherit;font-size:13px;border:1px solid var(--border,#e2e8f0);border-radius:7px;background:var(--bg,#fff);color:var(--fg,#1f2937)}` +
   `.renombrar-form .omision{font-size:12px;background:none;border:none;color:var(--muted,var(--fg-dim,#64748b));cursor:pointer;text-decoration:underline}`
+
+/** La hoja de la vista de trabajo del reporte (pantalla). Variables del theme con fallback claro. */
+const VISTA_REPORTE_CSS =
+  RENOMBRAR_CSS +
+  `.reporte-ident{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin:0 0 14px}` +
+  `.reporte-ident .ri-izq{min-width:0}` +
+  `.reporte-ident .ri-titulo{display:flex;align-items:center;flex-wrap:wrap;gap:4px}` +
+  `.reporte-ident h1.ri-nombre{font-size:21px;line-height:1.25;margin:0;color:var(--fg,#1f2937)}` +
+  `.reporte-ident .ri-meta{margin-top:3px;font-size:12.5px;line-height:1.5;color:var(--fg-dim,var(--muted,#64748b))}` +
+  `.reporte-ident .ri-meta b{color:var(--fg,#334155);font-weight:600}` +
+  `.reporte-ident .ri-acc{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;flex:none}` +
+  `.reporte-ident .ri-btn{display:inline-block;padding:7px 14px;font-size:12.5px;background:var(--card,var(--panel,#fff));color:var(--fg,#1f2937);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none;cursor:pointer;list-style:none}` +
+  `.reporte-ident .ri-btn::-webkit-details-marker{display:none}.reporte-ident .ri-btn:hover{color:var(--green,#2563eb);border-color:var(--green,#2563eb)}` +
+  `.ri-compartir{position:relative}.ri-compartir .ri-pop{position:absolute;right:0;top:40px;z-index:30;width:min(460px,86vw);padding:12px 14px;background:var(--panel,var(--card,#fff));border:1px solid var(--border,#e2e8f0);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18);font-size:12.5px}` +
+  `.ri-compartir .row{display:flex;gap:6px}.ri-compartir input[name=receptor]{flex:1;padding:6px 8px;font:inherit;border:1px solid var(--border,#e2e8f0);border-radius:7px}` +
+  `.ri-compartir table{width:100%;font-size:12px}.ri-compartir .sub{color:var(--fg-dim,#64748b)}` +
+  `.reporte-cuerpo{margin-bottom:22px}` +
+  `.reporte-cuerpo tr[data-nkey] td,.reporte-cuerpo td.vt-total,.reporte-cuerpo section.kpi{cursor:pointer}` +
+  `.reporte-cuerpo .obj-sel{outline:2px solid var(--green,#2563eb);outline-offset:-2px}` +
+  `.reporte-cuerpo tr.anotada td:first-child{box-shadow:inset 3px 0 0 var(--green,#2563eb)}` +
+  `#nota-objetivo{font-size:12.5px;margin:8px 0 10px;color:var(--fg-dim,#64748b)}#nota-objetivo label{margin-right:14px;cursor:pointer}` +
+  `.nota-acciones{display:flex;flex-direction:column;gap:6px}` +
+  `ul.notas{list-style:none;padding:0}ul.notas li.nota{padding:11px 14px;margin:8px 0;background:var(--card,#fff);border:1px solid var(--border,#e2e8f0);border-radius:9px}ul.notas li.nota[data-parent]{margin-left:26px}` +
+  `.notas-responder{display:flex;gap:8px;margin-top:8px}.notas-responder textarea,#nota-nueva textarea{flex:1;min-height:38px;border:1px solid var(--border,#e2e8f0);border-radius:7px;padding:7px 9px;font:inherit;font-size:13px}` +
+  `#nota-nueva{display:flex;gap:8px;max-width:640px}` +
+  `@media (max-width:700px){.reporte-ident{flex-direction:column}.reporte-ident .ri-acc{justify-content:flex-start}}`
 
 /** Largo máximo del nombre propio de un reporte (#80), en caracteres. */
 export const NOMBRE_MAX = 120
@@ -791,19 +888,6 @@ export function formRenombrar(imp: Impresion, token: string, volver: string): st
     (imp.nombre ? `<button class="omision" name="nombre" value="" formnovalidate title="Vuelve al nombre que se arma con el PI, la vista y la fecha del dato">Usar el nombre de omisión</button>` : '') +
     `</form></details>`
   )
-}
-
-/** El grupo «Descargar» de la vista: PDF (si hay sidecar) y CSV por tabla (si hay tablas). */
-function grupoDescargar(id: string, tablas: ResolvedNode[], conPdf: boolean): string {
-  const base = `/reportes/${escapeHtml(id)}`
-  const links: string[] = []
-  if (conPdf) links.push(`<a href="${base}/pdf" title="El reporte como PDF, tal como se congeló">PDF</a>`)
-  tablas.forEach((t, k) => {
-    const rotulo = tablas.length > 1 ? `CSV · ${escapeHtml(String(t.title ?? `tabla ${k + 1}`))}` : 'CSV'
-    links.push(`<a href="${base}/csv${tablas.length > 1 ? `?tabla=t${k}` : ''}" title="Las filas de la tabla congelada, valores sin formato">${rotulo}</a>`)
-  })
-  if (!links.length) return ''
-  return `<div class="faceta imp-descargar"><span class="faceta-title">Descargar</span>${links.join('')}</div>`
 }
 
 function fechaDia(iso: string): string {

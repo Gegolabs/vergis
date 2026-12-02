@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { Readable } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
-import { createNotas, paramsRenderCongelado, nombreDescarga, conCabecera, type NotasHandler, type NotasDeps } from '../server/notas'
+import { createNotas, paramsRenderCongelado, nombreDescarga, type NotasHandler, type NotasDeps } from '../server/notas'
 import { PdfUnavailableError } from '../server/pdf'
 import { csrfFactory } from '../server/ui'
 import { SqliteNotasStore, renderHtmlPiece, type ResolvedNode } from '@vergis/capabilities'
@@ -183,15 +183,23 @@ describe('el reporte se exporta a PDF y CSV (CAP-237)', () => {
     expect(htmlAlSidecar[1]).not.toContain('761')
   })
 
-  it('el PDF es papel: cabecera «<nombre del reporte> · creado por … el …», sin scripts ni bandeja, y nombre de archivo del reporte', async () => {
+  it('el PDF es papel: cabecera de documento (nombre, PI y vista, fecha del dato, autor, id) y pie con página, sin scripts ni bandeja, y nombre de archivo del reporte', async () => {
     const id = await crearReporte()
     const res = await pedir('GET', `/reportes/${id}/pdf`, 'ana@x.com')
     const html = htmlAlSidecar[0]
-    expect(html).toMatch(/<div class="reporte-cabecera"[^>]*>Folios · principal · dato del 30-11-2026 · creado por ana@x\.com el \d{4}-\d{2}-\d{2} \d{2}:\d{2}<\/div>/)
-    // La cabecera va DENTRO del body, como primer contenido.
-    expect(html.indexOf('reporte-cabecera')).toBeGreaterThan(html.search(/<body[^>]*>/i))
+    const cab = html.match(/<header class="reporte-doc-cab">[\s\S]*?<\/header>/)?.[0] ?? ''
+    expect(cab).toContain('<h1>Folios · principal · dato del 30-11-2026</h1>')
+    expect(cab).toContain('PI-16 · Folios › principal')
+    expect(cab).toContain('Dato del 30-11-2026')
+    expect(cab).toMatch(/Creado por Ana \(ana@x\.com\) el \d{2}-\d{2}-\d{4} \d{2}:\d{2}/)
+    expect(cab).toContain(`id ${id.replace(/-/g, '').slice(0, 8)}`)
+    // La cabecera va DENTRO del body, antes del cuerpo; el pie la repite con la página.
+    expect(html.indexOf('reporte-doc-cab')).toBeGreaterThan(html.search(/<body[^>]*>/i))
+    expect(html).toContain('@bottom-left{content:"Folios · principal · dato del 30-11-2026"')
+    expect(html).toContain('counter(page) " de " counter(pages)')
     expect(html).not.toContain('<script')
     expect(html).not.toContain('class="tray')
+    expect(html).not.toContain('class="vtop"')
     const id8 = id.replace(/-/g, '').slice(0, 8)
     expect(res.headers['content-disposition']).toContain(`filename="reporte-pi-16-2026-11-30-${id8}.pdf"`)
     expect(audit.some((e) => e.type === 'reporte-descargar' && (e as { formato?: string }).formato === 'pdf')).toBe(true)
@@ -321,7 +329,7 @@ describe('el reporte se exporta a PDF y CSV (CAP-237)', () => {
     expect((await pedir('GET', `/reportes/${id}/pdf`, 'ana@x.com', '', sin)).statusCode).toBe(404)
     expect((await pedir('GET', `/reportes/${id}/csv`, 'ana@x.com', '', sin)).statusCode).toBe(200)
     const vista = (await pedir('GET', `/reportes/${id}`, 'ana@x.com', '', sin)).body
-    expect(vista).toContain('Descargar')
+    expect(vista).toContain('class="ri-acc"')
     expect(vista).not.toContain(`/reportes/${id}/pdf`)
     expect(vista).toContain(`/reportes/${id}/csv`)
     expect((await pedir('GET', `/reportes/${id}/pdf`, 'ana@x.com')).statusCode).toBe(200)
@@ -336,10 +344,10 @@ describe('el reporte se exporta a PDF y CSV (CAP-237)', () => {
     expect(res.body).not.toContain('vergis-pdf')
   })
 
-  it('la vista trae el grupo «Descargar» con PDF y CSV; con varias tablas, un CSV por tabla', async () => {
+  it('la identificación del reporte trae sus acciones PDF y CSV; con varias tablas, un CSV por tabla', async () => {
     const id = await crearReporte()
     const vista = (await pedir('GET', `/reportes/${id}`, 'ana@x.com')).body
-    expect(vista).toMatch(/<div class="faceta imp-descargar"><span class="faceta-title">Descargar<\/span><a href="\/reportes\/[^"]+\/pdf"[^>]*>PDF<\/a><a href="\/reportes\/[^"]+\/csv"[^>]*>CSV<\/a><\/div>/)
+    expect(vista).toMatch(/<div class="ri-acc"><a class="ri-btn" href="\/reportes\/[^"]+\/pdf"[^>]*>PDF<\/a><a class="ri-btn" href="\/reportes\/[^"]+\/csv"[^>]*>CSV<\/a><details class="ri-compartir">/)
     const id2 = await crearReporte('pi-17')
     const vista2 = (await pedir('GET', `/reportes/${id2}`, 'ana@x.com')).body
     expect(vista2).toContain(`href="/reportes/${id2}/csv?tabla=t0"`)
@@ -347,24 +355,29 @@ describe('el reporte se exporta a PDF y CSV (CAP-237)', () => {
     expect(vista2).toContain('CSV · El primero')
   })
 
-  it('el corte as-of del papel y de la vista es la fecha del dato congelada (control: sin ella, «corte no disponible»)', async () => {
+  it('la fecha del dato del papel y de la vista es la congelada (control: sin ella, «sin fecha del dato»)', async () => {
     const id = await crearReporte()
     await pedir('GET', `/reportes/${id}/pdf`, 'ana@x.com')
+    // CAP-239 · El reporte no lleva la cabecera del theme: la fecha del dato la dicen la cabecera de
+    // documento (papel) y la identificación (pantalla).
+    expect(htmlAlSidecar[0]).toContain('<strong>Dato del 30-11-2026</strong>')
     expect(htmlAlSidecar[0]).not.toContain('corte no disponible')
-    expect(htmlAlSidecar[0]).toContain('30 nov 2026')
-    expect((await pedir('GET', `/reportes/${id}`, 'ana@x.com')).body).not.toContain('corte no disponible')
-    const sinMarca = (await renderHtmlPiece.execute(
+    const vista = (await pedir('GET', `/reportes/${id}`, 'ana@x.com')).body
+    expect(vista).toContain('<b>dato del 30-11-2026</b>')
+    expect(vista).not.toContain('corte no disponible')
+    const sinMarca = await store.crearReporte({ piSlug: 'pi-16', owner: 'ana@x.com', frozen: { piSlug: 'pi-16', piName: 'Folios', title: 'Folios', autor: 'ana@x.com', resolved: robleDe('pi-16') } })
+    await pedir('GET', `/reportes/${sinMarca.id}/pdf`, 'ana@x.com')
+    expect(htmlAlSidecar[1]).toContain('<strong>Sin fecha del dato</strong>')
+    expect((await pedir('GET', `/reportes/${sinMarca.id}`, 'ana@x.com')).body).toContain('<b>sin fecha del dato</b>')
+    // Fuera del modo reporte, el papel de un PI sigue con su corte as-of (control: el theme de siempre).
+    const pi = (await renderHtmlPiece.execute(
       paramsRenderCongelado({ piSlug: 'pi-16', piName: 'Folios', title: 'Folios', autor: 'ana@x.com', resolved: robleDe('pi-16') }, { print: true }),
       { agent: 'x' },
     )) as { html: string }
-    expect(sinMarca.html).toContain('corte no disponible')
+    expect(pi.html).toContain('corte no disponible')
   })
 
   // ── Piezas puras ──
-  it('conCabecera: dentro del body si lo hay; al inicio si no; el texto va escapado', () => {
-    expect(conCabecera('<html><body class="x"><p>a</p></body></html>', 'R <b>')).toMatch(/^<html><body class="x"><div class="reporte-cabecera"[^>]*>R &lt;b&gt;<\/div><p>a<\/p>/)
-    expect(conCabecera('<p>a</p>', 'R')).toMatch(/^<div class="reporte-cabecera"[^>]*>R<\/div><p>a<\/p>$/)
-  })
 
   it('nombreDescarga: sin fecha del dato dice sin-fecha; con tabla agrega -t<k>', () => {
     const imp = { id: 'abcd1234-ef', piSlug: 'pi-16', watermark: undefined } as never

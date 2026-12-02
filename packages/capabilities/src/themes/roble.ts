@@ -78,7 +78,7 @@ export const robleTheme: Theme = {
   ],
   // Papel (#65 · D6): «blanco» es el juego calibrado sobre fondo blanco de este theme.
   printPalette: 'blanco',
-  wrap({ title, body, meta, controls, palette, topbar }: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string; topbar?: string }) {
+  wrap({ title, body, meta, controls, palette, topbar, documento }: { title: string; body: string; meta?: DashboardMeta; controls?: string; palette?: string; topbar?: string; documento?: boolean }) {
     const initialPalette = palette && ['gruvbox', 'claro', 'blanco'].includes(palette) ? palette : 'gruvbox'
     // «Volver al catálogo» (#136 · D2): el logo del header es el enlace al índice (`/`). El `<a>`
     // hereda las dimensiones del `<img>` y no altera el layout del header.
@@ -267,9 +267,12 @@ export const robleTheme: Theme = {
 ${
   // CAP-238 · Con la barra superior de la plataforma, el logo fijo y el título salen de la cabecera del
   // theme (la marca de la plataforma es configuración de la instancia): queda el corte as-of.
-  topbar
-    ? `${topbar}<div class="app-header app-header-asof">${controls ?? ''}${metaBlock}</div>`
-    : `<header class="app-header">${logo}<h1>${escapeHtml(title)}</h1>${controls ?? ''}${metaBlock}</header>`
+  // CAP-239 · Un reporte (`documento`) no lleva cabecera del theme: solo la barra, si la hay.
+  documento
+    ? (topbar ?? '')
+    : topbar
+      ? `${topbar}<div class="app-header app-header-asof">${controls ?? ''}${metaBlock}</div>`
+      : `<header class="app-header">${logo}<h1>${escapeHtml(title)}</h1>${controls ?? ''}${metaBlock}</header>`
 }
 ${body}
 <div class="app-footer">

@@ -137,6 +137,32 @@ export interface RenderParams {
    * previas) ⇒ la cabecera del theme de siempre. En papel se ignora.
    */
   topbar?: TopbarParams
+  /**
+   * CAP-239 · MODO REPORTE: el árbol es un reporte congelado y la página es su vista de trabajo (o, con
+   * `print`, su PDF). Lo manda la vista de `/reportes/<id>`; ausente ⇒ el render de siempre, byte a byte.
+   */
+  reporte?: ReporteDocumento
+}
+
+/**
+ * Lo que el modo reporte agrega a la página: lo compone quien conoce el reporte (dueño, nombre,
+ * anotaciones) y el render lo ubica. Los HTML llegan YA escapados: el render no los interpreta.
+ */
+export interface ReporteDocumento {
+  /** El nombre del reporte: `<title>` de la página y la vista de la barra («Reportes › <nombre>»). */
+  nombre: string
+  /** Pantalla: la identificación y las acciones, arriba del cuerpo, bajo la barra. */
+  identificacion?: string
+  /** Pantalla: lo que va entre la identificación y el cuerpo (la franja del reporte completo). */
+  antesDelCuerpo?: string
+  /** Pantalla: el panel «Anotaciones» de la bandeja y cuántas hay (el botón de la barra lo dice). */
+  anotaciones?: { panel: string; total: number }
+  /** Pantalla: CSS propio de la vista (va con el resto del CSS, arriba). */
+  css?: string
+  /** Pantalla: lo que va al final del body (los scripts de la vista). */
+  tail?: string
+  /** Papel: la cabecera de documento (HTML) y el texto del pie de cada página (texto plano). */
+  papel?: { cabecera: string; pie: string }
 }
 
 export interface TableColumn {

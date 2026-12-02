@@ -111,7 +111,11 @@ describe('comentarios y anotaciones · handler', () => {
           resolved: ROBLE,
         }
       },
-      renderCongelado: async (f) => `<div id="congelado">${f.resolved.rows?.length ?? 0} fila(s)</div>`,
+      // Render falso que respeta el contrato del modo reporte: identificación arriba, el cuerpo, y lo que
+      // la vista manda al final (anotaciones y scripts).
+      renderCongelado: async (f, o) =>
+        `<title>${o?.reporte?.nombre ?? ''}</title>${o?.reporte?.identificacion ?? ''}${o?.reporte?.antesDelCuerpo ?? ''}` +
+        `<div id="congelado">${f.resolved.rows?.length ?? 0} fila(s)</div>${o?.reporte?.tail ?? ''}`,
       avatarFor: async () => '<div class="avm"></div>',
       audit: (e) => audit.push(e),
       secret: SECRET,
@@ -407,7 +411,7 @@ describe('comentarios y anotaciones · handler', () => {
         identityOf: (hd) => ({ user: (hd as Record<string, string>)['x-test-user'] }),
         canOpenPi: async () => true,
         congelar: async () => { throw new Error('no se congela al mirar') },
-        renderCongelado: async (f) => { renders.push(f.resolved); return '<div id="congelado"></div>' },
+        renderCongelado: async (f, o) => { renders.push(f.resolved); return `<div id="congelado"></div>${o?.reporte?.tail ?? ''}` },
         avatarFor: async () => '',
         audit: () => {},
         secret: SECRET,

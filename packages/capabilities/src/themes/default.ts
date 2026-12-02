@@ -12,7 +12,7 @@ export const defaultTheme: Theme = {
     chartAxis: '#e2e8f0',
     chartSeries: ['#2563eb', '#f59e0b', '#16a34a', '#dc2626', '#9333ea', '#0891b2', '#ea580c', '#65a30d'],
   },
-  wrap({ title, body, meta, controls, topbar }) {
+  wrap({ title, body, meta, controls, topbar, documento }) {
     // El theme default es claro y sin paletas conmutables; `palette` no aplica.
     // El corte as-of es convención de PLATAFORMA (#108): el bloque va en el header de TODO theme, y
     // por eso el header existe siempre (antes solo aparecía cuando había `controls`).
@@ -21,9 +21,12 @@ export const defaultTheme: Theme = {
     const brand = `<a class="brand" href="/" title="Volver al catálogo" aria-label="Volver al catálogo">${escapeHtml(title)}</a>`
     // CAP-238 · Con la barra superior de la plataforma, la marca y el título viven en ella: la cabecera
     // del theme queda solo con el corte as-of. Sin barra (papel, congelado) es la cabecera de siempre.
-    const header = topbar
-      ? `${topbar}<div class="app-header">${controls ?? ''}${asOfBlock(meta?.asOf)}</div>`
-      : `<div class="app-header">${brand}${controls ?? ''}${asOfBlock(meta?.asOf)}</div>`
+    // CAP-239 · Un reporte (`documento`) no lleva cabecera del theme: solo la barra, si la hay.
+    const header = documento
+      ? (topbar ?? '')
+      : topbar
+        ? `${topbar}<div class="app-header">${controls ?? ''}${asOfBlock(meta?.asOf)}</div>`
+        : `<div class="app-header">${brand}${controls ?? ''}${asOfBlock(meta?.asOf)}</div>`
     return `<!DOCTYPE html>
 <html lang="es">
 <head>

@@ -81,6 +81,9 @@ export const TABLA: ResolvedNode = {
 
 export const ROBLE: ResolvedNode = { type: 'layout', layout: 'stack', elements: [{ type: 'kpi', label: 'Total comprado', value: 3080 }, TABLA] }
 
+/** Las marcas de la instancia (sintéticas). */
+export const MARCA = { plataforma: { nombre: 'Vergis' }, organizacion: { nombre: 'Organización Ejemplo', url: 'https://org.example/' } }
+
 /** Quién abre qué PI. caro no abre ninguno. */
 export const ACCESO: Record<string, string[]> = { 'ana@x.com': ['pi-16'], 'beto@x.com': ['pi-16'] }
 
@@ -118,8 +121,9 @@ export async function armar(opts: { congelado?: Partial<Parameters<NotasDeps['re
       resolved: ROBLE,
       ...(opts.congelado ?? {}),
     }),
+    // Como `serve-rls.ts`: el render real, con las marcas de la instancia para la barra.
     renderCongelado: async (frozen, o) =>
-      ((await renderHtmlPiece.execute(paramsRenderCongelado(frozen, o), { agent: 'vergis-notas' })) as { html?: string }).html ?? '',
+      ((await renderHtmlPiece.execute(paramsRenderCongelado(frozen, { ...o, marca: MARCA }), { agent: 'vergis-notas' })) as { html?: string }).html ?? '',
     convertirPdf: async (html) => {
       alSidecar.push(html)
       return new TextEncoder().encode(html)
