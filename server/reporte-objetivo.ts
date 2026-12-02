@@ -186,6 +186,9 @@ export function describirObjetivo(objetivoJson: string | undefined, tipo: string
   return llave ? `sobre la ${tipo} con llave ${llave}` : `sobre ${tipo}`
 }
 
+/** Cuántas filas nombra el rótulo de una anotación de varias filas antes del «…». */
+const ROTULO_FILAS_MAX = 6
+
 /** El objetivo de una anotación, leído de lo que guarda el store. Ilegible o de otra forma ⇒ null. */
 export function objetivoDe(objetivoJson: string | undefined, tipo: string | undefined): ObjetivoReporte | null {
   if (!tipo || tipo === 'impresion') return { tipo: 'impresion' }
@@ -242,12 +245,14 @@ export function rotuloObjetivo(o: ObjetivoReporte | null, tree: ResolvedNode): s
   if (o.tipo === 'celda') return `${etiquetaDe(node, o.campo)} de la fila · ${idDeFila(node, o.fila)}`
   const filas = filasDelObjetivo(o)
   if (filas.length === 1) return `Fila · ${idDeFila(node, filas[0])}`
-  const ids = filas.map((f) => idDeFila(node, f))
+  // Se nombran las primeras: una anotación de 500 filas no lista 500 folios en el índice.
+  const ids = filas.slice(0, ROTULO_FILAS_MAX).map((f) => idDeFila(node, f))
+  const resto = filas.length > ROTULO_FILAS_MAX ? '…' : ''
   // «folios 100474, 100511…»: si todas empiezan con la misma etiqueta, se dice una vez en plural.
   const etiqueta = ids[0].split(' ')[0]
   const mismas = !ids[0].startsWith('fila ') && ids.every((x) => x.startsWith(`${etiqueta} `))
   const lista = mismas ? `${etiqueta}s ${ids.map((x) => x.slice(etiqueta.length + 1)).join(', ')}` : ids.join(', ')
-  return `${filas.length} filas · ${lista}`
+  return `${filas.length} filas · ${lista}${resto}`
 }
 
 /**
@@ -316,17 +321,17 @@ function conNotas(k){ return RAICES.some(function(n){ var o=n.obj; return o && o
 function campos(k){ return (CFG.tablas[k]||{campos:[]}).campos||[]; }
 function etiqueta(k,campo){ var c=campos(k).filter(function(x){ return x.field===campo; })[0]; return c?c.label:campo; }
 /** Las celdas de DATO de una fila (sin la de marcas ni las de acciones del runtime). */
-function celdasDato(tr){ return arr(tr.children).filter(function(td){ return !td.classList.contains('nota-marca') && !td.classList.contains('vt-actions') && !td.classList.contains('sel-celda'); }); }
+function celdasDato(tr){ return arr(tr.children).filter(function(td){ return !td.classList.contains('nota-marca') && !td.classList.contains('vt-actions'); }); }
 function campoDeCelda(td,k){
   var tbl=td.closest('table');
-  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca') && !th.classList.contains('sel-celda'); });
+  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca'); });
   var i=celdasDato(td.parentElement).indexOf(td);
   var th=ths[i]; if(th && th.getAttribute('data-field')) return th.getAttribute('data-field');
   var c=campos(k)[i]; return c?c.field:null;
 }
 function celdaDeCampo(tr,k,campo){
   var tbl=tr.closest('table');
-  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca') && !th.classList.contains('sel-celda'); });
+  var ths=arr(tbl.querySelectorAll('thead th')).filter(function(th){ return !th.hidden && !th.classList.contains('vt-actions') && !th.classList.contains('nota-marca'); });
   var i=-1; ths.forEach(function(th,j){ if(th.getAttribute('data-field')===campo) i=j; });
   if(i<0) campos(k).forEach(function(c,j){ if(c.field===campo) i=j; });
   return i<0?null:celdasDato(tr)[i]||null;
@@ -467,7 +472,7 @@ var SELECCION=null;
 function clicEnCuerpo(e){
   var t=e.target;
   if(t.closest('.nota-globo')) return;
-  var cas=t.closest('.sel-celda'); if(cas){ var trc=cas.closest('tr[data-nkey]'); if(trc && SELECCION) SELECCION(e,trc); return; }
+  var cas=t.closest('input.sel-casilla'); if(cas){ var trc=cas.closest('tr[data-nkey]'); if(trc && SELECCION) SELECCION(e,trc); return; }
   if(t.closest('a,input,select,textarea,label,summary,.vt-group-toggle,.vt-th-label') && !t.closest('.nota-marca-btn')) return;
   var kpi=t.closest('section.kpi'); if(kpi){ abrirKpi(kpi); return; }
   var tot=t.closest('td.vt-total[data-total-field]'); if(tot){ abrirTotal(tot); return; }
@@ -486,25 +491,25 @@ function pintarSel(){
     var dentro=kDe(tr)===SEL_K && SEL_F.indexOf(filaDe(tr))>=0;
     tr.classList.toggle('sel-fila', dentro);
     if(CASILLAS){
-      var c=tr.firstElementChild;
-      if(!c || !c.classList.contains('sel-celda')){ c=document.createElement('td'); c.className='sel-celda'; c.innerHTML='<input type="checkbox" class="sel-casilla" aria-label="Seleccionar la fila">'; tr.insertBefore(c, tr.firstElementChild); }
-      c.firstElementChild.checked=dentro;
+      // La casilla va DENTRO de la primera celda de dato, no en una celda propia: el runtime de tabla
+      // indexa encabezados y totales por posición (columnas ocultas de una jerarquía), y una celda
+      // insertada al inicio correría esa cuenta.
+      var td0=celdasDato(tr)[0], cb=td0 && td0.querySelector('input.sel-casilla');
+      if(td0 && !cb){ cb=document.createElement('input'); cb.type='checkbox'; cb.className='sel-casilla'; cb.setAttribute('aria-label','Seleccionar la fila'); td0.insertBefore(cb, td0.firstChild); }
+      if(cb) cb.checked=dentro;
     }
   });
-  if(CASILLAS) arr(cuerpo.querySelectorAll('table')).forEach(function(tbl){
-    arr(tbl.querySelectorAll('thead tr, tfoot tr, tbody tr:not([data-nkey])')).forEach(function(tr){
-      var c=tr.firstElementChild; if(c && c.classList.contains('sel-celda')) return;
-      c=document.createElement(tr.parentElement.tagName==='THEAD'?'th':'td'); c.className='sel-celda'; tr.insertBefore(c, tr.firstElementChild);
-    });
-  });
   var n=SEL_F.length, activa=n>1 || (CASILLAS && n>0);
+  // Lo elegido que un filtro dejó fuera de la vista se dice: la anotación lo incluiría igual.
+  var presentes=SEL_K===null?[]:trsDe(SEL_K).map(filaDe);
+  var ocultas=SEL_F.filter(function(f){ return presentes.indexOf(f)<0; }).length;
   cuerpo.classList.toggle('sel-activa', activa);
   barraSel.hidden=!activa;
-  barraSel.innerHTML='<strong>'+n+(n===1?' fila seleccionada':' filas seleccionadas')+'</strong>'+
+  barraSel.innerHTML='<strong>'+n+(n===1?' fila seleccionada':' filas seleccionadas')+(ocultas?' ('+ocultas+(ocultas===1?' oculta':' ocultas')+' por un filtro)':'')+'</strong>'+
     '<button type="button" class="add" data-accion="sel-anotar">Anotar</button><button type="button" data-accion="sel-quitar">Quitar la selección</button>';
   if(obs) obs.takeRecords();
 }
-function quitarCasillas(){ arr(cuerpo.querySelectorAll('.sel-celda')).forEach(function(c){ c.remove(); }); if(obs) obs.takeRecords(); }
+function quitarCasillas(){ arr(cuerpo.querySelectorAll('input.sel-casilla')).forEach(function(c){ c.remove(); }); if(obs) obs.takeRecords(); }
 function elegir(k,f,modo){
   if(SEL_K!==k){ SEL_K=k; SEL_F=[]; ANCLA=null; }
   if(modo==='rango' && ANCLA!==null){
@@ -519,7 +524,7 @@ function elegir(k,f,modo){
 function quitarSel(){ SEL_K=null; SEL_F=[]; ANCLA=null; pintarSel(); }
 SELECCION=function(e, tr){
   var k=kDe(tr), f=filaDe(tr); if(k===null||f===null) return false;
-  var casilla=e.target.closest('.sel-celda');
+  var casilla=e.target.closest('input.sel-casilla');
   if(casilla){ elegir(k,f,'alternar'); return true; }
   if(e.shiftKey){ cerrar(); elegir(k,f,ANCLA===null||SEL_K!==k?'uno':'rango'); return true; }
   if(e.ctrlKey||e.metaKey){ cerrar(); elegir(k,f,'alternar'); return true; }

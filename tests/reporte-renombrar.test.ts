@@ -73,6 +73,13 @@ describe('#80 · renombrar un reporte', () => {
     expect((await a.store.getImpresion(id))!.nombre).toBe('ñ'.repeat(120))
   })
 
+  it('los caracteres de control del nombre se vuelven espacios', async () => {
+    const a = await armar()
+    const id = await a.crearReporte()
+    await a.form(`/reportes/${id}/renombrar`, 'ana@x.com', { nombre: 'Cierre\nnoviembre\u0000 comité' })
+    expect((await a.store.getImpresion(id))!.nombre).toBe('Cierre noviembre  comité')
+  })
+
   it('un nombre con <script> sale escapado en las cinco superficies', async () => {
     const a = await armar()
     const id = await a.crearReporte()

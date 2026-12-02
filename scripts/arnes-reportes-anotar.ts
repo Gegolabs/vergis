@@ -345,8 +345,12 @@ async function correr(browser: any, control: boolean): Promise<Corrida> {
 
   // 6 bis · Con casillas: «Seleccionar filas».
   await paso('casillas', async () => {
+    const celdas = async (): Promise<number[]> => page.$$eval('.reporte-cuerpo table tr', (trs: Element[]) => trs.map((tr) => tr.children.length))
+    const antes = await celdas()
     await page.click('[data-accion="sel-modo"]')
     ok((await page.locator('.reporte-cuerpo tbody tr[data-nkey] input.sel-casilla').count()) === FILAS.length, 'el modo casillas pone una casilla al inicio de cada fila')
+    // La casilla va dentro de la primera celda: el runtime de tabla indexa columnas por posición.
+    ok(JSON.stringify(await celdas()) === JSON.stringify(antes), 'y no agrega celdas: ninguna fila cambia su número de columnas')
     await fila('810').locator('input.sel-casilla').check()
     await fila('811').locator('input.sel-casilla').check()
     await page.click('.sel-barra [data-accion="sel-anotar"]')

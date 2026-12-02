@@ -472,7 +472,8 @@ export function createNotas(deps: NotasDeps): NotasHandler {
       if (await deps.store.tieneComparticionVigente(imp.id, email)) throw new Forbidden('Solo el dueño del reporte puede cambiarle el nombre.')
       throw new NotFound('El reporte no existe.')
     }
-    const nuevo = (f['nombre'] ?? '').trim()
+    // Los caracteres de control (saltos de línea, NUL…) no son parte de un nombre: se vuelven espacios.
+    const nuevo = (f['nombre'] ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
     if ([...nuevo].length > NOMBRE_MAX) throw new BadRequest(`El nombre de un reporte tiene hasta ${NOMBRE_MAX} caracteres.`)
     const antes = nombreReporte(imp)
     const hecho = await deps.store.renombrarReporte(imp.id, email, nuevo || null)
@@ -1065,9 +1066,9 @@ const VISTA_REPORTE_CSS =
   `.sel-barra{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:45;display:flex;align-items:center;gap:12px;padding:9px 14px;border-radius:10px;background:#0f172a;color:#fff;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.3)}` +
   `.sel-barra button{padding:6px 12px;border-radius:7px;border:1px solid #fff;background:#fff;color:#0f172a;cursor:pointer;font:inherit;font-size:12.5px}.sel-barra button.add{background:#2563eb;border-color:#2563eb;color:#fff}` +
   `.reporte-cuerpo.sel-activa tr.sel-fila td{background:#dbeafe!important}` +
-  `.reporte-cuerpo .sel-celda{width:1%;padding-left:6px;padding-right:2px}` +
+  `.reporte-cuerpo input.sel-casilla{margin:0 8px 0 0;vertical-align:middle;cursor:pointer}` +
   `.franja-botones{display:flex;gap:4px;flex-wrap:wrap}.franja-anotar.activo{font-weight:700}` +
-  `@media print{.nota-marca,.nota-marca-kpi,.nota-globo,.reporte-franja,.sel-barra,.sel-celda,.reporte-ident .ri-acc{display:none!important}}` +
+  `@media print{.nota-marca,.nota-marca-kpi,.nota-globo,.reporte-franja,.sel-barra,.sel-casilla,.reporte-ident .ri-acc{display:none!important}}` +
   `@media (max-width:700px){.reporte-ident{flex-direction:column}.reporte-ident .ri-acc{justify-content:flex-start}}`
 
 /** Largo máximo del nombre propio de un reporte (#80), en caracteres. */

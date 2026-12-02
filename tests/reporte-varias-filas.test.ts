@@ -75,6 +75,10 @@ describe('#77 · una anotación de varias filas', () => {
     expect(html).toMatch(/<span class="vtop-nanot">1<\/span>/)
     const cfg = JSON.parse(/<script type="application\/json" id="reporte-gesto">([\s\S]*?)<\/script>/.exec(html)![1])
     expect(cfg.notas[0].obj).toEqual({ tipo: 'fila', tabla: 0, fila: 0, filas: [0, 1, 2] })
+    // Con muchas filas, el rótulo nombra las primeras seis y sigue con «…».
+    await anotar(a, id, { tipo: 'fila', tabla: 0, filas: [0, 1, 2, 3, 4, 5] }, 'seis')
+    const vistas = (await a.pedir('GET', `/reportes/${id}`, 'ana@x.com')).body
+    expect(vistas).toContain('<span class="ann-que">6 filas · folios 100474, 100511, 100622, 100701, 100755, 100802</span>')
     // «Seleccionar filas» (casillas) está a la mano en un reporte con tablas.
     expect(html).toContain('data-accion="sel-modo"')
   })
