@@ -8,7 +8,8 @@ import { renderTable } from './render-table'
 import { renderDistribution, renderSeries } from './render-chart'
 import { CHART_HOVER_CSS, CHART_HOVER_SOURCE } from './chart-hover'
 import { renderInteractiveScript } from './interactive-script'
-import { renderNotasTraySection, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'
+import { renderNotasCrearReporte, renderNotasComentariosPanel, renderNotasBadge, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'
+import { renderTopBar, renderTopBarTray, TOPBAR_CSS } from './topbar'
 import { ctxQuery, fltQuery, formatValue } from './piece-util'
 import { PI_PINNED_FILTERS_MAX } from './pinned-filters'
 import type {
@@ -29,7 +30,7 @@ import type {
 export const renderHtmlPiece: Capability = {
   name: 'render-html-piece',
   async execute(params: unknown): Promise<unknown> {
-    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav, pinned, pinOwner } = (params ?? {}) as RenderParams
+    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav, pinned, pinOwner, topbar } = (params ?? {}) as RenderParams
     if (!piece) throw new Error('render-html-piece: falta el árbol de pieza (piece)')
     const theme = getTheme(themeName)
     // PAPEL (#65 · D6): en modo print manda la paleta declarada por el theme, ANTES de resolver los
@@ -72,7 +73,23 @@ export const renderHtmlPiece: Capability = {
     const hasFacets = !!(interactive && interactive.filters.length > 0)
     const chips = renderFilterChips(filters ?? [], pages?.active, fnav, flt, hasFacets, pinnedIds)
     const nav = pages ? renderPagesNav(pages, carry, flt) : ''
-    const headerNav = renderHeaderNav(back ?? [], pages, carry, flt, !!print)
+    // CAP-238 · LA BARRA SUPERIOR de la plataforma: la pide el serving de un PI vivo (`topbar`) y nunca
+    // va en papel. Con ella, «Inicio» y «Catálogo» salen de la cabecera de navegación: los reemplazan
+    // el título del PI y la marca de la plataforma. Queda «← Volver» y la ruta del drill.
+    const topbarHtml =
+      topbar && !print
+        ? renderTopBar({
+            plataforma: topbar.plataforma,
+            organizacion: topbar.organizacion,
+            titulo: meta?.code ? `${meta.code} · ${title ?? ''}` : (title ?? 'Vergis'),
+            tituloHref: topbar.inicioUrl,
+            vista: pages?.items.find((p) => p.id === pages.active)?.title,
+            bandeja: renderTopBarTray(),
+            avatar: topbar.avatar,
+            pagePad: theme.pagePad ?? 20,
+          })
+        : ''
+    const headerNav = renderHeaderNav(back ?? [], pages, carry, flt, !!print, !!topbarHtml)
     let body = headerNav + contextStrip + chips + nav + (await renderNode(piece, opts))
     const hasTable = signals.interactiveTable
     // BANDEJA COMÚN (un solo shell por documento) — contenido UNIVERSAL a TODO PI: Apariencia (Theme),
@@ -87,15 +104,15 @@ export const renderHtmlPiece: Capability = {
     // CAP-234 · El alfiler de cada filtro, solo para el dueño (`pinOwner` lo manda el serving).
     const pinCtl = !print && pinOwner ? { action: pinOwner.action, csrf: pinOwner.csrf, pinned: new Set(pinOwner.refs) } : undefined
     const trayFilters = renderTrayFilters(filters ?? [], pages?.active, fnav, flt, pinCtl)
-    // Grupo «Descargar» a nivel de DOCUMENTO (#65 · D9): el PDF congela el documento entero con la
-    // vista y los filtros SERVER-SIDE vigentes. Server-rendered y por-documento — distinto del kit
-    // «Descargar» por-TABLA que el runtime inyecta client-side (ese exporta UNA tabla, en CSV).
-    const descargarSection = !print && pdfUrl ? renderDescargarSection(pdfUrl, pages?.active, carry, flt) : ''
-    const facets = trayFilters + (interactive ? renderDashboardFacets(interactive) : '') + descargarSection
-    // «Controles trae maquinaria» = facetas server-rendered (dashboard), el grupo Descargar o el
-    // runtime de tabla que las inyecta client-side. Decide el empty-state y el tab por defecto — NO
-    // decide si hay bandeja.
-    const controlesHasMachinery = !!facets || hasTable || !!notas
+    // CAP-238 · «Controles» es SOLO filtrar: filtros del servidor, facetas y el kit de la tabla. Las
+    // copias (reporte, PDF, CSV) viven juntas en el tab «Vista», sección «Sacar una copia».
+    const facets = trayFilters + (interactive ? renderDashboardFacets(interactive) : '')
+    // «Controles trae maquinaria» = facetas server-rendered (dashboard) o el runtime de tabla que las
+    // inyecta client-side. Decide el empty-state y el tab por defecto — NO decide si hay bandeja. Las
+    // notas ya no cuentan: no viven en Controles.
+    const controlesHasMachinery = !!facets || hasTable
+    // PDF del documento (#65 · D9): el href preserva la vista y los filtros SERVER-SIDE vigentes.
+    const pdfHref = !print && pdfUrl ? pdfHrefFor(pdfUrl, pages?.active, carry, flt) : undefined
     // Etiqueta de versión del PI (instancia) para el pie de la bandeja: "<code> · v<version>".
     const piLabel = meta?.code
       ? `${meta.code}${meta.version ? ' · v' + meta.version : ''}`
@@ -109,14 +126,27 @@ export const renderHtmlPiece: Capability = {
     if (!print) {
       // El shell de la bandeja se compone SIEMPRE (una sola vez). Las facetas de dashboard van al tab
       // Controles solo cuando `interactive`; si no, `''` (y el tab muestra su empty-state).
-      body = renderTrayShell(facets, theme.palettes, palette, piLabel, controlesHasMachinery, hasTable, notas ? (notas.comentarios ?? 0) : undefined, signals.magnitude) + body
+      body =
+        renderTrayShell({
+          controles: facets,
+          palettes: theme.palettes,
+          activePalette: palette,
+          piLabel,
+          controlesHasMachinery,
+          hasTable,
+          notasComentarios: notas ? (notas.comentarios ?? 0) : undefined,
+          hasMagnitude: signals.magnitude,
+          pdfHref,
+          tabEnBarra: !!topbarHtml,
+        }) + body
       if (interactive) tail += renderInteractiveScript(interactive)
     }
     // CSS al TOPE del body, ANTES del contenido (evita FOUC: en tablas grandes el navegador
     // pintaba el HTML sin estilar mientras parseaba miles de filas + el JSON embebido, y solo
     // aplicaba el CSS al llegar al `<style>` del final). Todo el CSS por-documento va junto, arriba.
     let css = ''
-    if (!print) css += TRAY_CSS // el shell de la bandeja existe SIEMPRE (salvo en papel) → su CSS también
+    if (!print) css += TRAY_CSS + TRAY_COPIA_CSS // el shell de la bandeja existe SIEMPRE (salvo en papel) → su CSS también
+    if (topbarHtml) css += TOPBAR_CSS
     if (hasTable) css += TABLE_INTERACTIVE_CSS
     if (notas) css += NOTAS_CSS
     if (pages) css += PAGES_NAV_CSS
@@ -133,7 +163,6 @@ export const renderHtmlPiece: Capability = {
     // `trayFilters`, así que un dashboard sin filtros server-side emitía las marcas sin su CSS).
     const facetasClientSide = !print && !!interactive && (interactive.filters?.length ?? 0) > 0
     if (trayFilters || facetasClientSide) css += TRAY_FILTERS_CSS
-    if (descargarSection) css += TRAY_PDF_CSS
     if (signals.magnitude) css += MAGNITUDE_CSS
     if (signals.drillActions) css += DRILL_ACTIONS_CSS
     if (signals.tableTotals) css += TABLE_TOTALS_CSS
@@ -163,7 +192,7 @@ export const renderHtmlPiece: Capability = {
         `<script>${NOTAS_RUNTIME_SOURCE}</script>`
     }
     if (hasChart) tail += `<script>${CHART_HOVER_SOURCE}</script>`
-    return { html: theme.wrap({ title: title ?? 'Vergis', body: body + tail, meta, palette: effPalette }) }
+    return { html: theme.wrap({ title: title ?? 'Vergis', body: body + tail, meta, palette: effPalette, ...(topbarHtml ? { topbar: topbarHtml } : {}) }) }
   },
 }
 
@@ -187,12 +216,17 @@ const PAGES_AVISO_CSS = `
 `
 
 /**
- * CSS del grupo «Descargar» de la bandeja (#65 · D9). Paridad visual con el botón de export del kit
- * por-tabla, sin tocar `piece-css.ts` (territorio del runtime de tabla).
+ * CSS de la sección «Sacar una copia» del tab Vista (CAP-238): las tres copias juntas, cada una con la
+ * línea que la distingue.
  */
-const TRAY_PDF_CSS = `
-.tray .tray-pdfbtn{display:block;width:100%;box-sizing:border-box;text-align:center;padding:8px;font-size:12px;background:var(--card,#fff);color:var(--fg-dim,#64748b);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none}
-.tray .tray-pdfbtn:hover{color:var(--green,#16a34a);border-color:var(--green,#16a34a)}
+const TRAY_COPIA_CSS = `
+.tray .tray-copia{margin-top:18px;padding-top:14px;border-top:1px solid var(--border,#e2e8f0)}
+.tray .tray-copia-op{margin-bottom:12px}
+.tray .tray-copia-btns{display:flex;gap:8px;flex-wrap:wrap}
+.tray .tray-copia-btn{display:inline-block;box-sizing:border-box;text-align:center;padding:7px 14px;font-size:12.5px;font-family:inherit;background:var(--card,#fff);color:var(--fg,#1f2937);border:1px solid var(--border,#e2e8f0);border-radius:7px;text-decoration:none;cursor:pointer}
+.tray .tray-copia-btn:hover{color:var(--green,#2563eb);border-color:var(--green,#2563eb)}
+.tray .tray-copia-btn[disabled]{opacity:.5;cursor:default}
+.tray .tray-copia-hint{margin-top:5px;font-size:11px;line-height:1.45;color:var(--fg-dim,#94a3b8)}
 `
 
 /** Fila de truncamiento de una tabla en papel (#65 · D5): discreta, pero VISIBLE — nunca un corte mudo. */
@@ -201,19 +235,38 @@ tr.vt-trunc td{padding:6px 8px;font-size:11px;font-style:italic;color:var(--fg-d
 `
 
 /**
- * Grupo «Descargar» del tab Controles (#65 · D9) — a nivel de DOCUMENTO: el PDF congela el documento
- * completo con la vista y los filtros SERVER-SIDE vigentes (el href los preserva). Es un link simple:
- * la conversión ocurre en el servidor, no hay nada que ejecutar en el browser.
+ * URL del PDF del documento (#65 · D9): congela el documento completo con la vista y los filtros
+ * SERVER-SIDE vigentes (el href los preserva). Es un link simple: la conversión ocurre en el servidor.
  */
-function renderDescargarSection(pdfUrl: string, activePage: string | undefined, carry: CarryCtx, flt: Record<string, string[]>): string {
+function pdfHrefFor(pdfUrl: string, activePage: string | undefined, carry: CarryCtx, flt: Record<string, string[]>): string {
   const q = (activePage ? `&page=${encodeURIComponent(activePage)}` : '') + ctxQuery(carry) + fltQuery(flt)
-  const href = q ? `${pdfUrl}?${q.slice(1)}` : pdfUrl
-  return (
-    `<div class="faceta tray-descargar"><div class="faceta-title">Descargar</div>` +
-    `<a class="tray-pdfbtn" href="${escapeHtml(href)}" title="El documento completo como PDF, con la vista y filtros actuales del servidor">Descargar PDF</a></div>`
-  )
+  return q ? `${pdfUrl}?${q.slice(1)}` : pdfUrl
 }
 
+/**
+ * «Sacar una copia» (CAP-238), al pie del tab Vista: el reporte (congelado en Vergis, se anota y se
+ * comparte) y las descargas del momento (PDF del servidor, CSV de la tabla), juntos. «Imprimir» solo
+ * existe donde no hay PDF del servidor: dos caminos al mismo resultado confunden.
+ */
+function renderCopiaSection(o: { notas: boolean; pdfHref?: string; hasTable: boolean }): string {
+  const reporte = o.notas ? renderNotasCrearReporte() : ''
+  const btns: string[] = []
+  if (o.pdfHref)
+    btns.push(`<a class="tray-pdfbtn tray-copia-btn" href="${escapeHtml(o.pdfHref)}" title="El documento completo como PDF, con la vista y filtros actuales del servidor">PDF</a>`)
+  // El CSV es del navegador y de UNA tabla: el runtime de tabla lo habilita y le pone el nombre de la
+  // tabla elegida en Controles cuando hay más de una. Sin tabla, no existe.
+  if (o.hasTable)
+    btns.push(`<button type="button" class="tray-csvbtn tray-copia-btn" disabled title="Las filas visibles de la tabla, con los filtros aplicados, en CSV (abrible en Excel)">CSV</button>`)
+  if (!o.pdfHref) btns.push(`<button type="button" class="tray-print tray-copia-btn" onclick="window.print()">Imprimir</button>`)
+  const hint = o.pdfHref || o.hasTable ? 'Descarga del momento: lo que se ve ahora, sin quedar en Vergis.' : 'El navegador lo imprime o lo guarda en PDF, tal como se ve ahora.'
+  return (
+    `<div class="faceta tray-copia"><div class="faceta-title">Sacar una copia</div>` +
+    reporte +
+    `<div class="tray-copia-op tray-copia-descargas"><div class="tray-copia-btns">${btns.join('')}</div>` +
+    `<div class="tray-copia-hint">${hint}</div></div>` +
+    `</div>`
+  )
+}
 
 /** Largo máximo del id pedido que se muestra en el aviso: viene de la URL y podría ser arbitrariamente
  *  largo. Se recorta ANTES de escapar (recortar HTML ya escapado partiría una entidad por la mitad). */
@@ -449,6 +502,8 @@ function renderHeaderNav(
   carry: CarryCtx,
   flt: Record<string, string[]>,
   print: boolean,
+  /** CAP-238 · Con la barra superior, «Inicio» y «Catálogo» viven en ella (título y marca). */
+  enBarra = false,
 ): string {
   if (print) return ''
   const btns: string[] = []
@@ -461,10 +516,10 @@ function renderHeaderNav(
   const portada = pages?.items[0]
   const inicioHref = portada ? `?page=${encodeURIComponent(portada.id)}${ctxQuery(carry)}${fltQuery(flt)}` : `?${(ctxQuery(carry) + fltQuery(flt)).slice(1)}`
   const enPortada = (!portada || pages?.active === portada.id) && back.length === 0
-  btns.push(
+  if (!enBarra) btns.push(
     `<a class="vnav-btn vnav-inicio" href="${escapeHtml(inicioHref)}" title="Ir a la portada del informe"${enPortada ? ' aria-current="page"' : ''}>Inicio</a>`,
   )
-  btns.push(`<a class="vnav-btn vnav-catalogo" href="/" title="Ir al catálogo de informes">Catálogo</a>`)
+  if (!enBarra) btns.push(`<a class="vnav-btn vnav-catalogo" href="/" title="Ir al catálogo de informes">Catálogo</a>`)
   const ruta =
     back.length > 1
       ? `<nav class="vback" aria-label="Ruta"><span class="vback-arrow">←</span>${[...back]
@@ -472,7 +527,8 @@ function renderHeaderNav(
           .map((b) => `<a href="?${escapeHtml(b.query)}&amp;vret=1">${escapeHtml(b.title)}</a>`)
           .join('<span class="vback-sep">›</span>')}</nav>`
       : ''
-  return `<nav class="vnav" aria-label="Navegación">${btns.join('')}</nav>${ruta}`
+  if (!btns.length && !ruta) return ''
+  return `${btns.length ? `<nav class="vnav" aria-label="Navegación">${btns.join('')}</nav>` : ''}${ruta}`
 }
 
 /** CSS de la cabecera de navegación (#459 · #460): botones con aspecto de botón, no enlaces grises. */
@@ -923,28 +979,35 @@ function renderSemaforo(node: ResolvedNode, opts: RenderOpts): string {
 
 /**
  * Bandeja (off-canvas, desde la derecha) — **shell común a TODOS los PI** (dashboard y tabla).
- * El CTA es una uña/pestaña que sobresale del borde derecho (overlay universal, ajeno al
- * contenido). Al abrir, el contenido se encoge a la izquierda. Apertura/cierre por toggle CSS
- * puro. `sections` es el contenido específico del PI (facetas de dashboard server-rendered, o
- * vacío para que el runtime de tabla inyecte sus controles en `.tray-sections`). Apariencia,
- * Imprimir y crédito son universales. Una sola implementación = comportamiento idéntico.
+ * El CTA es el botón «Bandeja» de la barra superior (CAP-238); sin barra (un llamador que no es el
+ * serving de un PI vivo), una uña fija en el borde derecho. Al abrir, el contenido se encoge a la
+ * izquierda. Apertura/cierre por toggle CSS puro. Los tabs son cuatro y por intención: Controles
+ * (filtrar: lo server-rendered más el kit que el runtime de tabla inyecta en `.tray-sections`), Vista
+ * (vistas guardadas y «Sacar una copia»), Comentarios (el hilo del PI, solo con notas) y Config
+ * (apariencia). Una sola implementación = comportamiento idéntico.
  */
-function renderTrayShell(
-  sections: string,
-  palettes?: { id: string; label: string }[],
-  activePalette?: string,
-  piLabel?: string,
-  controlesHasMachinery = true,
-  hasTable = false,
-  /** Presente ⇒ la sección «Reportes y comentarios» con la insignia del hilo del PI. */
-  notasComentarios: number | undefined = undefined,
-  hasMagnitude = false,
-): string {
-  const active = activePalette || (palettes && palettes[0]?.id) || ''
+function renderTrayShell(o: {
+  /** Lo que filtra: filtros del servidor y facetas del dashboard (el runtime de tabla agrega su kit). */
+  controles: string
+  palettes?: { id: string; label: string }[]
+  activePalette?: string
+  piLabel?: string
+  controlesHasMachinery: boolean
+  hasTable: boolean
+  /** Presente ⇒ hay notas (identidad + almacén): «Crear reporte» y el tab Comentarios con su insignia. */
+  notasComentarios?: number
+  hasMagnitude: boolean
+  /** URL del PDF del servidor; ausente ⇒ no hay botón PDF y queda «Imprimir». */
+  pdfHref?: string
+  /** CAP-238 · La lengüeta vive en la barra superior: el shell no emite la uña fija del borde. */
+  tabEnBarra: boolean
+}): string {
+  const palettes = o.palettes
+  const active = o.activePalette || (palettes && palettes[0]?.id) || ''
   // #210 · El color de magnitud es una preferencia de LECTURA, no un contrato de negocio: vive con
   // la paleta, en Apariencia, apagado por defecto y persistido por reporte. Solo aparece si el
   // documento tiene tabla — un interruptor que no enciende nada es peor que su ausencia.
-  const magnitud = hasMagnitude
+  const magnitud = o.hasMagnitude
     ? `<div class="faceta faceta-appearance"><div class="faceta-title">Color de magnitud</div>` +
       `<div class="faceta-options"><label><input type="checkbox" id="vergis-magnitude"` +
       ` onchange="document.documentElement.dataset.magnitude=this.checked?'on':'off';try{localStorage.setItem('vergis:magnitude:'+location.pathname,this.checked?'1':'0')}catch(e){}">` +
@@ -971,59 +1034,61 @@ function renderTrayShell(
     `<script>(function(){try{var p=localStorage.getItem('vergis:palette:'+location.pathname);if(p){document.documentElement.dataset.palette=p;var r=document.querySelector('input[name=vergis-palette][value="'+p+'"]');if(r)r.checked=true;}}catch(e){}` +
     `try{var t=localStorage.getItem('vergis:tray:'+location.pathname);if(t!==null){var c=document.getElementById('vergis-tray-toggle');if(c)c.checked=(t==='1');}}catch(e){}` +
     `try{var m=localStorage.getItem('vergis:magnitude:'+location.pathname);if(m==='1'){document.documentElement.dataset.magnitude='on';var mc=document.getElementById('vergis-magnitude');if(mc)mc.checked=true;}}catch(e){}})();</script>`
-  // Pie de la bandeja (pegado al fondo): versión + crédito discreto. URL como texto, sin links.
   // Pie de la bandeja: versión del PI (instancia) + versión de Mira (motor) — pistas DISTINTAS.
   const footer =
     `<div class="tray-foot">` +
-    (piLabel ? `<div class="tray-version tray-piversion">${escapeHtml(piLabel)}</div>` : '') +
+    (o.piLabel ? `<div class="tray-version tray-piversion">${escapeHtml(o.piLabel)}</div>` : '') +
     // La versión ENLAZA a `/novedades` (issue #308): el número dejó de ser un callejón sin salida —
     // el CHANGELOG viaja dentro de la imagen y el nodo lo publica. Ruta absoluta: el pie se emite
     // igual bajo `/<slug>` y bajo un reporte, y una relativa apuntaría a otro lado en cada una.
     `<div class="tray-version"><a href="/novedades">${escapeHtml(VERGIS_VERSION_LABEL)}</a></div>` +
     `<div class="tray-credit">Powered by Vergis · © 2026 Gegolabs · AGPL-3.0 · https://agencydomains.org/</div>` +
     `</div>`
-  // Tab por defecto (radio `checked`): Controles cuando trae maquinaria (facetas de dashboard o
-  // runtime de tabla); si no, se abre en Config (Apariencia + Imprimir) — el único tab con contenido
-  // real en una vista de dashboard puro, para no aterrizar en un panel vacío. Exactamente un radio
-  // `checked` en ambos casos.
-  const controlesChecked = controlesHasMachinery ? ' checked' : ''
-  const configChecked = controlesHasMachinery ? '' : ' checked'
-  // Empty-state sobrio cuando el tab no tiene maquinaria (evita el panel en blanco). Sin prometer #82.
-  const controlesBody = controlesHasMachinery
-    ? sections
-    : `<div class="tray-empty">Esta vista no tiene filtros disponibles.</div>`
-  // «Vistas» (guardados) lo puebla el runtime de tabla; sin tabla no hay qué guardar → empty-state.
-  const guardadosBody = hasTable
+  // CAP-238 · Tab por defecto: Controles si hay qué filtrar; si no, Vista — que siempre tiene contenido
+  // (vistas guardadas y «Sacar una copia»). Exactamente un radio `checked`.
+  const controlesChecked = o.controlesHasMachinery ? ' checked' : ''
+  const vistaChecked = o.controlesHasMachinery ? '' : ' checked'
+  // Lo que un PI no tiene no cambia el marco: el tab queda, con su aviso breve.
+  const controlesBody = o.controlesHasMachinery ? o.controles : `<div class="tray-empty">Este PI no tiene filtros.</div>`
+  // «Vistas guardadas» lo puebla el runtime (tabla o facetas de dashboard); sin ellos, el aviso.
+  const guardadosBody = o.hasTable ? '' : `<div class="tray-empty">Las vistas guardadas están disponibles en reportes con tabla.</div>`
+  const conNotas = o.notasComentarios !== undefined
+  const copia = renderCopiaSection({ notas: conNotas, pdfHref: o.pdfHref, hasTable: o.hasTable })
+  // Comentarios: sin identidad o sin almacén de notas el tab no existe (no un tab vacío).
+  const tabComentariosIn = conNotas ? `<input type="radio" name="vergis-traytab" id="vergis-tt-comentarios" class="tray-tabin" hidden>` : ''
+  const tabComentarios = conNotas
+    ? `<label for="vergis-tt-comentarios" class="tray-tablabel tt-comentarios">Comentarios${renderNotasBadge(o.notasComentarios ?? 0)}</label>`
+    : ''
+  const panelComentarios = conNotas ? `<div class="tray-panel tray-panel-comentarios">${renderNotasComentariosPanel()}</div>` : ''
+  const unaFija = o.tabEnBarra
     ? ''
-    : `<div class="tray-empty">Las vistas guardadas están disponibles en reportes con tabla.</div>`
-  // «Crear reporte» y «Comentar el PI» son CONTROLES: viven en la bandeja, junto al resto de la
-  // maquinaria, jamás sueltos en el cuerpo del documento.
-  const notasKit = notasComentarios !== undefined ? renderNotasTraySection(notasComentarios) : ''
+    : `<label for="vergis-tray-toggle" class="tray-tab" title="Bandeja" aria-label="Abrir la bandeja">` +
+      // Ícono de sliders/controles (no embudo): el panel es la bandeja (controles + vistas + config).
+      `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 4.5h12M2 8h12M2 11.5h12"/><circle cx="6" cy="4.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1.7" fill="currentColor" stroke="none"/><circle cx="5" cy="11.5" r="1.7" fill="currentColor" stroke="none"/></svg>` +
+      `<span class="faceta-count" id="vergis-count"></span>` +
+      `</label>`
   return (
     // El colapso se PERSISTE (por reporte) al cambiar: sin esto, cada POST→redirect→GET lo resetea.
     `<input type="checkbox" id="vergis-tray-toggle" class="tray-toggle" hidden onchange="try{localStorage.setItem('vergis:tray:'+location.pathname,this.checked?'1':'0')}catch(e){}">` +
-    `<label for="vergis-tray-toggle" class="tray-tab" title="Bandeja" aria-label="Abrir la bandeja">` +
-    // Ícono de sliders/controles (no embudo): el panel es la bandeja (controles + vistas + config).
-    `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 4.5h12M2 8h12M2 11.5h12"/><circle cx="6" cy="4.5" r="1.7" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1.7" fill="currentColor" stroke="none"/><circle cx="5" cy="11.5" r="1.7" fill="currentColor" stroke="none"/></svg>` +
-    `<span class="faceta-count" id="vergis-count"></span>` +
-    `</label>` +
+    unaFija +
     `<aside class="tray" id="vergis-filters" role="dialog" aria-label="Bandeja">` +
     `<div class="tray-head"><strong>Bandeja</strong><label for="vergis-tray-toggle" class="tray-close" title="Cerrar">✕</label></div>` +
-    // El acceso al catálogo NO vive acá (#460): está en la cabecera de navegación, junto a «Volver» e
-    // «Inicio». La bandeja queda para filtros, agrupación y vistas guardadas.
-    // 3 tabs (radios CSS puros): Controles · Guardados · Config
+    // CAP-238 · Cuatro tabs, por intención: filtrar · qué hacer con esta vista · conversar · apariencia.
     `<input type="radio" name="vergis-traytab" id="vergis-tt-controles" class="tray-tabin"${controlesChecked} hidden>` +
-    `<input type="radio" name="vergis-traytab" id="vergis-tt-guardados" class="tray-tabin" hidden>` +
-    `<input type="radio" name="vergis-traytab" id="vergis-tt-config" class="tray-tabin"${configChecked} hidden>` +
+    `<input type="radio" name="vergis-traytab" id="vergis-tt-vista" class="tray-tabin"${vistaChecked} hidden>` +
+    tabComentariosIn +
+    `<input type="radio" name="vergis-traytab" id="vergis-tt-config" class="tray-tabin" hidden>` +
     `<div class="tray-tabs">` +
     `<label for="vergis-tt-controles" class="tray-tablabel tt-controles">Controles</label>` +
-    `<label for="vergis-tt-guardados" class="tray-tablabel tt-guardados">Vistas</label>` +
+    `<label for="vergis-tt-vista" class="tray-tablabel tt-vista">Vista</label>` +
+    tabComentarios +
     `<label for="vergis-tt-config" class="tray-tablabel tt-config">Config</label>` +
     `</div>` +
-    `<div class="tray-panel tray-panel-controles"><div class="tray-sections">${notasKit}${controlesBody}</div></div>` +
-    `<div class="tray-panel tray-panel-guardados"><div class="tray-saved">${guardadosBody}</div></div>` +
-    `<div class="tray-panel tray-panel-config">${appearance}${magnitud}<div class="tray-actions"><button type="button" class="tray-print" onclick="window.print()">Imprimir</button></div></div>` +
-    // Pie COMÚN a los 3 tabs (fuera de los paneles) → siempre visible, pegado al fondo.
+    `<div class="tray-panel tray-panel-controles"><div class="tray-sections">${controlesBody}</div></div>` +
+    `<div class="tray-panel tray-panel-vista"><div class="faceta-title tray-vista-titulo">Vistas guardadas</div><div class="tray-saved">${guardadosBody}</div>${copia}</div>` +
+    panelComentarios +
+    `<div class="tray-panel tray-panel-config">${appearance}${magnitud}${appearance || magnitud ? '' : '<div class="tray-empty">Este PI no tiene opciones de apariencia.</div>'}</div>` +
+    // Pie COMÚN a los tabs (fuera de los paneles) → siempre visible, pegado al fondo.
     footer +
     `</aside>` +
     restore

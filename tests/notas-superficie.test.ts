@@ -1,7 +1,8 @@
 // La SUPERFICIE de reportes y comentarios en un PI servido.
 //
 // Lo que se defiende acá (diseño §5.4):
-//  · la bandeja tiene EXACTAMENTE dos controles: «Crear reporte» y «Comentar el PI» (con su insignia);
+//  · la bandeja tiene EXACTAMENTE dos superficies de la capa (CAP-238): «Crear reporte», en el tab Vista
+//    junto a las descargas, y el tab Comentarios, con la insignia del hilo en la pestaña;
 //  · el PI vivo NO dibuja marcadores por fila ni «Comentar el registro», aunque el spec declare `anchor`
 //    (control: el mismo spec sin `anchor` sale igual; `anchor` quedó sin efecto);
 //  · ningún control dice «Anotar» en el PI vivo, ni «Imprimir» como acto de la capa;
@@ -29,12 +30,20 @@ const NOTAS: NotasRenderContext = {
 const render = (params: Record<string, unknown>): Promise<string> =>
   renderHtmlPiece.execute(params, { agent: 'test' }).then((o) => (o as { html: string }).html)
 
-/** La sección de la bandeja, aislada del resto del documento. */
+/** Lo que la capa pone en la bandeja, aislado del resto del documento: «Crear reporte» (tab Vista),
+ *  la pestaña Comentarios y su panel. */
 function seccion(html: string): string {
-  const i = html.indexOf('<div class="faceta vt-notas-kit">')
-  if (i < 0) return ''
-  const j = html.indexOf('<div class="notas-hilo-pi"', i)
-  return html.slice(i, j)
+  const corte = (desde: string, hasta: string): string => {
+    const i = html.indexOf(desde)
+    if (i < 0) return ''
+    const j = html.indexOf(hasta, i + desde.length)
+    return html.slice(i, j < 0 ? undefined : j)
+  }
+  return (
+    corte('<div class="tray-copia-op tray-copia-reporte">', '<div class="tray-copia-op tray-copia-descargas">') +
+    corte('<label for="vergis-tt-comentarios"', '</label>') +
+    corte('<div class="tray-panel tray-panel-comentarios">', '<div class="tray-panel tray-panel-config">')
+  )
 }
 
 const TABLA: ResolvedNode = {
@@ -46,13 +55,19 @@ const TABLA: ResolvedNode = {
 }
 
 describe('bandeja · reportes y comentarios', () => {
-  it('trae EXACTAMENTE «Crear reporte» y «Comentar el PI», con la insignia del hilo', async () => {
-    const sec = seccion(await render({ piece: TABLA, title: 'Folios', notas: NOTAS }))
-    const botones = [...sec.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1].replace(/<span[^>]*>.*?<\/span>/, '').trim())
-    expect(botones).toEqual(['Crear reporte', 'Comentar el PI'])
-    expect(sec).toContain('<span class="notas-badge" aria-label="3 comentarios">3</span>')
+  it('trae EXACTAMENTE «Crear reporte» (tab Vista) y el tab Comentarios, con la insignia del hilo', async () => {
+    const html = await render({ piece: TABLA, title: 'Folios', notas: NOTAS })
+    const sec = seccion(html)
+    const botones = [...sec.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1].trim())
+    expect(botones).toEqual(['Crear reporte'])
     expect(sec).toContain('title="Crear reporte: congela esta vista tal como se ve, para anotarla"')
-    expect(sec).toContain('title="Comentar el PI: la conversación de todos sobre este PI"')
+    expect(sec).toContain('<label for="vergis-tt-comentarios" class="tray-tablabel tt-comentarios">Comentarios<span class="notas-badge" aria-label="3 comentarios">3</span>')
+    expect(sec).toContain('<div class="notas-hilo-pi">')
+    // «Crear reporte» vive en el panel Vista, no en Controles.
+    const vista = html.slice(html.indexOf('<div class="tray-panel tray-panel-vista">'), html.indexOf('<div class="tray-panel tray-panel-comentarios">'))
+    expect(vista).toContain('notas-crear-reporte')
+    const controles = html.slice(html.indexOf('<div class="tray-panel tray-panel-controles">'), html.indexOf('<div class="tray-panel tray-panel-vista">'))
+    expect(controles).not.toContain('notas-')
   })
 
   it('ningún control del PI vivo dice «Anotar», «Imprimir» como acto de la capa, ni «nota» a secas', async () => {
@@ -74,7 +89,8 @@ describe('bandeja · reportes y comentarios', () => {
 
   it('sin contexto, el PI se sirve sin la sección (y sin su runtime)', async () => {
     const html = await render({ piece: TABLA, title: 'Folios' })
-    expect(html).not.toContain('vt-notas-kit')
+    expect(html).not.toContain('notas-crear-reporte')
+    expect(html).not.toContain('id="vergis-tt-comentarios"')
     expect(html).not.toContain('id="vergis-notas"')
   })
 

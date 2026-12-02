@@ -2,6 +2,7 @@
 // Módulo NEUTRAL de tipos: lo importan tanto render-html-piece como los renderers extraídos
 // (render-table, …) sin crear ciclo de imports. Aquí no vive lógica, solo el contrato del árbol
 // resuelto (ResolvedNode) y las opciones/señales del render.
+import type { TopbarParams } from './topbar'
 import type { DashboardMeta, ThemeTokens } from './themes'
 import type { NotasRenderContext, TablaAncla } from './notas-render'
 
@@ -130,6 +131,12 @@ export interface RenderParams {
    * tope está lleno.
    */
   pinOwner?: { action: string; csrf: string; refs: string[] }
+  /**
+   * CAP-238 · La barra superior de la plataforma: las marcas de la instancia, el destino del título y
+   * el avatar. La manda el serving SOLO para la página viva de un PI; ausente (papel, congelado, vistas
+   * previas) ⇒ la cabecera del theme de siempre. En papel se ignora.
+   */
+  topbar?: TopbarParams
 }
 
 export interface TableColumn {

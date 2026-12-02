@@ -96,7 +96,7 @@ function tbody(html: string): string {
 function trayOf(html: string): string {
   return html.slice(
     html.indexOf('<div class="tray-panel tray-panel-controles">'),
-    html.indexOf('<div class="tray-panel tray-panel-guardados">'),
+    html.indexOf('<div class="tray-panel tray-panel-vista">'),
   )
 }
 

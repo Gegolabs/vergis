@@ -152,14 +152,18 @@ describe('render · la opción viaja solo cuando se declara', () => {
  * de la bandeja y un comentario del runtime de tabla que viaja en el documento («Inspector» → «Bandeja»).
  * Y por #462: el runtime de las tablas interactivas trae `vtFitHeight` y su cableado (el alto de la caja);
  * la estática y el papel, que no llevan runtime, conservan su hash.
+ * Y por CAP-238 (bandeja por intención): diferenciado el HTML de `main` (0c57173) contra la rama, lo
+ * único distinto es la bandeja —tabs Controles · Vista · Config, la sección «Sacar una copia» con el CSV
+ * y el «Imprimir», el CSV fuera del kit de Controles y su CSS— más dos comentarios del runtime de tabla
+ * que viajan en el documento. La tabla no cambia, y el papel conserva su hash.
  */
 describe('golden · un spec sin la opción se ve igual que en main, byte a byte', () => {
   const GOLDEN: [string, Partial<ResolvedNode>, { print?: boolean }, string][] = [
-    ['interactiva', {}, {}, '274af2a27b161011f1f633087b267cb35ac675bb3d796756b59524d098fbffe5'],
-    ['interactiva · tones', { columnsSpec: cols(true) }, {}, '7eb254ea0f3e4c6c9039c46de719bed3b4a8154bfceba82065a7e7131c6a98ef'],
-    ['estática', { interactive: false }, {}, 'c4b7a4a4684d75c39f83c07407b6ccedf7aa853c059d2e7b9f4ad99832aba25b'],
+    ['interactiva', {}, {}, '8844b065b360f76ff034a216ef6ddecd13243f8b19217fe24e6e29b2e41a210b'],
+    ['interactiva · tones', { columnsSpec: cols(true) }, {}, 'ff616688567e3c658dc484f6c822a9c3cdd755608b9bdcb04258f920b85a3629'],
+    ['estática', { interactive: false }, {}, '38deef60c3269d84e55c84193ce11a6c1710c1d6fd840dbbea45025da7b4dbb1'],
     ['papel', {}, { print: true }, 'ce5992eae9ae066350571f7c80e3aacc50d3afa17c349172037d76fbf0595e35'],
-    ['interactiva · drill', { drills: [{ to: 'det', by: ['empresa'] }] }, {}, '71ee6187eb40a7dd69ad5269724ddfb3e6fbb2c21092a062698ae90573f3cd29'],
+    ['interactiva · drill', { drills: [{ to: 'det', by: ['empresa'] }] }, {}, 'a3e1ee0ec9d9909b9ac9b3b49f55b1d08be9ad2ea4da85e0c44977c52f85a630'],
   ]
   it.each(GOLDEN)('%s', async (_n, over, opts, esperado) => {
     expect(sha(await html(tabla(over), opts))).toBe(esperado)

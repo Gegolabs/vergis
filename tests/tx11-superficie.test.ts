@@ -91,7 +91,7 @@ describe('TX-11 WP2 · los controles salen de la bandeja', () => {
     // pero el control NO se cuela a la bandeja (vive en la banda) → Controles muestra su empty-state.
     expect(html).not.toContain('vt-ctl-select')
     expect(html).not.toContain('vt-ctl-multi')
-    expect(html).toContain('Esta vista no tiene filtros disponibles.')
+    expect(html).toContain('Este PI no tiene filtros.')
   })
 })
 
@@ -104,7 +104,7 @@ describe('TX-11 WP4·1 · heurística de tabla display', () => {
     // NO hay maquinaria de tabla, pero la bandeja universal (Apariencia+Config) igual existe;
     // el tab Controles queda con su empty-state (no un panel en blanco).
     expect(html).toContain('<aside class="tray"')
-    expect(html).toContain('Esta vista no tiene filtros disponibles.')
+    expect(html).toContain('Este PI no tiene filtros.')
   })
 
   it('tabla de 2 filas → interactiva', async () => {

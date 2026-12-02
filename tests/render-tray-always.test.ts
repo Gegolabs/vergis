@@ -64,13 +64,14 @@ describe('render · el shell de la bandeja se renderiza SIEMPRE (no gateado por 
   it('dashboard puro → Controles sin maquinaria muestra un empty-state, no un panel en blanco', async () => {
     const html = await render({ piece: dashboardPuro(), title: 'X', theme: 'roble' })
     expect(html).toContain('tray-empty')
-    expect(html).toContain('Esta vista no tiene filtros disponibles.')
+    expect(html).toContain('Este PI no tiene filtros.')
   })
 
-  it('dashboard puro → abre por defecto en Config (primer tab con contenido)', async () => {
+  it('dashboard puro → abre por defecto en Vista (CAP-238: vistas guardadas y «Sacar una copia»)', async () => {
     const html = await render({ piece: dashboardPuro(), title: 'X', theme: 'roble' })
-    // el radio de Config queda `checked` cuando Controles no tiene maquinaria
-    expect(html).toMatch(/id="vergis-tt-config"[^>]*\schecked/)
+    // el radio de Vista queda `checked` cuando Controles no tiene maquinaria
+    expect(html).toMatch(/id="vergis-tt-vista"[^>]*\schecked/)
+    expect(html).not.toMatch(/id="vergis-tt-config"[^>]*\schecked/)
     // y Controles NO queda checked por defecto en este caso
     expect(html).not.toMatch(/id="vergis-tt-controles"[^>]*\schecked/)
   })

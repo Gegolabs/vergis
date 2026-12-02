@@ -196,6 +196,8 @@ import { slotProcessedDir } from '../packages/capabilities/src/intake'
 import { createBackgroundLoops } from './control-loops'
 import { createContractJournal } from './contract-delta'
 import { avatarMenu, csrfFactory } from './ui'
+import { resolveBrand } from './brand-config'
+import type { InstanceBrand, TopbarParams } from '@vergis/capabilities'
 import { readOnlyRoleOf, resolvePins, type PinsParam } from './pinned-filters'
 import { indexHtml as renderCatalog } from './catalog'
 import { createNovedadesHandler } from './novedades'
@@ -1084,7 +1086,7 @@ async function runPi(
   headers: GateHeaders,
   nav: NavQuery = {},
   notas?: { render?: NotasRenderContext },
-  opts?: { print?: boolean; pins?: PinsParam },
+  opts?: { print?: boolean; pins?: PinsParam; topbar?: TopbarParams },
 ): Promise<Awaited<ReturnType<typeof runSpec>>> {
   const identity = identityFor(headers)
   // Corte as-of por INGESTA: lo derivan la topología de procesos + el run-history del motor, con caché
@@ -1112,6 +1114,8 @@ async function runPi(
     pdfUrl: config.pdf.serviceUrl && !opts?.print ? `/${report.slug}/pdf` : undefined,
     // CAP-234 · Solo la página viva del PI: ni el PDF ni una impresión congelada llevan fijados.
     pins: opts?.print ? undefined : opts?.pins,
+    // CAP-238 · La barra superior: solo la página viva (ni el PDF ni el congelado: son documentos).
+    topbar: opts?.print ? undefined : opts?.topbar,
   })
   if (!out.ok) throw new Error(out.fallback?.reason ?? 'render falló')
   return out
@@ -1139,8 +1143,22 @@ async function pinsFor(report: Report, headers: GateHeaders): Promise<PinsParam 
 }
 
 async function renderReport(report: Report, headers: GateHeaders, nav: NavQuery = {}): Promise<string> {
-  const out = await runPi(report, headers, nav, await notasWiring(report, headers, nav), { pins: await pinsFor(report, headers) })
+  const out = await runPi(report, headers, nav, await notasWiring(report, headers, nav), {
+    pins: await pinsFor(report, headers),
+    topbar: await topbarFor(report, headers),
+  })
   return out.html ?? ''
+}
+
+/**
+ * CAP-238 · La barra superior de la página viva de un PI: la marca VIVA de la instancia, el inicio del
+ * PI y el avatar de quien mira — el MISMO menú que el catálogo (`avatarDeIdentidad`), porque la
+ * identidad con que se muestra el dato tiene que estar a la vista, por la RLS. Sin identidad, sin avatar.
+ */
+async function topbarFor(report: Report, headers: GateHeaders): Promise<TopbarParams> {
+  const email = (identityFor(headers).user ?? '').trim().toLowerCase()
+  const avatar = email ? (await avatarDeIdentidad(email)).avatar : undefined
+  return { ...brandVivo, inicioUrl: `/${report.slug}`, ...(avatar ? { avatar } : {}) }
 }
 
 /** El `Report` de una spec por su ruta. Lo necesita el `invoke` de Mira, que recibe `specPath` (la
@@ -1320,7 +1338,8 @@ const indexHtml = (reports: Report[], title: string, avatar = '', gov?: GovByCod
       return { code: r.code, slug: r.slug, name: r.name, owner: g?.owner ?? '', collaborators: g?.collaborators ?? [], defaultCollaborators: g?.defaultCollaborators ?? [] }
     }),
     title,
-    { logoUrl: INDEX_LOGO || undefined, avatar, cargar },
+    // CAP-238 · El catálogo lleva la MISMA barra superior que los PI, con la marca viva de la instancia.
+    { brand: brandVivo, avatar, cargar },
   )
 
 // ¿Esta identidad ve la entrada «Miranda» en el menú del avatar? UNA sola definición para las TRES
@@ -1347,9 +1366,11 @@ const indexReports = async (all: Report[], identity: IdentityContext): Promise<R
   reportDenials(identity, visible)
   return visible
 }
-const renderIndexPage = async (visible: Report[], identity: IdentityContext): Promise<string> => {
-  const idxTitle = (governance ? await governance.getSetting('index_title') : null) || INDEX_TITLE
-  const emailLc = (identity.user ?? '').toLowerCase()
+/**
+ * El menú de identidad COMPLETO de una identidad: el del catálogo, y desde CAP-238 también el de la
+ * barra superior de cada PI. Una sola definición para las dos superficies (la lección de #307).
+ */
+async function avatarDeIdentidad(emailLc: string): Promise<{ avatar: string; hasCargas: boolean }> {
   const isAdmin = governance ? await governance.isAdmin(emailLc) : false
   let hasDomains = isAdmin
   // #269·§5.1 · «Cargar archivos» (avatar y cabecera): quien gestiona al menos un dominio con tipos de
@@ -1368,6 +1389,12 @@ const renderIndexPage = async (visible: Report[], identity: IdentityContext): Pr
   const hasMiranda = await hasMirandaFor(emailLc, isAdmin)
   const hasConsola = await hasConsolaFor(emailLc, isAdmin)
   const avatar = avatarMenu({ email: emailLc, isAdmin, hasDomains, hasCargas, hasMiranda, hasConsola, sections: INSTANCE_CFG.menuSections, signoutRd: SIGNOUT_RD || '/' })
+  return { avatar, hasCargas }
+}
+const renderIndexPage = async (visible: Report[], identity: IdentityContext): Promise<string> => {
+  const idxTitle = (governance ? await governance.getSetting('index_title') : null) || INDEX_TITLE
+  const emailLc = (identity.user ?? '').toLowerCase()
+  const { avatar, hasCargas } = await avatarDeIdentidad(emailLc)
   const govByCode: GovByCode = new Map()
   if (governance) {
     const groups = await governance.listGroups()
@@ -1658,6 +1685,16 @@ if (INSTANCE_CFG.summary) console.log(`[vergis-rls] config de instancia: ${INSTA
 // Lo descartado de VERGIS_MENU se nombra una línea por omisión: se omite, pero no en silencio — un
 // enlace que no aparece en el menú sin dejar rastro es indistinguible de un menú que no se actualizó.
 for (const w of INSTANCE_CFG.menuWarnings) console.log(`[vergis-rls] VERGIS_MENU: ${w}`)
+// MARCA DE LA INSTANCIA (CAP-238): las dos marcas de la barra superior, con sus logos ya leídos. Es un
+// valor VIVO: la barra la lee en cada request y la recarga en caliente la reemplaza entera (nadie
+// captura la referencia). Sin `VERGIS_BRAND`, la plataforma cae al título y al logo del catálogo.
+const BRAND_PATH = contract.env('VERGIS_BRAND') ? resolve(contract.env('VERGIS_BRAND') as string) : null
+const brandFallback = (): { nombre: string; logo?: string } => ({ nombre: INDEX_TITLE, ...(INDEX_LOGO ? { logo: INDEX_LOGO } : {}) })
+let brandVivo: InstanceBrand = (() => {
+  const { brand, warnings } = resolveBrand(INSTANCE_CFG.brand, BRAND_PATH, brandFallback())
+  for (const w of warnings) console.log(`[vergis-rls] VERGIS_BRAND: ${w}`)
+  return brand
+})()
 // Ídem para los estáticos (CAP-195), en dos familias: lo que el parser omitió, y lo que quedó
 // declarado sobre un directorio que hoy no se puede leer (no se omite: puede ser un bind-mount que
 // aparece después, y `GET /contrato` lo marca `exists:false`).
@@ -3385,6 +3422,7 @@ const instanceArtifacts = (): { source: string; path: string }[] => [
   ...(STATIC_PATH ? [{ source: 'static', path: STATIC_PATH }] : []),
   ...(WRITERS_PATH ? [{ source: 'writers', path: WRITERS_PATH }] : []),
   ...(SEMANTICA_PATH ? [{ source: 'semantica', path: SEMANTICA_PATH }] : []),
+  ...(BRAND_PATH ? [{ source: 'brand', path: BRAND_PATH }] : []),
 ]
 
 /**
@@ -3562,6 +3600,26 @@ function reloadInstanceSlices(reason: string): void {
       const msg = e instanceof Error ? e.message : String(e)
       console.error(`[hot-reload] VERGIS_SEMANTICA: recarga rechazada, se conserva lo vigente (${reason}): VERGIS_SEMANTICA (${SEMANTICA_PATH}): ${msg}`)
       contract.record({ reason, ok: false, error: `semantica: ${msg}` })
+    }
+  }
+  // ── brand: las marcas de la barra superior (CAP-238), swap del valor VIVO ──
+  // Validate-before-swap: el parser lanza antes de tocar nada; los logos se leen de nuevo (un logo
+  // reemplazado en disco con el mismo nombre también entra). La barra lee `brandVivo` por request.
+  if (BRAND_PATH) {
+    try {
+      const next = loadSlice(contractEnv, RELOADABLE_SLICES.brand)
+      const { brand, warnings } = resolveBrand(next, BRAND_PATH, brandFallback())
+      brandVivo = brand
+      console.log(
+        `[hot-reload] marca de la instancia (${reason}): plataforma «${brand.plataforma.nombre}»` +
+          (brand.organizacion ? ` · organización «${brand.organizacion.nombre}» ${brand.organizacion.url ? 'con enlace' : 'sin enlace'}` : ' · sin organización'),
+      )
+      for (const w of warnings) console.log(`[hot-reload] VERGIS_BRAND (${reason}): ${w}`)
+      contract.record({ reason, ok: true }, [{ source: 'brand', path: BRAND_PATH }])
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      console.error(`[hot-reload] VERGIS_BRAND: recarga rechazada, se conserva lo vigente (${reason}): VERGIS_BRAND (${BRAND_PATH}): ${msg}`)
+      contract.record({ reason, ok: false, error: `brand: ${msg}` })
     }
   }
 }
@@ -3748,6 +3806,7 @@ if (HOT_RELOAD) {
     ...(STATIC_PATH ? [STATIC_PATH] : []),
     ...(WRITERS_PATH ? [WRITERS_PATH] : []),
     ...(SEMANTICA_PATH ? [SEMANTICA_PATH] : []),
+    ...(BRAND_PATH ? [BRAND_PATH] : []),
   ]
   if (instanceTargets.length) {
     contract.watch(
@@ -3763,6 +3822,7 @@ if (HOT_RELOAD) {
           ...(STATIC_PATH ? ['VERGIS_STATIC'] : []),
           ...(WRITERS_PATH ? ['VERGIS_WRITERS'] : []),
           ...(SEMANTICA_PATH ? ['VERGIS_SEMANTICA'] : []),
+          ...(BRAND_PATH ? ['VERGIS_BRAND'] : []),
         ],
         reloads:
           'config de instancia, por archivo: destinos de aviso y cadencia del reporte · dueños semilla de PI ' +
@@ -3771,7 +3831,8 @@ if (HOT_RELOAD) {
           '(swap del arreglo vivo; una recarga inválida conserva lo vigente) · colecciones de archivos ' +
           'estáticos de la instancia (mismo swap: declarar una página deja de exigir tocar el borde) · ' +
           'registro de escritores y diccionario semántico del Datadoc (mismo swap; los consume el ' +
-          'generador en el instante de generar, así que editar y regenerar basta)',
+          'generador en el instante de generar, así que editar y regenerar basta) · marcas de la barra ' +
+          'superior (swap del valor vivo; declarar la URL de la organización entra sin reiniciar)',
       },
       instanceTargets,
       () => reloadInstanceSlices('watch:instancia'),

@@ -153,15 +153,20 @@ const call = async (
 
 console.log(`\n── Smoke e2e · comentarios y anotaciones ──  (store: ${DB})\n`)
 
-// 1 · GET /<slug> → la bandeja trae exactamente «Crear reporte» y «Comentar el PI»
+// 1 · GET /<slug> → la bandeja trae «Crear reporte» (tab Vista) y el tab Comentarios (CAP-238)
 {
   const r = await fetch(base + '/pi-16', { headers: { 'x-test-user': 'ana@x.com' } })
   const html = await r.text()
   console.log('1 · GET /pi-16 — la bandeja del PI')
   ok(r.status === 200, 'sirve 200')
-  ok(html.includes('notas-crear-reporte') && html.includes('notas-comentar-pi'), '«Crear reporte» y «Comentar el PI» viven en la bandeja')
+  ok(html.includes('class="notas-crear-reporte') && html.includes('id="vergis-tt-comentarios"'), '«Crear reporte» y el tab Comentarios viven en la bandeja')
   ok(!html.includes('notas-anotar') && !html.includes('notas-imprimir'), 'no hay «Anotar» ni «Imprimir» en el PI vivo')
-  ok(html.indexOf('tray-panel-controles') < html.indexOf('vt-notas-kit'), 'están DENTRO del panel, no sueltos en el cuerpo')
+  {
+    const vistaI = html.indexOf('class="tray-panel tray-panel-vista"')
+    const crearI = html.indexOf('class="notas-crear-reporte')
+    const comI = html.indexOf('class="tray-panel tray-panel-comentarios"')
+    ok(vistaI >= 0 && vistaI < crearI && crearI < comI && comI < html.indexOf('class="notas-hilo-pi"'), '«Crear reporte» está DENTRO del tab Vista y el hilo DENTRO del tab Comentarios, no sueltos en el cuerpo')
+  }
   ok(!/<tr[^>]*data-nkey/.test(html), 'las filas no llevan llave de negocio: no hay comentario por registro')
 }
 
@@ -271,7 +276,7 @@ console.log('\n9 · Forma del congelado y persistencia')
   ) as { drills?: unknown[] }
   ok(!tbodyCong.includes('data-href'), 'ninguna fila del congelado lleva destino de drill')
   ok(!payloadCong.drills || payloadCong.drills.length === 0, 'el payload del congelado va sin drills (es documento, no vista)')
-  ok(!vista.includes('notas-crear-reporte') && !vista.includes('notas-comentar-pi'), 'y sin la bandeja viva')
+  ok(!vista.includes('notas-crear-reporte') && !vista.includes('id="vergis-tt-comentarios"'), 'y sin la bandeja viva')
   ok(existsSync(DB), 'el store persistió a disco')
   // Handle de INSPECCIÓN (`mode: 'read'`), no un segundo escritor: el store de arriba sigue vivo.
   const store2 = await SqliteNotasStore.open(DB, { mode: 'read' })

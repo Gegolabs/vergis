@@ -1361,7 +1361,7 @@ function vtBootstrap(root){
   function colLabel(field){ var c=cols.filter(function(x){return x.field===field;})[0]; return c?(c.label||c.field):field; }
 
   // ---- KIT de afordancias en la BANDEJA COMÚN (.tray-sections): buscar, agrupar (multinivel),
-  //      descargar, limpiar. El contador de filas YA NO vive aquí: es pie de la CARA (footEl). El kit
+  //      limpiar (el CSV vive en el tab Vista, CAP-238). El contador de filas YA NO vive aquí: es pie de la CARA (footEl). El kit
   //      se marca (.vt-kit + label + nº filas) para que el coordinador imponga UN kit por página
   //      (con selector de objetivo si hay ≥2 tablas interactivas) — TX-11 WP4·2. ----
   var gs=null, levelsEl=null, addSel=null, groupActions=null;
@@ -1381,8 +1381,6 @@ function vtBootstrap(root){
         '<select class="vt-group-add"></select>' +
         '<div class="vt-group-actions"><button type="button" class="vt-expand-all">Expandir todo</button><button type="button" class="vt-collapse-all">Colapsar todo</button></div></div>'
       ) : '') +
-      '<div class="vt-ctl-grp"><div class="faceta-title">Descargar</div>' +
-      '<button type="button" class="vt-export" title="Exporta las filas visibles (con los filtros aplicados) a CSV, abrible en Excel">Descargar CSV (vista actual)</button></div>' +
       '<div class="vt-ctl-grp"><button type="button" class="vt-clear-all">Limpiar todo</button></div>';
     trayWrap.appendChild(sec);
     gs=sec.querySelector('.vt-global-search');
@@ -1395,8 +1393,9 @@ function vtBootstrap(root){
     // columnas visibles. Las NOTAS jamás viajan en el export. La regla de celda y el armado viven
     // en las puras vtCsvCell/vtCsv/vtCsvName (una sola fuente, testeada, compartida con el CSV de
     // delivery): acá solo el envoltorio — BOM UTF-8 + Blob + download. Sin dependencias.
-    var expBtn = sec.querySelector('.vt-export');
-    if(expBtn) expBtn.addEventListener('click', function(){
+    // CAP-238 · El botón vive en el tab Vista («Sacar una copia»), no en el kit: el kit solo guarda la
+    // exportación de SU tabla y el coordinador de abajo la dispara para la tabla elegida en Controles.
+    sec.__vtExport = function(){
       var rc = renderCols();
       var view = vtApply(rows, state);
       // «Filtrado» = el CONJUNTO de filas se redujo (búsqueda global, faceta o búsqueda por
@@ -1412,7 +1411,7 @@ function vtBootstrap(root){
       a.download = vtCsvName(document.title, kitLabel, new Date().toISOString().slice(0,10), filtered);
       document.body.appendChild(a); a.click();
       setTimeout(function(){ window.URL.revokeObjectURL(a.href); a.remove(); }, 500);
-    });
+    };
     if(addSel){
       addSel.addEventListener('change', function(){ if(!addSel.value) return; state.groupLevels.push(addSel.value); state.collapsed={}; renderGroupUI(); render(); });
       levelsEl.addEventListener('click', function(e){ var rm=e.target.closest('.vt-gl-rm'); if(!rm) return; var f=rm.getAttribute('data-field'); state.groupLevels=state.groupLevels.filter(function(x){return x!==f;}); state.collapsed={}; renderGroupUI(); render(); });
@@ -1749,17 +1748,28 @@ Array.prototype.forEach.call(document.querySelectorAll('.vtable'), vtBootstrap);
 // ---- Kit ÚNICO en la bandeja (TX-11 WP4·2): con 1 tabla interactiva, su kit va tal cual. Con ≥2
 //      (raro tras la heurística display), un solo kit visible + selector de objetivo (default = la de
 //      más filas) — jamás kits apilados. Cada tabla ya cableó su propio kit; aquí solo se impone la
-//      visibilidad y el conmutador. ----
+//      visibilidad y el conmutador.
+//      CAP-238 · …y el botón CSV del tab Vista exporta la tabla del kit visible: con varias tablas lo
+//      dice («CSV de <tabla>»), y cambia con el selector. ----
 (function(){
   var tray=document.querySelector('.tray-sections'); if(!tray) return;
   var kits=Array.prototype.slice.call(tray.querySelectorAll('.vt-kit'));
-  if(kits.length<2) return;
+  if(!kits.length) return;
+  var csv=document.querySelector('.tray .tray-csvbtn');
+  var cur=0;
+  function rotular(){
+    if(!csv) return;
+    csv.disabled=!kits[cur].__vtExport;
+    csv.textContent = kits.length>1 ? 'CSV de '+(kits[cur].getAttribute('data-kit-label')||'la tabla') : 'CSV';
+  }
+  if(csv) csv.addEventListener('click', function(){ var k=kits[cur]; if(k && k.__vtExport) k.__vtExport(); });
+  if(kits.length<2){ rotular(); return; }
   var def=0; for(var i=1;i<kits.length;i++){ if((+kits[i].getAttribute('data-kit-rows'))>(+kits[def].getAttribute('data-kit-rows'))) def=i; }
   var bar=document.createElement('div'); bar.className='faceta vt-kit-target';
   bar.innerHTML='<div class="faceta-title">Tabla</div><select class="vt-kit-target-sel" aria-label="Tabla objetivo del panel">'+kits.map(function(k,i){return '<option value="'+i+'">'+vtEsc(k.getAttribute('data-kit-label'))+'</option>';}).join('')+'</select>';
   tray.insertBefore(bar, tray.firstChild);
   var sel=bar.querySelector('select');
-  function show(i){ for(var j=0;j<kits.length;j++){ kits[j].style.display=(j===i)?'':'none'; } sel.value=String(i); }
+  function show(i){ for(var j=0;j<kits.length;j++){ kits[j].style.display=(j===i)?'':'none'; } sel.value=String(i); cur=i; rotular(); }
   sel.addEventListener('change', function(){ show(+sel.value); });
   show(def);
 })();

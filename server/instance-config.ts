@@ -41,6 +41,7 @@ import { countMenuLinks, parseMenuConfig, type MenuConfig, type MenuSection } fr
 import { parseStaticConfig, type StaticCollection, type StaticConfig } from './static-config'
 import { parseWritersConfig, type WriterDecl, type WritersConfig } from './writers-config'
 import { parseSemanticaConfig, type SemanticaConfig } from './semantica-config'
+import { parseBrandConfig, type BrandConfig } from './brand-config'
 
 /**
  * Una plantilla de job declarada por la instancia, con el contenido CRUDO de sus partes ya leído del
@@ -127,6 +128,12 @@ export interface InstanceConfig {
   semantica: SemanticaConfig
   /** Avisos de lo que se omitió de `VERGIS_SEMANTICA`. Arreglo vivo, mismo criterio. */
   semanticaWarnings: string[]
+  /**
+   * Marca de la instancia (`VERGIS_BRAND`, CAP-238): las dos marcas de la barra superior. Sin el env:
+   * `undefined` ⇒ la plataforma cae a `VERGIS_INDEX_TITLE`/`VERGIS_INDEX_LOGO` y no hay marca de
+   * organización. El serving resuelve los logos (`resolveBrand`) y guarda la marca efectiva viva.
+   */
+  brand?: BrandConfig
   /** URL pública de la instancia, normalizada sin slash final. Exigida si hay destinos de aviso. */
   publicUrl: string
   /** Línea de conteos para el log de arranque; SOLO las configs con env definido. */
@@ -199,7 +206,7 @@ function loadJobTemplates(env: EnvLike, readFile: ReadFile): LoadedJobTemplate[]
  * es imposible por construcción, que es el riesgo real de tener dos caminos de carga.
  */
 export interface InstanceSlice<T> {
-  env: 'VERGIS_NOTIFY' | 'VERGIS_PI_OWNERS' | 'VERGIS_SOURCES' | 'VERGIS_MENU' | 'VERGIS_STATIC' | 'VERGIS_WRITERS' | 'VERGIS_SEMANTICA'
+  env: 'VERGIS_NOTIFY' | 'VERGIS_PI_OWNERS' | 'VERGIS_SOURCES' | 'VERGIS_MENU' | 'VERGIS_STATIC' | 'VERGIS_WRITERS' | 'VERGIS_SEMANTICA' | 'VERGIS_BRAND'
   parse: (doc: unknown) => T
 }
 
@@ -221,6 +228,7 @@ export const RELOADABLE_SLICES: {
   static: InstanceSlice<StaticConfig>
   writers: InstanceSlice<WritersConfig>
   semantica: InstanceSlice<SemanticaConfig>
+  brand: InstanceSlice<BrandConfig>
 } = {
   notify: { env: 'VERGIS_NOTIFY', parse: parseNotifyConfig },
   piOwners: { env: 'VERGIS_PI_OWNERS', parse: parsePiOwnersConfig },
@@ -236,6 +244,10 @@ export const RELOADABLE_SLICES: {
   // proceso: es texto, y el catálogo se regenera bajo demanda.
   writers: { env: 'VERGIS_WRITERS', parse: parseWritersConfig },
   semantica: { env: 'VERGIS_SEMANTICA', parse: parseSemanticaConfig },
+  // La marca de la instancia (CAP-238) entra por la MISMA puerta: parser puro y un consumidor —la barra
+  // superior— que lee la marca viva en cada request. Declarar la URL de la organización cuando exista
+  // no puede exigir recrear el proceso.
+  brand: { env: 'VERGIS_BRAND', parse: parseBrandConfig },
 }
 
 /**
@@ -270,6 +282,7 @@ export function loadInstanceConfig(env: EnvLike, readFile: ReadFile = defaultRea
   const estaticos = loadSlice(env, RELOADABLE_SLICES.static, readFile)
   const escritores = loadSlice(env, RELOADABLE_SLICES.writers, readFile)
   const semantica = loadSlice(env, RELOADABLE_SLICES.semantica, readFile)
+  const brand = loadSlice(env, RELOADABLE_SLICES.brand, readFile)
 
   // Los avisos llevan enlaces ABSOLUTOS a la vista de detalle (issue #100): sin URL pública, un
   // destino declarado produciría avisos sin dónde mirar. Se rompe el arranque —donde el operador está
@@ -297,6 +310,7 @@ export function loadInstanceConfig(env: EnvLike, readFile: ReadFile = defaultRea
   if (estaticos) partes.push(`static ${estaticos.collections.length} colección(es)`)
   if (escritores) partes.push(`writers ${escritores.writers.length} escritor(es)`)
   if (semantica) partes.push(`semantica ${semantica.conexiones.length} conexión(es) declarada(s)`)
+  if (brand) partes.push(`brand ${[brand.plataforma ? 'plataforma' : '', brand.organizacion ? 'organización' : ''].filter(Boolean).join(' + ')}`)
 
   return {
     entities: entities ?? [],
@@ -316,6 +330,7 @@ export function loadInstanceConfig(env: EnvLike, readFile: ReadFile = defaultRea
     writersWarnings: escritores?.warnings ?? [],
     semantica: semantica ?? { conexiones: [], warnings: [] },
     semanticaWarnings: semantica?.warnings ?? [],
+    ...(brand ? { brand } : {}),
     publicUrl,
     summary: partes.join(' · '),
   }
