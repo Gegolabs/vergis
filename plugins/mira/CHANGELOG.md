@@ -4,6 +4,10 @@ El plugin tiene **la versión del Producto** (lockstep: `plugin.json` sigue a `p
 marketplace lo fija al tag `vX.Y.Z`). Lo que el operador consume de cada versión está en el
 `CHANGELOG.md` de la raíz del repo; este archivo registra lo que es **del plugin**.
 
+## 0.54.2 — 2026-12-08
+
+Sin cambios propios del plugin: sube en lockstep con el Producto.
+
 ## 0.54.1 — 2026-12-02
 
 Sin cambios propios del plugin: sube en lockstep con el Producto.
