@@ -6,13 +6,15 @@
     "docker:pinDigests"
   ],
   "minimumReleaseAge": "14 days",
+  "gitAuthor": "Renovate Bot <29139614+renovate[bot]@users.noreply.github.com>",
   "description": [
     "Cooldown de supply chain: ninguna versión se adopta con menos de 14 días publicada (los compromisos de paquetes npm se detectan típicamente en horas/días). Las alertas de vulnerabilidad sí pueden saltarse el cooldown (osvVulnerabilityAlerts).",
     "`constraints.npm` fija el npm con que Renovate regenera el lockfile, y es LA CURA del defecto que hacía nacer en rojo todos sus PRs: su lockfile traía 156 referencias `@esbuild/` contra las 234 de `main`, y `npm ci` —que exige correspondencia exacta árbol↔lock— abortaba. AISLADO el 2026-08-13 con control limpio (mismo árbol, mismo comando, misma imagen, misma plataforma; solo cambia el npm): **npm 10.9.8 ⇒ 234 · npm 12.0.2 ⇒ 156**. npm 12 poda las optional deps de otras plataformas; 10.9.8 no.",
     "Por qué el `>=10` anterior NO servía y se dio por «refutado» durante días: `>=10` PERMITE npm 12, que es justo la versión que rompe. El constraint era correcto en intención y estaba mal expresado — Renovate instalaba `npm 12.0.2` (visible en el log de la corrida 31719085575: `install-tool npm 12.0.2`), y ninguna medición local lo reprodujo porque todas se hicieron con el npm del repo, 10.9.8.",
     "El `postUpgradeTasks` que compensaba esto se RETIRÓ al curar la causa. Corría de verdad (`Executed post-upgrade task`, corrida 31719085575) pero era inútil: Renovate lo ejecutaba con el mismo npm 12 que producía el defecto, así que regeneraba 156 otra vez. Con la causa curada, una compensación que enmascara es deuda, no red de seguridad.",
     "Los comentarios van ACÁ, en `description`, que es clave válida del esquema y acepta un array. Una clave inventada (p. ej. `_comentario_x`) invalida el archivo entero y Renovate DETIENE todos los PRs hasta que se corrija — ocurrió el 2026-08-11 (issue #170) y dejó sin efecto el propio flag que el comentario documentaba.",
-    "El `renovate-config-validator` verifica FORMA, no SEMÁNTICA: acepta valores que la corrida rechaza (p. ej. rangos en `installTools`, «tool version not supported»). Correrlo antes de commitear es obligatorio —atajó dos errores el 2026-08-12— pero pasarlo NO es prueba de que la corrida sobreviva."
+    "El `renovate-config-validator` verifica FORMA, no SEMÁNTICA: acepta valores que la corrida rechaza (p. ej. rangos en `installTools`, «tool version not supported»). Correrlo antes de commitear es obligatorio —atajó dos errores el 2026-08-12— pero pasarlo NO es prueba de que la corrida sobreviva.",
+    "`gitAuthor` fija la identidad con que Renovate firma sus commits. Sin ella, Renovate self-hosted toma el nombre y el correo de la cuenta dueña de `RENOVATE_TOKEN`, y así entró un correo personal como autor en el historial de un repositorio público. Se usa la dirección noreply del bot de Renovate: no es de ninguna persona y GitHub no la expone como contacto."
   ],
   "osvVulnerabilityAlerts": true,
   "constraints": {
