@@ -24,8 +24,9 @@
 
 | 018 | `work/018-generador-datadoc/` — directorio · diseño (Fable) del generador del Datadoc en el nodo: la unidad de medición es la conexión (`database_ref`) y no el dominio, dos slices nuevos de instancia (`VERGIS_WRITERS`, `VERGIS_SEMANTICA`), caché del modelo medido en disco con sello por conexión, y la salida servida por el mismo `resolveStatic` de CAP-195. Los conteos de filas solo sobre tablas no gobernadas o abiertas | 2026-09-21 | 018 | issue #304 · continúa #319/CAP-195 · instancia R.O.B.L.E. (`gen-datadoc.mjs`) |
 | 019 | `work/019-consola-sql/` — directorio · diseño (Fable) de la Consola SQL: NO ejecuta bajo el SP de serving (es Admin de los workspaces y su prelude no usa `@read_only` ⇒ bypass por dos vías), sino bajo un principal de consola `Viewer` por Conector con los claims del ingeniero y `@read_only = 1` en conexión dedicada. Gate binario fail-closed por Conector, auditoría hash-encadenada, y un mecanismo bloqueante sin medir en Fabric (que `@read_only` se honre) | 2026-09-21 | 019 | issue #306 · reabre la decisión de #61 (XLSX) |
+| 022 | `work/022-acceso-de-agentes/` — directorio · diseño (Opus, para refrendo) del acceso de un agente a Mira sin suplantar a nadie ante el proxy: identidad de servicio nativa de Vergis (`servicio:<agente>`, token `vgs_` por el borde, solo lectura, alcance por PI, vencimiento, revocación y registro de accesos encadenado), la migración de `smoke`/`contract`/`marks` y los instrumentos que prueban que nadie vuelve a forjar `x-forwarded-email`. Evalúa una cuenta de prueba del cliente como paso 1 y la descarta como acceso diario | 2026-11-16 | 022 | `server/identity.ts` · gate A10 · `plugins/vergis/lib/{smoke,contract,marks}.mjs` |
 
-Próximo disponible: 020
+Próximo disponible: 023 (el 020 lo usa la rama en vuelo `docs/392-ciclo-de-vida-pi`)
 
 ---
 
