@@ -36,7 +36,7 @@ services:
 
   # El borde que conmuta y espera — el SUJETO de la medición.
   caddy:
-    image: caddy:2@sha256:0c994536bddb66445885237f1a5dcc1916bccea922661c76b4e9fc24061f9b52
+    image: caddy:2@sha256:4e2425f6009577e7c651010f16679c28f7d12df3e7b1914f941a7a3370746b3c
     container_name: benchv14-caddy
     depends_on:
       clickhouse: { condition: service_healthy }
@@ -57,7 +57,7 @@ services:
 
   # EL INSTRUMENTO. Se levanta cuando el banco ya está estable y sobrevive al acto entero.
   poller:
-    image: node:22-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c
+    image: node:22-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
     container_name: benchv14-poller
     profiles: ["medicion"]
     depends_on: [caddy]
@@ -77,7 +77,7 @@ services:
 
   # El loop de mutaciones (V13 de work/210 §10, 1/s) — hermano del poller, tampoco lo recrea el acto.
   mutador:
-    image: node:22-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c
+    image: node:22-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
     container_name: benchv14-mutador
     profiles: ["medicion"]
     depends_on: [caddy]
