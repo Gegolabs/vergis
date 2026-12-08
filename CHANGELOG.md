@@ -63,6 +63,19 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+## 0.54.2 — 2026-12-08
+
+El mismo Producto que 0.54.1, construido desde el historial del repositorio reescrito el 2026-12-08. Ninguna línea de código cambia.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.54.1 no exige restaurar nada.
+2. **Por qué existe:** el historial de git se reescribió y los tags se movieron a commits nuevos (`v0.54.1` es hoy `0c078388`). Las imágenes publicadas hasta 0.54.1 declaran en `org.opencontainers.image.revision` un commit que este repositorio ya no tiene, y su `/app/CHANGELOG.md` trae texto que el historial reescrito ya no tiene. 0.54.2 es la primera imagen cuyo commit de origen existe en el repositorio y cuyo CHANGELOG es el del historial reescrito.
+3. **La herramienta de anillos** es la de 0.54.2 (`vergis-ops exec rollout tool 0.54.2`), como siempre; no cambió desde 0.54.0.
+4. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** la imagen se mide desde fuera (sus capas); ninguna instancia la corre todavía.
+
 ## 0.54.1 — 2026-12-02
 
 El CSV que se baja desde una tabla se abre bien en un Excel con coma decimal: los números ya no salen con punto.
