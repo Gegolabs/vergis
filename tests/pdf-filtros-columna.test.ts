@@ -32,10 +32,19 @@ async function papel(piece: ResolvedNode, tf?: unknown): Promise<string> {
   const out = (await renderHtmlPiece.execute({ piece, title: 'X', theme: 'roble', print: true, tableFilters }, { agent: 'test' })) as { html: string }
   return out.html
 }
-/** Ids de las filas del primer tbody. */
+/** Ids (texto numérico de la primera celda) de las filas del n-ésimo tbody. Sin regex sobre el HTML:
+ *  split e indexOf, lineales en el largo del documento. */
 const ids = (html: string, n = 0): string[] => {
-  const tb = [...html.matchAll(/<tbody>([\s\S]*?)<\/tbody>/g)][n]?.[1] ?? ''
-  return [...tb.matchAll(/<tr[^>]*>\s*<td[^>]*>(\d+)</g)].map((m) => m[1]!)
+  const tb = html.split('<tbody>')[n + 1]?.split('</tbody>')[0] ?? ''
+  const out: string[] = []
+  for (const tr of tb.split('<tr').slice(1)) {
+    const td = tr.indexOf('<td')
+    if (td < 0) continue
+    const desde = tr.indexOf('>', td) + 1
+    const texto = tr.slice(desde, tr.indexOf('<', desde)).trim()
+    if (/^\d+$/.test(texto)) out.push(texto)
+  }
+  return out
 }
 const tf = (o: unknown) => JSON.stringify(o)
 const vacio = { facets: {}, numFilters: {}, dateFilters: {}, colSearch: {}, globalSearch: '' }
