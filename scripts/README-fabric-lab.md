@@ -60,6 +60,23 @@ export FAB_SP_TOKEN=$(curl -s -X POST \
 Sin él, P5 **no se salta en verde**: declara que la pregunta quedó sin responder. Medir `UNMASK` con
 la cuenta propia no contesta nada — un admin humano siempre lo tiene.
 
+## El inicio de sesión de producción: `fab:sp-login`
+
+`fab:proof` entra con `FAB_TOKEN`, un token emitido por fuera (`azure-active-directory-access-token`).
+Producción, en `auth: secret`, entra de otra forma: tedious pide el token con `@azure/identity` sobre
+`@azure/msal-node` (`azure-active-directory-service-principal-secret`) y abre TLS con `encrypt: true` y
+`trustServerCertificate: false`. Un cambio en el driver, en esas librerías o en TLS **solo se mide con
+`fab:sp-login`**, que usa el mismo código de producción (`createExecuteSqlDwh`, `createConsolaSql`):
+
+```bash
+FAB_SERVER=… FAB_DATABASE=vergislab FAB_SP_TENANT=… FAB_SP_CLIENT_ID=… FAB_SP_SECRET=… npm run fab:sp-login
+```
+
+Mide L1 (conexión + `DATE`, `DATETIME2`, `DECIMAL` leídos y comparados), L2 (con el secreto alterado no
+conecta), L3 (un `AbortSignal` cancela y el pool sigue sirviendo) y L4 (la consola corta por filas y por
+tiempo). Tres estados y los mismos códigos de salida que `fab:proof`. **Se corre en la misma ventana que
+`fab:proof` cada vez que cambie `mssql`, `tedious`, `@azure/identity` o `@azure/msal-node`.**
+
 ## ¿Cada cuánto se corre? — la cadencia, declarada
 
 **Al cortar cada versión, ANTES de empujar el tag.** Ésa es la cadencia y no hay otra.
