@@ -10,6 +10,8 @@ export interface NavQuery {
   flt?: Record<string, string | string[]>
   /** #422 · la query de la vista de origen de un drill (cadena de regreso). */
   from?: string
+  /** Filtros de columna de las tablas, tal como los serializa el runtime (`?tf=`, JSON sin sanear). Solo el PDF los usa. */
+  tf?: string
 }
 
 /** Extrae page/ctx de la URL. El `ctx` se bindea como parámetro (injection-safe) aguas abajo.
@@ -30,5 +32,6 @@ export function navFromUrl(rawUrl: string): NavQuery {
     ctx: Object.keys(ctx).length ? ctx : undefined,
     flt: Object.keys(flt).length ? flt : undefined,
     from: u.searchParams.get('from') ?? undefined,
+    tf: u.searchParams.get('tf') ?? undefined,
   }
 }
