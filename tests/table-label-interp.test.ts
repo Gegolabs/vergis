@@ -5,10 +5,12 @@
 // (con la 24 elegida: W25 … W36 y +W36). Hasta aquí el rótulo era un literal fijo del spec.
 //
 // Cada caso de «interpola» falla contra `main`: allí el rótulo viaja con las llaves crudas.
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
+import { runSpec } from '@vergis/cli'
 import { renderHtmlPiece, type ResolvedNode } from '@vergis/capabilities'
 import type { ResolvedNode as ComposedNode } from '@vergis/mira'
 import { composePiece, parseSpec, validateSpec } from '@vergis/mira'
@@ -60,6 +62,115 @@ describe('compose · el rótulo se interpola por request', () => {
     const node = structuredClone(TABLA)
     compose([{ l01: 'W25', l12: 'W36' }], SPEC_ROWS, node)
     expect(node.table.columns[1].label).toBe('{{data.rotulos.l01}}')
+  })
+})
+
+describe('tabla semanal · cada día con su fecha (receta del catálogo §4·sexies)', () => {
+  const SEMANAL = {
+    table: {
+      data: 'data.plan',
+      columns: [
+        { field: 'persona', label: 'Persona' },
+        { field: 'lun', label: 'lunes {{data.dias.lun}}' },
+        { field: 'mar', label: 'martes {{data.dias.mar}}' },
+        { field: 'vie', label: 'viernes {{data.dias.vie}}' },
+      ],
+    },
+  }
+  const SPEC = { data: { plan: {}, dias: { shape: { type: 'single_row' } } } } as never
+  const semana = (dias: Record<string, unknown>) =>
+    composePiece(SEMANAL, { plan: { rows: [{ persona: 'A', lun: 1, mar: 1, vie: 1 }] }, dias: { rows: [dias] } } as never, SPEC)
+
+  it('un texto fijo + el día del dataset: «lunes 7», y otra semana ⇒ otras fechas', () => {
+    expect(labels(semana({ lun: 7, mar: 8, vie: 11 }))).toEqual(['Persona', 'lunes 7', 'martes 8', 'viernes 11'])
+    expect(labels(semana({ lun: 14, mar: 15, vie: 18 }))).toEqual(['Persona', 'lunes 14', 'martes 15', 'viernes 18'])
+  })
+
+  it('una fecha devuelta como DATE sale ISO completa: el día se pide a la consulta como número o texto', () => {
+    const d = (iso: string) => new Date(`${iso}T00:00:00Z`)
+    expect(labels(semana({ lun: d('2026-12-07'), mar: d('2026-12-08'), vie: d('2026-12-11') }))).toEqual([
+      'Persona',
+      'lunes 2026-12-07',
+      'martes 2026-12-08',
+      'viernes 2026-12-11',
+    ])
+  })
+
+  it('un día sin valor cae al texto sin llaves, nunca a {{…}} crudo', () => {
+    expect(labels(semana({ lun: 7 }))).toEqual(['Persona', 'lunes 7', 'martes', 'viernes'])
+  })
+})
+
+/** Texto visible de cada <th> del documento. Sin regex sobre el HTML: split e indexOf, y las etiquetas
+ *  internas se saltan carácter a carácter. `<thead` también empieza por `<th`, así que se descarta. */
+function textosTh(html: string): string[] {
+  const out: string[] = []
+  for (const seg of html.split('<th').slice(1)) {
+    if (seg[0] !== '>' && seg[0] !== ' ') continue
+    const cuerpo = seg.slice(seg.indexOf('>') + 1, seg.indexOf('</th>'))
+    let texto = ''
+    let enEtiqueta = false
+    for (const ch of cuerpo) {
+      if (ch === '<') enEtiqueta = true
+      else if (ch === '>') enEtiqueta = false
+      else if (!enEtiqueta) texto += ch
+    }
+    out.push(texto.trim())
+  }
+  return out
+}
+
+describe('tabla semanal · el dataset del rótulo sin filas, de punta a punta (por qué la receta usa rows)', () => {
+  const spec = (shape: string, filas: string) => `
+mira_version: "1.0"
+identity: { id: semanal, display_name: "Semanal", classification: public }
+piece:
+  layout: rows
+  elements:
+    - table:
+        data: data.plan
+        columns:
+          - { field: persona, label: "Persona" }
+          - { field: lun, label: "lunes {{data.dias.lun}}" }
+data:
+  plan:
+    capability: static-data
+    params: { rows: [ { persona: A, lun: 1 }, { persona: B, lun: 2 } ] }
+    shape: { type: rows, fields: { persona: string, lun: integer } }
+  dias:
+    capability: static-data
+    params: { rows: ${filas} }
+    shape: { type: ${shape}, fields: { lun: integer } }
+quality:
+  freshness: { max_age: PT0S, source_watermark: ignore }
+  refresh: { mode: on-demand }
+  degradation: { on_capability_fail: agentic_fallback }
+delivery:
+  render: [ { format: html, target: web } ]
+`
+  async function correr(shape: string, filas: string) {
+    const dir = mkdtempSync(join(tmpdir(), 'semanal-'))
+    const path = join(dir, 'semanal.yaml')
+    writeFileSync(path, spec(shape, filas))
+    const out = (await runSpec({ specPath: path, baseDir: dir, logPath: join(dir, 'log.jsonl') })) as { ok: boolean; html?: string }
+    const th = textosTh(String(out.html ?? ''))
+    return { ok: out.ok, th }
+  }
+
+  it('con filas, single_row y rows dan el mismo rótulo', async () => {
+    for (const shape of ['single_row', 'rows']) {
+      const r = await correr(shape, '[ { lun: 21 } ]')
+      expect(r.ok).toBe(true)
+      expect(r.th).toContain('lunes 21')
+    }
+  })
+
+  it('sin filas: single_row tumba la vista; rows la sirve con el rótulo sin llaves', async () => {
+    expect((await correr('single_row', '[]')).ok).toBe(false)
+    const r = await correr('rows', '[]')
+    expect(r.ok).toBe(true)
+    expect(r.th).toContain('lunes')
+    expect(r.th.join(' ')).not.toContain('{{')
   })
 })
 

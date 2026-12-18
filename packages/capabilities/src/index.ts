@@ -37,6 +37,8 @@ export { TABLE_SSR_MAX_ROWS, TABLE_PRINT_MAX_ROWS, magnitudeColumns } from './re
 export { ESCALONES_PAPEL, PAPEL_ANCHO_UTIL_PX, planPapel, partirColumnas, largosMinimos, anchosColumnas, esColumnaFecha } from './papel-tabla'
 export type { PlanPapel, EscalonPapel, ColumnaPapel } from './papel-tabla'
 export { MAGNITUDE_CSS } from './piece-css'
+export { parseTableFilters, tableFilterActive } from './table-filters'
+export type { TableFilters, TableFilterState } from './table-filters'
 export { renderCsvPiece } from './render-csv-piece'
 export type { ResolvedNode, TableColumn, TableGroupDecl, ChartSort, FilterResolved, PagesNav, ReporteDocumento } from './piece-types'
 export { renderNotasCrearReporte, renderNotasComentariosPanel, renderNotasBadge, llaveCanonicaDeFila, NOTAS_CSS, NOTAS_RUNTIME_SOURCE } from './notas-render'

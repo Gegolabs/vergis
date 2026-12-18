@@ -5,7 +5,7 @@
 import { escapeHtml } from './markdown'
 import { ctxQuery, formatValue } from './piece-util'
 import { llaveCanonicaDeFila, type TablaAncla } from './notas-render'
-import { vtNegCls, vtToneCls, vtTotals } from './table-runtime'
+import { vtApply, vtNegCls, vtToneCls, vtTotals } from './table-runtime'
 import type { ResolvedNode, RenderOpts, Drill, CarryCtx, TableColumn } from './piece-types'
 import { esColumnaFecha, planPapel, type PlanPapel } from './papel-tabla'
 
@@ -23,7 +23,25 @@ export function renderTable(node: ResolvedNode, opts: RenderOpts): string {
   const fltQ = opts.fltQ ?? ''
   const stateKey = opts.stateKey
   const cols = node.columnsSpec ?? []
-  const rows = node.rows ?? []
+  let rows = node.rows ?? []
+  // PAPEL: los filtros de columna que el usuario tenía en pantalla. La posición cuenta SOLO las tablas
+  // que en pantalla son interactivas (las mismas que el runtime numera como `.vtable`).
+  let filtroPapel = ''
+  if (opts.print && !(node.interactive === false || (node.interactive !== true && rows.length === 1))) {
+    const seq = opts.printTableSeq ?? 0
+    opts.printTableSeq = seq + 1
+    const f = opts.tableFilters?.[String(seq)]
+    if (f) {
+      const total = rows.length
+      rows = vtApply(rows, {
+        ...f,
+        sort: { field: '', dir: 'asc' },
+        groupBy: '',
+        searchCols: cols.filter((c) => c.searchable !== false).map((c) => c.field),
+      })
+      filtroPapel = `<p class="vt-papel-nota">Tabla filtrada: ${rows.length} de ${total} filas, con los filtros que tenía el usuario al descargar.</p>`
+    }
+  }
   const drills = opts.print ? [] : (node.drills ?? [])
   const ranges = colorscaleRanges(cols, rows)
   // #210 · La señal la marca quien emite la feature: si ninguna columna resultó rampeable, no hay
@@ -34,7 +52,7 @@ export function renderTable(node: ResolvedNode, opts: RenderOpts): string {
   if (cols.some((c) => c.total)) opts.signals.tableTotals = true
   // #441 · ídem para los tonos: su CSS y el runtime que los conoce solo van si alguna columna los declaró.
   if (cols.some((c) => c.tones)) opts.signals.tableTones = true
-  const titleHtml = node.title ? `<h3>${escapeHtml(node.title)}</h3>` : ''
+  const titleHtml = (node.title ? `<h3>${escapeHtml(node.title)}</h3>` : '') + filtroPapel
 
   // PRINT (D5): SIEMPRE estática y COMPLETA — el tope SSR de 500 es un contrato con el runtime JS, que
   // en un motor de print no corre; respetarlo entregaría un PDF mutilado. Sin drills (una columna de

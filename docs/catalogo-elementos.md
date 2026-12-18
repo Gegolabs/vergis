@@ -444,6 +444,34 @@ data:
   demás, y uno no declarado en `data:` rechaza la spec (`dangling-data-reference`).
 - El rótulo interpolado es el que llevan la cabecera, el filtro de columna, la agrupación y el CSV.
 
+**Receta · tabla semanal con la fecha de cada día.** El texto fijo y el valor conviven en el mismo
+`label`, y el dataset del rótulo calcula las fechas desde el `ctx` (el control de semana) con la
+aritmética de fechas del motor, no la plantilla:
+
+```yaml
+- table:
+    data: data.plan
+    columns:
+      - { field: persona, label: "Persona" }
+      - { field: lun, label: "lunes {{data.dias.lun}}" }   # lunes 7
+      - { field: mar, label: "martes {{data.dias.mar}}" }  # martes 8
+data:
+  dias:
+    capability: fabric-warehouse
+    params: { sql: "SELECT DAY(:ctx.semana) AS lun, DAY(DATEADD(day, 1, :ctx.semana)) AS mar" }
+    shape: { type: rows, fields: { lun: integer, mar: integer } }
+```
+
+- **El dataset del rótulo, con `shape: rows`.** El rótulo toma la primera fila con cualquiera de las dos
+  formas, pero difieren cuando la consulta no devuelve filas: con `single_row` la vista entera falla
+  (`mira/quality` · `shape-empty`); con `rows` el rótulo cae al texto sin llaves (`lunes`) y la tabla se
+  sirve igual.
+
+- Pide el **día como número o texto** en la consulta: una columna `DATE` se interpola entera, en ISO
+  (`2026-12-07`), porque el rótulo no formatea.
+- La plantilla **no** hace aritmética de fechas ni lee `{{ctx.…}}` directo: lo que se calcula, se
+  calcula en el dataset.
+
 ## 4·septies · Negativos en rojo — convención de plataforma, con salida por columna
 
 **Toda cifra cuyo valor mostrado es negativo se pinta de rojo**, sin que el spec lo pida: en las celdas

@@ -3,6 +3,7 @@
 // (render-table, …) sin crear ciclo de imports. Aquí no vive lógica, solo el contrato del árbol
 // resuelto (ResolvedNode) y las opciones/señales del render.
 import type { TopbarParams } from './topbar'
+import type { TableFilters } from './table-filters'
 import type { DashboardMeta, ThemeTokens } from './themes'
 import type { NotasRenderContext, TablaAncla } from './notas-render'
 
@@ -137,6 +138,11 @@ export interface RenderParams {
    * previas) ⇒ la cabecera del theme de siempre. En papel se ignora.
    */
   topbar?: TopbarParams
+  /**
+   * Filtros de COLUMNA de las tablas interactivas (clave = posición de la tabla en el documento) que el
+   * papel debe respetar: solo los trae el PDF (`?tf=`). Ausente ⇒ las tablas salen completas, como siempre.
+   */
+  tableFilters?: TableFilters
   /**
    * CAP-239 · MODO REPORTE: el árbol es un reporte congelado y la página es su vista de trabajo (o, con
    * `print`, su PDF). Lo manda la vista de `/reportes/<id>`; ausente ⇒ el render de siempre, byte a byte.
@@ -341,6 +347,10 @@ export interface RenderOpts {
   /** Modo PRINT (issue #65 · D5): las tablas se rinden estáticas y COMPLETAS (sin runtime, sin
    *  scroll-wrapper, sin payload JSON, sin drills) hasta `TABLE_PRINT_MAX_ROWS`. */
   print?: boolean
+  /** Papel: filtros de columna por posición de tabla interactiva (ver `RenderParams.tableFilters`). */
+  tableFilters?: TableFilters
+  /** Papel: contador de tablas interactivas ya vistas (la posición que casa con `tableFilters`). Lo lleva el render. */
+  printTableSeq?: number
   /** Contexto a preservar en los hrefs de drill (p.ej. la semana del control de cabecera). */
   carry: CarryCtx
   /** Señales que el render acumula para decidir qué CSS/runtime inyectar arriba. Evita re-inspeccionar

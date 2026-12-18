@@ -109,6 +109,8 @@ export interface RunOptions {
    * La pone el serving SOLO para la página viva de un PI; ausente ⇒ la cabecera del theme de siempre.
    */
   topbar?: unknown
+  /** Filtros de columna que el PDF respeta (`?tf=` ya saneado). Solo con `print`. */
+  tableFilters?: unknown
 }
 
 export interface RunOutcome {
@@ -193,6 +195,7 @@ export async function runSpec(options: RunOptions): Promise<RunOutcome> {
       pdfUrl: options.pdfUrl,
       pins: options.pins,
       topbar: options.topbar,
+      tableFilters: options.tableFilters,
     },
   })
   botler.stop()

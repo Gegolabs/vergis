@@ -1,7 +1,7 @@
 {
   "name": "vergis",
   "private": true,
-  "version": "0.54.2",
+  "version": "0.54.3",
   "description": "Vergis — Meta-Cognitive Platform · implementación de referencia de AgencyDomains",
   "type": "module",
   "engines": {
@@ -49,6 +49,7 @@
   },
   "overrides": {
     "fast-uri": "^3.1.7",
+    "tedious": "20.4.4",
     "@azure/msal-node": "^7.1.0"
   }
 }
