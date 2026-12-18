@@ -63,6 +63,38 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+## 0.54.3 — 2026-12-18
+
+El PDF de una vista respeta los filtros de columna que el usuario tiene puestos en la tabla, y el conector a SQL Server sube a una versión que cierra una vulnerabilidad publicada.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada que configurar.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.54.2 no exige restaurar nada.
+2. **Cambia el conector a SQL Server y las librerías con que se inicia sesión en Fabric** (tedious 20.0.0 → 20.4.4, `@azure/identity` 4.13.1 → 4.14.1, `@azure/msal-node` 7.1.2 → 7.2.4). Lo medimos en nuestro terreno Fabric con principal de servicio y TLS estricto. **Después de actualizar, compruebe que un reporte carga datos; si no conecta, vuelva a la imagen anterior.**
+3. **Dos límites conocidos del PDF con filtros:** con cientos de valores marcados en un filtro de columna, el botón PDF puede responder error 431 en vez de descargar (#76); y «crear reporte» desde una vista filtrada todavía no guarda los filtros de columna, así que el reporte trae todas las filas (#81).
+4. **La herramienta de anillos** es la de 0.54.3 (`vergis-ops exec rollout tool 0.54.3`), como siempre; no cambió desde 0.54.0.
+5. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** el PDF se midió en el HTML que va al conversor, no en un PDF real convertido; el conector se midió contra el Fabric propio (F2), no contra el warehouse de una instancia.
+
+### El PDF respeta los filtros de columna (#65, PR #74)
+
+El estado de filtros de una tabla (facetas, rangos de número y de fecha, búsqueda global y por columna) vive en el navegador; el PDF lo arma el servidor desde la URL del botón, y traía todas las filas. El runtime reescribe el `href` del botón con `?tf=` (clave = posición de la tabla interactiva entre las `.vtable`), el servidor lo sanea (`parseTableFilters`: tope de tamaño, tipos, claves) y el papel lo aplica con `vtApply`, la misma función de pantalla, **sobre las filas que la seguridad por fila ya autorizó**: el filtro solo quita filas. El pie de totales suma lo filtrado, la tabla lleva «Tabla filtrada: N de M filas» y el archivo, `--filtrado`. Sin `tf`, el papel sale como antes.
+
+**Medido.** `tests/pdf-filtros-columna.test.ts` (cada clase de filtro, combinados, vacío, totales, varias tablas, saneo) y `tests/pdf-filtros-cable.test.ts` (el cable entero URL → `runSpec` → Mira → papel, escrito por el juez). Revisado por un juez de otro modelo. **Sin corroborar** en un PDF real ni en un navegador real (el runtime se midió en jsdom, fuera del repositorio).
+
+### Conector a SQL Server: tedious 20.4.4 (GHSA-2mw9-3rwf-qwcg, PR #67)
+
+El aviso (alto, publicado el 2026-12-14) afecta a tedious `<= 20.4.0`: un servidor malicioso o suplantado puede colgar el proceso durante el inicio de sesión. Todos los accesos de producción ya usaban `encrypt: true` y `trustServerCertificate: false`, la mitigación del propio aviso. Se fija `tedious` en 20.4.4 por override, una sola copia en el árbol. **Medido** en el terreno Fabric propio con `fab:sp-login` (#73): conexión con principal de servicio y TLS estricto, `DATE`, `DATETIME2` y `DECIMAL` leídos con su valor, negativo con secreto alterado, cancelación y topes de la consola; y `fab:proof` sin fallos. Revisado por un juez de otro modelo.
+
+### Dependencias: el lock deja de arrastrar vega 6.2.0 anidado (PR #66)
+
+`npm ci` rechazaba el lock desde el 2026-12-18 sin que ningún commit lo cambiara (un cambio externo al repositorio); la imagen tampoco se construía. Se quitan las copias anidadas de vega del workspace; ninguna versión sube.
+
+### Documentación: la tabla semanal con la fecha de cada día (PR #75)
+
+Receta en [`docs/catalogo-elementos.md`](docs/catalogo-elementos.md) §4·sexies para el rótulo de columna derivado del dato (CAP-216, desde 0.40.0): «lunes 7», con el día calculado en el dataset del rótulo, que va con `shape: rows` (con `single_row`, una consulta sin filas hace fallar la vista entera).
+
 ## 0.54.2 — 2026-12-08
 
 El mismo Producto que 0.54.1, construido desde el historial del repositorio reescrito el 2026-12-08. Ninguna línea de código cambia.
