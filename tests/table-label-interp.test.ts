@@ -63,6 +63,42 @@ describe('compose · el rótulo se interpola por request', () => {
   })
 })
 
+describe('tabla semanal · cada día con su fecha (receta del catálogo §4·sexies)', () => {
+  const SEMANAL = {
+    table: {
+      data: 'data.plan',
+      columns: [
+        { field: 'persona', label: 'Persona' },
+        { field: 'lun', label: 'lunes {{data.dias.lun}}' },
+        { field: 'mar', label: 'martes {{data.dias.mar}}' },
+        { field: 'vie', label: 'viernes {{data.dias.vie}}' },
+      ],
+    },
+  }
+  const SPEC = { data: { plan: {}, dias: { shape: { type: 'single_row' } } } } as never
+  const semana = (dias: Record<string, unknown>) =>
+    composePiece(SEMANAL, { plan: { rows: [{ persona: 'A', lun: 1, mar: 1, vie: 1 }] }, dias: { rows: [dias] } } as never, SPEC)
+
+  it('un texto fijo + el día del dataset: «lunes 7», y otra semana ⇒ otras fechas', () => {
+    expect(labels(semana({ lun: 7, mar: 8, vie: 11 }))).toEqual(['Persona', 'lunes 7', 'martes 8', 'viernes 11'])
+    expect(labels(semana({ lun: 14, mar: 15, vie: 18 }))).toEqual(['Persona', 'lunes 14', 'martes 15', 'viernes 18'])
+  })
+
+  it('una fecha devuelta como DATE sale ISO completa: el día se pide a la consulta como número o texto', () => {
+    const d = (iso: string) => new Date(`${iso}T00:00:00Z`)
+    expect(labels(semana({ lun: d('2026-12-07'), mar: d('2026-12-08'), vie: d('2026-12-11') }))).toEqual([
+      'Persona',
+      'lunes 2026-12-07',
+      'martes 2026-12-08',
+      'viernes 2026-12-11',
+    ])
+  })
+
+  it('un día sin valor cae al texto sin llaves, nunca a {{…}} crudo', () => {
+    expect(labels(semana({ lun: 7 }))).toEqual(['Persona', 'lunes 7', 'martes', 'viernes'])
+  })
+})
+
 describe('render · el rótulo interpolado llega a cabecera, payload y filtro', () => {
   it('<th>, vtable-data y aria-label del filtro llevan W25', async () => {
     const nodo = { ...compose([{ l01: 'W25', l12: 'W36' }]), interactive: true } as unknown as ResolvedNode
