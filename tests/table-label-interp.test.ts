@@ -101,6 +101,25 @@ describe('tabla semanal · cada día con su fecha (receta del catálogo §4·sex
   })
 })
 
+/** Texto visible de cada <th> del documento. Sin regex sobre el HTML: split e indexOf, y las etiquetas
+ *  internas se saltan carácter a carácter. `<thead` también empieza por `<th`, así que se descarta. */
+function textosTh(html: string): string[] {
+  const out: string[] = []
+  for (const seg of html.split('<th').slice(1)) {
+    if (seg[0] !== '>' && seg[0] !== ' ') continue
+    const cuerpo = seg.slice(seg.indexOf('>') + 1, seg.indexOf('</th>'))
+    let texto = ''
+    let enEtiqueta = false
+    for (const ch of cuerpo) {
+      if (ch === '<') enEtiqueta = true
+      else if (ch === '>') enEtiqueta = false
+      else if (!enEtiqueta) texto += ch
+    }
+    out.push(texto.trim())
+  }
+  return out
+}
+
 describe('tabla semanal · el dataset del rótulo sin filas, de punta a punta (por qué la receta usa rows)', () => {
   const spec = (shape: string, filas: string) => `
 mira_version: "1.0"
@@ -134,7 +153,7 @@ delivery:
     const path = join(dir, 'semanal.yaml')
     writeFileSync(path, spec(shape, filas))
     const out = (await runSpec({ specPath: path, baseDir: dir, logPath: join(dir, 'log.jsonl') })) as { ok: boolean; html?: string }
-    const th = [...String(out.html ?? '').matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, '').trim())
+    const th = textosTh(String(out.html ?? ''))
     return { ok: out.ok, th }
   }
 
