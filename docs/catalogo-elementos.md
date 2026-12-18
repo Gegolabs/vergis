@@ -459,8 +459,13 @@ data:
   dias:
     capability: fabric-warehouse
     params: { sql: "SELECT DAY(:ctx.semana) AS lun, DAY(DATEADD(day, 1, :ctx.semana)) AS mar" }
-    shape: { type: single_row, fields: { lun: integer, mar: integer } }
+    shape: { type: rows, fields: { lun: integer, mar: integer } }
 ```
+
+- **El dataset del rótulo, con `shape: rows`.** El rótulo toma la primera fila con cualquiera de las dos
+  formas, pero difieren cuando la consulta no devuelve filas: con `single_row` la vista entera falla
+  (`mira/quality` · `shape-empty`); con `rows` el rótulo cae al texto sin llaves (`lunes`) y la tabla se
+  sirve igual.
 
 - Pide el **día como número o texto** en la consulta: una columna `DATE` se interpola entera, en ISO
   (`2026-12-07`), porque el rótulo no formatea.
