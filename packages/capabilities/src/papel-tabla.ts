@@ -123,9 +123,10 @@ export type PlanPapel =
 /**
  * Elige el escalón: el mayor en que la tabla entera cabe en `anchoUtil`. Si ni el menor alcanza, la
  * parte por columnas (`partirColumnas`), y entre los escalones de partida elige, en este orden: el que
+ * deja menos bloques fuera de la hoja (un bloque se sale cuando una columna sola no cabe), el que
  * conserva más columnas de identificación, el que da menos bloques y, a igualdad, el de letra más
- * grande. Achicar la letra de una tabla partida solo se justifica si ahorra un bloque o una columna
- * de identificación.
+ * grande. Achicar la letra de una tabla partida solo se justifica si evita un desborde o ahorra un
+ * bloque o una columna de identificación.
  */
 export function planPapel(
   cols: ColumnaPapel[],
@@ -138,13 +139,18 @@ export function planPapel(
     if (suma(anchosColumnas(largos, e)) <= anchoUtil) return { forma: 'entera', escalon: e }
   }
   let mejor: Extract<PlanPapel, { forma: 'partida' }> | undefined
+  let mejorClave: number[] = []
   for (const e of ESCALONES_PARTIDA) {
-    const { bloques, identificacion: id } = partirColumnas(anchosColumnas(largos, e), identificacion, anchoUtil)
-    const gana =
-      !mejor ||
-      id.length > mejor.identificacion.length ||
-      (id.length === mejor.identificacion.length && bloques.length < mejor.bloques.length)
-    if (gana) mejor = { forma: 'partida', escalon: e, bloques, identificacion: id }
+    const anchos = anchosColumnas(largos, e)
+    const { bloques, identificacion: id } = partirColumnas(anchos, identificacion, anchoUtil)
+    const fuera = bloques.filter((b) => suma(b.map((i) => anchos[i]!)) > anchoUtil).length
+    // Menor es mejor, en orden; el empate lo gana el escalón anterior, que es el de letra más grande.
+    const clave = [fuera, -id.length, bloques.length]
+    const k = clave.findIndex((v, i) => v !== mejorClave[i])
+    if (!mejor || (k >= 0 && clave[k]! < mejorClave[k]!)) {
+      mejor = { forma: 'partida', escalon: e, bloques, identificacion: id }
+      mejorClave = clave
+    }
   }
   return mejor!
 }

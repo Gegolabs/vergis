@@ -756,9 +756,10 @@ página».
 
 **2. Si ni a 7 px cabe, se parte por columnas.** Bloques uno debajo del otro, cada uno con su rótulo
 («Columnas 1–13 de 21»), su pie de totales y **las columnas que identifican la fila repetidas**, para
-que cada bloque se pueda leer solo. La letra de una tabla partida es la más grande, entre 9, 8 y 7 px,
-que conserva la identificación completa y da la menor cantidad de bloques. La línea bajo el título dice
-en cuántos bloques quedó y qué columnas repite.
+que cada bloque se pueda leer solo. La letra de una tabla partida se elige entre 9, 8 y 7 px, en este
+orden: la que no deja ningún bloque fuera de la hoja, la que conserva más columnas de identificación,
+la que da menos bloques y, a igualdad, la más grande. La línea bajo el título dice en cuántos bloques
+quedó y qué columnas repite.
 
 **Qué columnas se repiten**, en este orden:
 
@@ -766,7 +767,8 @@ en cuántos bloques quedó y qué columnas repite.
 2. Si ninguna lo declara, las que declaran `groupBy: true`.
 3. Si tampoco, **la primera columna que distingue filas**: la primera con más de un valor entre las
    filas que van al papel. Una primera columna con un solo valor —la deja así, por ejemplo, un filtro—
-   no identifica nada, y se salta.
+   no identifica nada, y se salta. La regla no mira qué clase de columna es: si las de texto traen
+   todas un solo valor, la elegida puede ser un monto. Para decidirlo, declarar `rowHeader`.
 
 ```yaml
 - table:
@@ -783,6 +785,7 @@ Con esa spec, si la tabla se parte, cada bloque trae «Cliente» y «Código» e
 «Tabla partida en 2 bloques de columnas para el ancho de la página; cada bloque repite Cliente, Código».
 
 - **`rowHeader`** es booleano. Otro valor **rechaza la spec** (`table-column-rowheader-invalid`).
+  `rowHeader: false` equivale a no declararlo: no saca a la columna de las reglas 2 y 3.
 - **Solo actúa en una tabla partida.** En pantalla, en el CSV y en una tabla que cabe en la hoja no
   cambia nada.
 - **Conviene declarar pocas y angostas.** Cada columna repetida le quita ancho a todos los bloques. Si

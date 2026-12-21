@@ -107,6 +107,44 @@ describe('#78 · escalón', () => {
   })
 })
 
+describe('#84 · partida: lo que manda antes que la cantidad de bloques', () => {
+  const col = (label: string, sinCorte = false) => ({ label, sinCorte })
+  const ancho = (p: ReturnType<typeof planPapel>, cols: { label: string; sinCorte: boolean }[], celdas: string[][]): number[] => {
+    if (p.forma !== 'partida') return []
+    const anchos = anchosColumnas(largosMinimos(cols, celdas), p.escalon)
+    return p.bloques.map((b) => b.reduce((a, i) => a + anchos[i]!, 0))
+  }
+
+  it('conservar la identificación completa manda sobre dar menos bloques', () => {
+    // Dos columnas de identificación de 80 caracteres sin corte y 20 de montos. A 9 px las dos no caben
+    // junto a un monto (se reduciría a una, con menos bloques); a 8 y a 7 px sí caben las dos.
+    const cols = [col('Id A', true), col('Id B', true), ...Array.from({ length: 20 }, (_, i) => col(`C${i}`, true))]
+    const celdas = [['x'.repeat(80), 'y'.repeat(80), ...Array.from({ length: 20 }, () => '12.345.678.901')]]
+    const largos = largosMinimos(cols, celdas)
+    const en = (nombre: string) => partirColumnas(anchosColumnas(largos, ESCALONES_PAPEL.find((e) => e.nombre === nombre)!), [0, 1])
+    expect(en('minima').identificacion).toEqual([0])
+    expect(en('limite').identificacion).toEqual([0, 1])
+    expect(en('minima').bloques.length).toBeLessThan(en('limite').bloques.length)
+    const p = planPapel(cols, celdas, [0, 1])
+    expect(p).toMatchObject({ forma: 'partida', identificacion: [0, 1], escalon: { nombre: 'limite' } })
+    for (const b of p.forma === 'partida' ? p.bloques : []) expect(b.slice(0, 2)).toEqual([0, 1])
+  })
+
+  it('un escalón en que todos los bloques caben manda sobre uno de letra más grande con un bloque fuera de la hoja', () => {
+    // 25 columnas de montos y una de 175 caracteres sin corte: a 9 px esa columna sola pasa el ancho de
+    // la hoja; a 8 px cabe. Los tres escalones dan la misma cantidad de bloques.
+    const cols = [col('Id', true), ...Array.from({ length: 24 }, (_, i) => col(`C${i}`, true)), col('Larga', true)]
+    const celdas = [['A-1', ...Array.from({ length: 24 }, () => '12.345.678.901'), 'x'.repeat(175)]]
+    const largos = largosMinimos(cols, celdas)
+    const minima = ESCALONES_PAPEL.find((e) => e.nombre === 'minima')!
+    expect(Math.max(...anchosColumnas(largos, minima))).toBeGreaterThan(PAPEL_ANCHO_UTIL_PX)
+    const p = planPapel(cols, celdas, [0])
+    expect(p.forma).toBe('partida')
+    expect(p.escalon.nombre).not.toBe('minima')
+    expect(Math.max(...ancho(p, cols, celdas))).toBeLessThanOrEqual(PAPEL_ANCHO_UTIL_PX)
+  })
+})
+
 describe('#84 · identificación por omisión', () => {
   it('la primera columna que distingue filas', () => {
     expect(identificacionPorOmision([['A', 'x', '1'], ['B', 'x', '2']], 3)).toEqual([0])
@@ -301,7 +339,9 @@ describe('#84 · tabla de 21 columnas en papel', () => {
       condicion: ['Contado', '30 días', '30-60-90 días'][i % 3],
       ...Object.fromEntries(cols21().slice(6).map((c, k) => [c.field, Math.round((tope * ((i * 7 + k * 13) % 97)) / 97)])),
     }))
-  const ths = (t: string): string[] => (t.match(/<th[^>]*>([^<]*)<\/th>/g) ?? []).map((x) => x.replace(/<[^>]+>/g, ''))
+  // Sin regex sobre el HTML (CodeQL js/polynomial-redos): se corta por las marcas que el render emite.
+  const ths = (t: string): string[] => t.split('<th class="').slice(1).map((x) => x.slice(x.indexOf('>') + 1, x.indexOf('</th>')))
+  const filasDelCuerpo = (t: string): number => t.slice(t.indexOf('<tbody>'), t.indexOf('</tbody>')).split('<tr>').length - 1
 
   it('sale con todas sus columnas en una fila: una sola tabla de 21 columnas, declarada compacta', async () => {
     const cols = cols21()
@@ -313,7 +353,7 @@ describe('#84 · tabla de 21 columnas en papel', () => {
     const tablas = s.split('<table>').slice(1)
     expect(tablas.length).toBe(1)
     expect(ths(tablas[0]!)).toEqual(cols.map((c) => c.label))
-    expect((tablas[0]!.match(/<tbody>([\s\S]*?)<\/tbody>/)![1]!.match(/<tr>/g) ?? []).length).toBe(40)
+    expect(filasDelCuerpo(tablas[0]!)).toBe(40)
     // Control: esta misma tabla NO cabe en la mínima de 9 px, el piso de 0.54.3, donde salía partida.
     const celdas = rows.map((r) => cols.map((c) => (typeof r[c.field] === 'number' ? (r[c.field] as number).toLocaleString('de-DE') : String(r[c.field]))))
     const largos = largosMinimos(cols.map((c) => ({ label: c.label!, sinCorte: c.align === 'right' })), celdas)
