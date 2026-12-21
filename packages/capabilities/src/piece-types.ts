@@ -199,6 +199,13 @@ export interface TableColumn {
   /** Override de la heurística: disponible para agrupar (default: igual que filter). */
   groupBy?: boolean
   /**
+   * #84 · La columna identifica la fila. Hoy lo usa el papel: si la tabla no cabe en el ancho de la
+   * página ni con la letra más chica y hay que partirla en bloques de columnas, cada bloque repite las
+   * columnas que lo declaran. Sin ninguna declarada, se repiten las `groupBy: true` y, si tampoco
+   * hay, la primera columna que distingue filas.
+   */
+  rowHeader?: boolean
+  /**
    * #480 · Campo de orden de los grupos de esta columna: al agrupar por ella, los grupos se ordenan por
    * el valor de `sortBy` (un campo del dataset que no necesita mostrarse) y se rotulan con el de
    * `field`. Sin declarar, los grupos van en el orden natural de su etiqueta. Implica `groupBy` (la

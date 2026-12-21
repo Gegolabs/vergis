@@ -1359,6 +1359,7 @@ function validateTableColumns(table: unknown, path: string, data?: Record<string
     validateNegative(col, `${path}.columns[${i}]`)
     validateTones(col, `${path}.columns[${i}]`)
     validateSortBy(table, col, `${path}.columns[${i}]`, data)
+    validateRowHeader(col, `${path}.columns[${i}]`)
     const total = (col as Record<string, unknown>)['total']
     if (total == null) continue
     if (total === true || (typeof total === 'string' && TABLE_TOTAL_OPS.has(total))) continue
@@ -1371,6 +1372,24 @@ function validateTableColumns(table: unknown, path: string, data?: Record<string
       remediation: `Usar una de: sum, avg, count (o true, alias de sum). Omitir 'total' si la columna no lleva pie.`,
     })
   }
+}
+
+/**
+ * `table.columns[].rowHeader` (#84): la columna identifica la fila. Solo booleano. Un valor que no lo
+ * es (`rowHeader: si`, `rowHeader: 1`) no puede pasar en silencio: la columna no se repetiría en los
+ * bloques del papel y nadie sabría por qué.
+ */
+function validateRowHeader(col: object, path: string): void {
+  const v = (col as Record<string, unknown>)['rowHeader']
+  if (v == null || typeof v === 'boolean') return
+  throw new VergisError({
+    error: 'mira/spec-invalid',
+    code: 'table-column-rowheader-invalid',
+    path: `${path}.rowHeader`,
+    value: v as never,
+    message: `La columna '${String((col as Record<string, unknown>)['field'] ?? '')}' declara 'rowHeader' que no es true ni false.`,
+    remediation: `Escribir 'rowHeader: true' en la columna (o columnas) que identifican la fila, u omitirlo.`,
+  })
 }
 
 /** `data.<dataset>.<field>` → `<dataset>.<field>` (quita el prefijo data.). */

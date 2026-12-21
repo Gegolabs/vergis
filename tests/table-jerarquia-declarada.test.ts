@@ -65,6 +65,9 @@ const PYL: TableGroupDecl = { by: ['n1', 'n2'], label: 'cuenta', open: 1 }
  * Y por #78 (regla de papel de las tablas): el papel con tabla lleva la hoja `PAPEL_TABLA_CSS` (flujo en
  * bloque, encabezado repetido, escalones). Verificado: quitando esa hoja del HTML de la rama, el hash es
  * el golden anterior; la tabla angosta queda en el escalón normal y su sección no cambia.
+ * Y por #84 (dos escalones más en la regla de papel): la hoja `PAPEL_TABLA_CSS` suma las dos reglas de
+ * `vt-papel-ajustada` y `vt-papel-limite`. Verificado: quitando esas dos líneas de la hoja, el papel da el
+ * hash anterior; solo cambia el golden de papel.
  * Y por #87 (CSV del navegador con coma decimal): diferenciado el runtime de tabla de `main` (b59109e)
  * contra la rama, lo único distinto es `vtCsvNum` y la línea de `vtCsv` que la usa; la estática y el
  * papel, sin runtime, conservan su hash.
@@ -79,7 +82,7 @@ describe('golden · sin las llaves nuevas, el documento es el de main byte a byt
     'interactiva-collapsed': 'f474ea31890ca2f017f9b8d343ffec5c9f17a4a830187ff52520ba6c44c56beb',
     'interactiva-drill-tones': 'fd23418af852ecb151c4b8c68d96fee503b622e2318bc8408636ea3b2e1921f9',
     estatica: '6f0854bbc31a6ba03c75474a5176edfcd761399550d1c8a6257a53f0686173cf',
-    papel: '4bbe46346045b82538da27c18df49dca4b88e6e19e574d43eca4fd1966f7fc24',
+    papel: '63cec10c7bf037736b22af185f4bbe019ca33e331eb3a3b80203109d1c9eefbd',
     spec: '9e28aafbdc37d81388d74764499ef89e22dd9b76bd390fa3431bd613484e2ba2',
   }
   it.each(CASOS)('%s', async (n, node, opts) => {

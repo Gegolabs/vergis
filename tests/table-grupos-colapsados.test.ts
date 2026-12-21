@@ -159,6 +159,9 @@ describe('render · la opción viaja solo cuando se declara', () => {
  * Y por #78 (regla de papel de las tablas): el papel con tabla lleva la hoja `PAPEL_TABLA_CSS` (flujo en
  * bloque, encabezado repetido, escalones). Verificado: quitando esa hoja del HTML de la rama, el hash es
  * el golden anterior; la tabla angosta queda en el escalón normal y su sección no cambia.
+ * Y por #84 (dos escalones más en la regla de papel): la hoja `PAPEL_TABLA_CSS` suma las dos reglas de
+ * `vt-papel-ajustada` y `vt-papel-limite`. Verificado: quitando esas dos líneas de la hoja, el papel da el
+ * hash anterior; solo cambia el golden de papel.
  * Y por #87 (CSV del navegador con coma decimal): diferenciado el runtime de tabla de `main` (b59109e)
  * contra la rama, lo único distinto es `vtCsvNum` y la línea de `vtCsv` que la usa; la estática y el
  * papel, sin runtime, conservan su hash.
@@ -168,7 +171,7 @@ describe('golden · un spec sin la opción se ve igual que en main, byte a byte'
     ['interactiva', {}, {}, '0f39677913369f4dd236cac080eab5d3cc0606b2d02a705d92c9573ed7375336'],
     ['interactiva · tones', { columnsSpec: cols(true) }, {}, '6b08468ce4b270811369abc8ef327319b574b2ec47198d9785e8c555436764de'],
     ['estática', { interactive: false }, {}, '38deef60c3269d84e55c84193ce11a6c1710c1d6fd840dbbea45025da7b4dbb1'],
-    ['papel', {}, { print: true }, 'fcc8dd123c4e0dd3615cfc7d6ac5becbdd0b950ceb8935deebea195e239b3dc1'],
+    ['papel', {}, { print: true }, 'b8a28e015f080b17fd26561eb8315576b641b3f2769909791d2e79fb38051a10'],
     ['interactiva · drill', { drills: [{ to: 'det', by: ['empresa'] }] }, {}, '015b6c5ad9a4c220b91c09cf500a7929ffa06ae502a54fa402911c86ed345b37'],
   ]
   it.each(GOLDEN)('%s', async (_n, over, opts, esperado) => {

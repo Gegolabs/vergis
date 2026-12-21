@@ -1,5 +1,5 @@
 /**
- * Arnés de la CAJA DE PÁGINA (#78), parte 1 de 2: escribe los HTML que van al conversor HTML→PDF.
+ * Arnés de la CAJA DE PÁGINA (#78, #84), parte 1 de 2: escribe los HTML que van al conversor HTML→PDF.
  * La parte 2 (`scripts/arnes-pdf-caja.py`) los convierte con WeasyPrint 63.1 —la versión del sidecar
  * `vergis-pdf`— y mide el PDF resultante. Fuera de CI, como el arnés del gesto: pide un Python con
  * WeasyPrint 63.1 y PyMuPDF, que el CI no tiene.
@@ -13,8 +13,10 @@
  *   · el PI VIVO (`/<slug>/pdf`): el pipeline de `runSpec` en modo papel sobre un spec con datos
  *     estáticos, el mismo render que usa el servidor para ese PDF.
  *
- * Casos: tablas de 14, 20 y 30 columnas con 60 y 600 filas, en los themes `default` y `roble`, más
- * los dos controles del instrumento —el negativo (una tabla forzada a 3.000 px, que DEBE desbordar) y
+ * Casos: tablas de 14, 20 y 30 columnas con 60 y 600 filas, en los themes `default` y `roble`; la
+ * tabla de 21 columnas de #84 en sus dos formas —la que tiene que salir ENTERA, con todas sus columnas
+ * en una fila, y la de montos de nueve cifras, que tiene que salir PARTIDA repitiendo la columna que
+ * identifica la fila—, y los dos controles del instrumento —el negativo (una tabla forzada a 3.000 px, que DEBE desbordar) y
  * el positivo (4 columnas y 10 filas, que DEBE quedar dentro)—. Escribe `manifiesto.json` en `OUT`.
  *
  *   npx tsx scripts/arnes-pdf-caja.ts                 # escribe en OUT (por omisión, un tmp nuevo)
@@ -129,6 +131,37 @@ function roble(cols: Col[], rows: Record<string, unknown>[]): ResolvedNode {
   } as unknown as ResolvedNode
 }
 
+// ── La tabla de 21 columnas de #84: seis de texto y quince de montos con pie de totales ──────────
+const SOCIOS = ['Insumos del Valle Central Limitada', 'Servicios del Norte SpA', 'Agrícola Los Aromos S.A.', 'Transportes Cordillera Ltda.', 'Ferretería El Roble SpA']
+const monto = (field: string, label: string): Col => ({ field, label, format: 'int_0', align: 'right', total: 'sum' })
+const COLS21: Col[] = [
+  { field: 'empresa', label: 'Empresa' },
+  { field: 'socio', label: 'Socio' },
+  // El código es la llave que el medidor cuenta (la misma forma que el folio: 100000 … 102183).
+  { field: 'codigo', label: 'Código' },
+  { field: 'vendedor', label: 'Vendedor' },
+  { field: 'zona', label: 'Zona' },
+  { field: 'condicion', label: 'Condición de pago' },
+  monto('limite', 'Límite de crédito'), monto('saldo', 'Saldo'), monto('vencido', 'Vencido'), monto('porvencer', 'Por vencer'), monto('antes', 'Anterior'),
+  ...Array.from({ length: 9 }, (_, i) => monto(`w${i + 1}`, `W${i + 1}`)),
+  monto('mas', '+W9'),
+]
+/** `tope` = el mayor monto de una celda. La primera columna trae UN solo valor, como tras un filtro. */
+function filas21(n: number, tope: number): Record<string, unknown>[] {
+  let s = 11
+  const rnd = (): number => (s = (s * 48271) % 2147483647) / 2147483647
+  const pick = <T>(a: T[]): T => a[Math.floor(rnd() * a.length)]!
+  return Array.from({ length: n }, (_, i) => ({
+    empresa: 'Empresa Uno',
+    socio: pick(SOCIOS),
+    codigo: String(100000 + i * 37),
+    vendedor: pick(['Ana Pérez Soto', 'Luis Rojas Fuentes', 'Carla Muñoz Díaz']),
+    zona: pick(['Norte', 'Centro', 'Sur', 'Oriente']),
+    condicion: pick(['Contado', '30 días', '60 días', '30-60-90 días']),
+    ...Object.fromEntries(COLS21.slice(6).map((c) => [c.field, rnd() < 0.25 ? 0 : Math.round(rnd() * tope)])),
+  }))
+}
+
 // ── El reporte: por el handler real ──────────────────────────────────────────────────────────────
 const SPEC = { mira_version: '1.0', identity: { id: 'pi-ancho', display_name: 'Cruce de documentos', classification: 'internal', version: '1.0' }, data: {}, quality: {}, delivery: {} } as unknown as MiraSpec
 
@@ -190,7 +223,13 @@ async function htmlDelPiVivo(theme: string, cols: Col[], rows: Record<string, un
 }
 
 // ── Casos ────────────────────────────────────────────────────────────────────────────────────────
-type Caso = { archivo: string; ruta: 'reporte' | 'pi-vivo' | 'control'; theme: string; columnas: number; filas: number; espera?: 'DESBORDA' | 'DENTRO' }
+type Caso = {
+  archivo: string; ruta: 'reporte' | 'pi-vivo' | 'control'; theme: string; columnas: number; filas: number; espera?: 'DESBORDA' | 'DENTRO'
+  /** #84 · La forma que la tabla TIENE que tener en el papel; si sale con otra, el caso cuenta como defecto. */
+  forma?: 'entera' | 'partida'
+  /** #84 · Partida: el texto que la nota del papel tiene que traer («cada bloque repite …»). */
+  repite?: string
+}
 const casos: Caso[] = []
 const FOLIO_RE = '\\b1[0-2]\\d{4}\\b'
 
@@ -208,6 +247,14 @@ for (const theme of ['default', 'roble']) {
   const archivo = `pi-vivo-${theme}-14c-60f.html`
   writeFileSync(join(OUT, archivo), await htmlDelPiVivo(theme, cols, filas(60, cols)))
   casos.push({ archivo, ruta: 'pi-vivo', theme, columnas: 14, filas: 60 })
+  // #84 · 21 columnas con montos de seis cifras: todas en una fila.
+  const entera = `reporte-${theme}-21c-60f-entera.html`
+  writeFileSync(join(OUT, entera), await htmlDelReporte(theme, roble(COLS21, filas21(60, 400_000))))
+  casos.push({ archivo: entera, ruta: 'reporte', theme, columnas: 21, filas: 60, forma: 'entera' })
+  // #84 · 21 columnas con montos de nueve cifras: no cabe ni a 7 px; partida, y lo repetido identifica la fila.
+  const partida = `reporte-${theme}-21c-60f-partida.html`
+  writeFileSync(join(OUT, partida), await htmlDelReporte(theme, roble(COLS21, filas21(60, 180_000_000))))
+  casos.push({ archivo: partida, ruta: 'reporte', theme, columnas: 21, filas: 60, forma: 'partida', repite: 'cada bloque repite Socio' })
 }
 
 // Controles del instrumento. El negativo es el reporte angosto con la tabla forzada a 3.000 px: si el

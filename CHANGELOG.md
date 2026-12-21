@@ -63,6 +63,41 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+## 0.55.0 — 2026-12-21
+
+En el PDF, una tabla ancha sale con todas sus columnas en una fila siempre que quepa con letra de 7 px o más; y cuando hay que partirla, cada bloque repite la columna que identifica la fila, que ahora se puede declarar en la spec.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada que configurar.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.54.3 no exige restaurar nada.
+2. **Cambia la forma de algunas tablas en el PDF.** Una tabla que en 0.54.3 salía partida en bloques puede salir ahora entera, con letra de 8 o 7 px (6 o 5,25 pt). Una tabla que sigue partida puede traer menos bloques, con letra más chica, y repetir otra columna: si la primera columna trae un solo valor, se repite la primera que distingue filas. La pantalla y el CSV no cambian.
+3. **Clave nueva del lenguaje, opcional:** `table.columns[].rowHeader: true` marca las columnas que identifican la fila. Una spec que no la usa sigue siendo válida.
+4. **La herramienta de anillos** es la de 0.55.0 (`vergis-ops exec rollout tool 0.55.0`), como siempre; no cambió desde 0.54.0.
+5. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** se midió con el motor del sidecar (WeasyPrint 63.1) y solo sus familias de fuentes (DejaVu y Liberation), pero **fuera del contenedor**; y sobre una tabla sintética con la forma de la que motivó el pedido, no sobre esa tabla. La legibilidad a 7 px se juzgó en pantalla y por la altura de la letra, no sobre una hoja impresa.
+
+### La tabla ancha, en una fila; y partida, con la columna que identifica la fila (#84)
+
+Pedido de un cliente: una tabla de 21 columnas salía en el PDF con 18 arriba y un bloque final de 3, y lo que cada bloque repetía era una primera columna con un solo valor.
+
+- **Dos escalones más antes de partir.** A los tres de 0.54.0 (13, 10 y 9 px) se suman **ajustada** (8 px) y **límite** (7 px = 5,25 pt). El piso sale de la medición: con la fuente del sidecar, a 7 px la altura de x es 1,01 mm y la de un dígito 1,37 mm; a 6 px la altura de x baja a 0,87 mm, bajo los 0,9 mm que se usan como mínimo para letra chica impresa.
+- **Una tabla partida usa la letra que le conviene.** Entre 9, 8 y 7 px elige, en este orden: la que deja menos bloques fuera de la hoja (un bloque se sale solo si trae una columna que sola no cabe), la que conserva más columnas de identificación, la que da menos bloques y, a igualdad, la más grande.
+- **`columns[].rowHeader: true`** declara las columnas que identifican la fila; son las que cada bloque repite. Solo booleano: otro valor rechaza la spec (`table-column-rowheader-invalid`). Sin ninguna declarada valen las `groupBy: true`, como en 0.54.0.
+- **Por omisión, la primera columna que distingue filas**, y ya no la primera a secas: una columna con un solo valor entre las filas que van al papel se salta.
+
+CAP-240; el lenguaje, en [`docs/catalogo-elementos.md`](docs/catalogo-elementos.md) §4·quaterdecies.
+
+**Medido.** Con el arnés de la caja de página (`scripts/arnes-pdf-caja.ts` + `.py`, fuera de CI; WeasyPrint 63.1 y PyMuPDF), que suma dos casos por theme y un veredicto nuevo, **OTRA FORMA**, para el caso que declara la forma que su tabla tiene que tener:
+
+- La tabla de 21 columnas con montos de seis cifras y pie de totales: **entera**, dentro de la caja, 60 de 60 filas, letra de 5,25 pt, en `default` y `roble`.
+- La misma con montos de nueve cifras: **partida en 2 bloques** a 6,75 pt, y cada bloque repite «Socio» (la primera columna trae un solo valor).
+- Los 14 casos de 0.54.0 siguen dentro de la caja y completos. La tabla de 14 columnas, que salía en 2 bloques, sale entera a 6 pt; la de 30, que salía en 3 bloques a 6,75 pt, sale en 2 bloques a 5,25 pt.
+- **Control negativo:** el mismo arnés contra el render de 0.54.3 da 4 casos con OTRA FORMA (los dos de 21 columnas, en los dos themes) y rc 1. Los controles del instrumento (una tabla forzada a 3.000 px, DESBORDA; una de 4 columnas, DENTRO) dieron lo esperado en las dos corridas.
+- Antes de diseñar se barrió la letra de la tabla entera, de 9 a 5 px: la de montos de seis cifras cabe de verdad a 8 px sin totales y a 7 px con ellos; el estimador, conservador, elige 7 px en los dos casos.
+
+`tests/papel-tabla.test.ts` (en CI): los cinco escalones, la tabla que no cabe a 9 px y sale entera a 8 o a 7, la elección del escalón de una tabla partida, la identificación por omisión, `rowHeader` sobre `groupBy`, la tabla de 21 columnas por el render (una sola tabla con sus 21 encabezados; partida, lo que repite cada bloque) y la validación del lenguaje.
+
 ## 0.54.3 — 2026-12-18
 
 El PDF de una vista respeta los filtros de columna que el usuario tiene puestos en la tabla, y el conector a SQL Server sube a una versión que cierra una vulnerabilidad publicada.

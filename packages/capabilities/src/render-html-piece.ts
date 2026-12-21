@@ -295,6 +295,8 @@ const PAPEL_TABLA_CSS = `
 @media print{.layout-rows{display:block}.layout-rows>*+*{margin-top:16px}.table{break-inside:auto}.table tr{break-inside:avoid}.table thead{display:table-header-group}.table tfoot{display:table-row-group}}
 .vt-papel-compacta table{font-size:10px}.vt-papel-compacta th,.vt-papel-compacta td{padding:3px 6px}
 .vt-papel-minima table{font-size:9px}.vt-papel-minima th,.vt-papel-minima td{padding:3px 5px}
+.vt-papel-ajustada table{font-size:8px}.vt-papel-ajustada th,.vt-papel-ajustada td{padding:3px 4px}
+.vt-papel-limite table{font-size:7px}.vt-papel-limite th,.vt-papel-limite td{padding:2px 3px}
 .vt-papel td.align-right,.vt-papel th.align-right,.vt-papel td.vt-nw{white-space:nowrap}
 .vt-papel-nota{margin:0 0 6px;font-size:10px;font-style:italic;color:var(--fg-dim,#64748b)}
 .vt-papel-bloque{margin:12px 0 4px;font-size:10px;font-weight:600;color:var(--fg-dim,#64748b);break-after:avoid}
