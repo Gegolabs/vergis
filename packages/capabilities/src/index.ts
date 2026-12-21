@@ -34,7 +34,7 @@ export {
 export type { TopNRank, LabelMode, LegendPosition } from './render-chart'
 export { FILTER_VISIBLE_MAX } from './render-html-piece'
 export { TABLE_SSR_MAX_ROWS, TABLE_PRINT_MAX_ROWS, magnitudeColumns } from './render-table'
-export { ESCALONES_PAPEL, PAPEL_ANCHO_UTIL_PX, planPapel, partirColumnas, largosMinimos, anchosColumnas, esColumnaFecha } from './papel-tabla'
+export { ESCALONES_PAPEL, PAPEL_ANCHO_UTIL_PX, planPapel, partirColumnas, largosMinimos, anchosColumnas, esColumnaFecha, identificacionPorOmision } from './papel-tabla'
 export type { PlanPapel, EscalonPapel, ColumnaPapel } from './papel-tabla'
 export { MAGNITUDE_CSS } from './piece-css'
 export { parseTableFilters, tableFilterActive } from './table-filters'

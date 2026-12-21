@@ -7,7 +7,7 @@ import { ctxQuery, formatValue } from './piece-util'
 import { llaveCanonicaDeFila, type TablaAncla } from './notas-render'
 import { vtApply, vtNegCls, vtToneCls, vtTotals } from './table-runtime'
 import type { ResolvedNode, RenderOpts, Drill, CarryCtx, TableColumn } from './piece-types'
-import { esColumnaFecha, planPapel, type PlanPapel } from './papel-tabla'
+import { esColumnaFecha, identificacionPorOmision, planPapel, type PlanPapel } from './papel-tabla'
 
 export const TABLE_SSR_MAX_ROWS = 500
 
@@ -238,11 +238,14 @@ function celdasDePapel(cols: TableColumn[], rows: Record<string, unknown>[]): st
 
 /**
  * #78 · El plan de papel de la tabla. Las columnas de identificación —las que se repiten en cada
- * bloque si hay que partir— son las que el spec declara agrupables (`groupBy: true`); si ninguna lo
- * declara, la primera.
+ * bloque si hay que partir— son, en este orden (#84): las que el spec declara `rowHeader: true`; si
+ * ninguna, las que declara agrupables (`groupBy: true`); si ninguna, la primera que distingue filas
+ * (`identificacionPorOmision`).
  */
 function planDeTabla(cols: TableColumn[], shown: Record<string, unknown>[], rows: Record<string, unknown>[]): PlanPapel {
   const celdas = celdasDePapel(cols, shown)
+  // La identificación por omisión se decide con las filas del cuerpo, antes de sumar la de totales.
+  const porOmision = identificacionPorOmision(celdas, cols.length)
   // El pie de totales también va a la tabla, y un total suele ser más largo que cualquier sumando: entra
   // al estimador como una fila más (sobre TODAS las filas, como lo calcula `renderTableFoot`).
   if (cols.some((c) => c.total)) {
@@ -250,11 +253,12 @@ function planDeTabla(cols: TableColumn[], shown: Record<string, unknown>[], rows
     celdas.push(cols.map((c) => (c.total && totales[c.field] != null ? formatValue(totales[c.field], c.format) : '')))
   }
   const sinCorte = columnasSinCorte(cols, celdas)
-  const declaradas = cols.flatMap((c, i) => (c.groupBy === true ? [i] : []))
+  const declaradas = cols.flatMap((c, i) => (c.rowHeader === true ? [i] : []))
+  const agrupables = cols.flatMap((c, i) => (c.groupBy === true ? [i] : []))
   return planPapel(
     cols.map((c) => ({ label: c.label ?? c.field, sinCorte: sinCorte.has(c.field) })),
     celdas,
-    declaradas.length ? declaradas : [0],
+    declaradas.length ? declaradas : agrupables.length ? agrupables : porOmision,
   )
 }
 

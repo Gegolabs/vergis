@@ -733,6 +733,67 @@ Total                               −380    −250   −130
 - **Sin estas llaves, nada cambia:** ni el HTML de la tabla, ni su payload, ni el runtime llevan un
   byte de esta capacidad.
 
+## 4·quaterdecies · La tabla en papel: el ancho de la hoja y la columna que identifica la fila (`columns[].rowHeader`)
+
+El PDF sale en A4 apaisado. El conversor no achica ni parte una tabla que no cabe: lo que pasa del
+borde de la hoja se pierde. Por eso el servidor decide la forma de cada tabla **antes** de convertir,
+con el dato a la vista. Nada de esto cambia la tabla en pantalla.
+
+**1. Primero, todas las columnas en una fila.** El servidor estima el ancho mínimo de la tabla (la
+palabra más larga de cada columna; el texto entero en números y fechas, que no se parten; el pie de
+totales cuenta) y elige la letra más grande con que cabe:
+
+| Escalón | Letra | Cuándo |
+|--|--|--|
+| normal | 13 px (9,75 pt) | la tabla de siempre; sale sin ninguna marca |
+| compacta | 10 px (7,5 pt) | |
+| mínima | 9 px (6,75 pt) | |
+| ajustada | 8 px (6 pt) | |
+| límite | 7 px (5,25 pt) | el piso: de ahí para abajo no se achica |
+
+Fuera del escalón normal, una línea bajo el título lo declara: «Tabla compacta para el ancho de la
+página».
+
+**2. Si ni a 7 px cabe, se parte por columnas.** Bloques uno debajo del otro, cada uno con su rótulo
+(«Columnas 1–13 de 21»), su pie de totales y **las columnas que identifican la fila repetidas**, para
+que cada bloque se pueda leer solo. La letra de una tabla partida es la más grande, entre 9, 8 y 7 px,
+que conserva la identificación completa y da la menor cantidad de bloques. La línea bajo el título dice
+en cuántos bloques quedó y qué columnas repite.
+
+**Qué columnas se repiten**, en este orden:
+
+1. Las que la spec declara con **`rowHeader: true`**.
+2. Si ninguna lo declara, las que declaran `groupBy: true`.
+3. Si tampoco, **la primera columna que distingue filas**: la primera con más de un valor entre las
+   filas que van al papel. Una primera columna con un solo valor —la deja así, por ejemplo, un filtro—
+   no identifica nada, y se salta.
+
+```yaml
+- table:
+    data: data.saldos
+    columns:
+      - { field: empresa, label: "Empresa" }
+      - { field: cliente, label: "Cliente", rowHeader: true }
+      - { field: codigo,  label: "Código",  rowHeader: true }
+      - { field: saldo,   label: "Saldo", format: int_0, align: right, total: sum }
+      # … y quince columnas más de montos
+```
+
+Con esa spec, si la tabla se parte, cada bloque trae «Cliente» y «Código» en su lugar, y la nota dice
+«Tabla partida en 2 bloques de columnas para el ancho de la página; cada bloque repite Cliente, Código».
+
+- **`rowHeader`** es booleano. Otro valor **rechaza la spec** (`table-column-rowheader-invalid`).
+- **Solo actúa en una tabla partida.** En pantalla, en el CSV y en una tabla que cabe en la hoja no
+  cambia nada.
+- **Conviene declarar pocas y angostas.** Cada columna repetida le quita ancho a todos los bloques. Si
+  las declaradas no caben junto a cada una de las demás columnas, se repite solo la primera declarada;
+  y si ni ella cabe, ninguna.
+- **El estimador es conservador a propósito**: ante la duda elige una letra más chica o parte, porque
+  equivocarse para el otro lado es una tabla que se sale de la hoja. Una tabla puede salir a 7 px
+  aunque a 8 px hubiera cabido.
+- **Límite conocido:** el ancho que se estima es el de la hoja entera. Una tabla dentro de una grilla
+  de varias columnas (`layout: grid`) tiene menos ancho que el estimado.
+
 ## 5 · El resto del catálogo: diseñado, no construido
 
 Estos elementos del catálogo de diseño quedan **especificados pero sin construir**; su disparador de

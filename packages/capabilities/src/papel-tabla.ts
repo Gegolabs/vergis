@@ -1,5 +1,5 @@
 /**
- * La regla de papel de las tablas (#78): qué tamaño de letra lleva una tabla en el PDF y, si ni el
+ * La regla de papel de las tablas (#78, #84): qué tamaño de letra lleva una tabla en el PDF y, si ni el
  * menor cabe, en qué bloques de columnas se parte. Puro: decide con el texto ya formateado de cada
  * celda, sin DOM ni motor de PDF.
  *
@@ -15,20 +15,34 @@
 
 /** Un escalón de tamaño: letra y relleno horizontal de la celda, en px CSS. */
 export interface EscalonPapel {
-  nombre: 'normal' | 'compacta' | 'minima'
+  nombre: 'normal' | 'compacta' | 'minima' | 'ajustada' | 'limite'
   fontPx: number
   padXPx: number
 }
 
 /**
- * Los tres escalones, de mayor a menor. `normal` es la tabla de siempre (13 px, relleno 6×10 de los
+ * Los escalones, de mayor a menor. `normal` es la tabla de siempre (13 px, relleno 6×10 de los
  * themes): una tabla que cabe así sale byte a byte igual que antes de esta regla.
+ *
+ * `ajustada` y `limite` (#84) existen para que una tabla ancha salga con todas sus columnas en una
+ * fila antes que partida. El piso es `limite`, 7 px = 5,25 pt: con la fuente del sidecar (DejaVu Sans,
+ * altura de x 0,547 em) la altura de x queda en 1,01 mm y la de un dígito en 1,37 mm. Un escalón más
+ * abajo (6 px) deja la altura de x en 0,87 mm, bajo los 0,9 mm que se usan como mínimo para letra
+ * chica impresa: de ahí para abajo la tabla se parte.
  */
 export const ESCALONES_PAPEL: readonly EscalonPapel[] = [
   { nombre: 'normal', fontPx: 13, padXPx: 10 },
   { nombre: 'compacta', fontPx: 10, padXPx: 6 },
   { nombre: 'minima', fontPx: 9, padXPx: 5 },
+  { nombre: 'ajustada', fontPx: 8, padXPx: 4 },
+  { nombre: 'limite', fontPx: 7, padXPx: 3 },
 ]
+
+/**
+ * Los escalones en que una tabla se puede partir: de `minima` hacia abajo. Una tabla partida no usa
+ * los escalones grandes, porque si cupiera en ellos no se partiría.
+ */
+const ESCALONES_PARTIDA: readonly EscalonPapel[] = ESCALONES_PAPEL.slice(2)
 
 /**
  * Ancho útil de una tabla en papel, en px CSS. A4 apaisado (297 mm) menos los 12 mm de margen de
@@ -108,7 +122,10 @@ export type PlanPapel =
 
 /**
  * Elige el escalón: el mayor en que la tabla entera cabe en `anchoUtil`. Si ni el menor alcanza, la
- * parte por columnas en ese escalón (`partirColumnas`).
+ * parte por columnas (`partirColumnas`), y entre los escalones de partida elige, en este orden: el que
+ * conserva más columnas de identificación, el que da menos bloques y, a igualdad, el de letra más
+ * grande. Achicar la letra de una tabla partida solo se justifica si ahorra un bloque o una columna
+ * de identificación.
  */
 export function planPapel(
   cols: ColumnaPapel[],
@@ -120,10 +137,30 @@ export function planPapel(
   for (const e of ESCALONES_PAPEL) {
     if (suma(anchosColumnas(largos, e)) <= anchoUtil) return { forma: 'entera', escalon: e }
   }
-  const minima = ESCALONES_PAPEL[ESCALONES_PAPEL.length - 1]!
-  const anchos = anchosColumnas(largos, minima)
-  const { bloques, identificacion: id } = partirColumnas(anchos, identificacion, anchoUtil)
-  return { forma: 'partida', escalon: minima, bloques, identificacion: id }
+  let mejor: Extract<PlanPapel, { forma: 'partida' }> | undefined
+  for (const e of ESCALONES_PARTIDA) {
+    const { bloques, identificacion: id } = partirColumnas(anchosColumnas(largos, e), identificacion, anchoUtil)
+    const gana =
+      !mejor ||
+      id.length > mejor.identificacion.length ||
+      (id.length === mejor.identificacion.length && bloques.length < mejor.bloques.length)
+    if (gana) mejor = { forma: 'partida', escalon: e, bloques, identificacion: id }
+  }
+  return mejor!
+}
+
+/**
+ * La identificación por omisión (#84): la primera columna que distingue filas, es decir, la primera
+ * con más de un valor entre las filas que van al papel. Una primera columna con un solo valor —la deja
+ * así, por ejemplo, un filtro— repetida en cada bloque no identifica nada. Si ninguna distingue (una
+ * sola fila, o todas las columnas constantes), la primera.
+ */
+export function identificacionPorOmision(celdas: string[][], columnas: number): number[] {
+  for (let j = 0; j < columnas; j++) {
+    const primero = celdas[0]?.[j] ?? ''
+    if (celdas.some((fila) => (fila[j] ?? '') !== primero)) return [j]
+  }
+  return [0]
 }
 
 /**
