@@ -757,7 +757,8 @@ página».
 **2. Si ni a 7 px cabe, se parte por columnas.** Bloques uno debajo del otro, cada uno con su rótulo
 («Columnas 1–13 de 21»), su pie de totales y **las columnas que identifican la fila repetidas**, para
 que cada bloque se pueda leer solo. La letra de una tabla partida se elige entre 9, 8 y 7 px, en este
-orden: la que no deja ningún bloque fuera de la hoja, la que conserva más columnas de identificación,
+orden: la que deja menos bloques fuera de la hoja (un bloque se sale solo si trae una columna que
+sola no cabe), la que conserva más columnas de identificación,
 la que da menos bloques y, a igualdad, la más grande. La línea bajo el título dice en cuántos bloques
 quedó y qué columnas repite.
 

@@ -82,7 +82,7 @@ En el PDF, una tabla ancha sale con todas sus columnas en una fila siempre que q
 Pedido de un cliente: una tabla de 21 columnas salía en el PDF con 18 arriba y un bloque final de 3, y lo que cada bloque repetía era una primera columna con un solo valor.
 
 - **Dos escalones más antes de partir.** A los tres de 0.54.0 (13, 10 y 9 px) se suman **ajustada** (8 px) y **límite** (7 px = 5,25 pt). El piso sale de la medición: con la fuente del sidecar, a 7 px la altura de x es 1,01 mm y la de un dígito 1,37 mm; a 6 px la altura de x baja a 0,87 mm, bajo los 0,9 mm que se usan como mínimo para letra chica impresa.
-- **Una tabla partida usa la letra que le conviene.** Entre 9, 8 y 7 px elige, en este orden: la que no deja ningún bloque fuera de la hoja, la que conserva más columnas de identificación, la que da menos bloques y, a igualdad, la más grande.
+- **Una tabla partida usa la letra que le conviene.** Entre 9, 8 y 7 px elige, en este orden: la que deja menos bloques fuera de la hoja (un bloque se sale solo si trae una columna que sola no cabe), la que conserva más columnas de identificación, la que da menos bloques y, a igualdad, la más grande.
 - **`columns[].rowHeader: true`** declara las columnas que identifican la fila; son las que cada bloque repite. Solo booleano: otro valor rechaza la spec (`table-column-rowheader-invalid`). Sin ninguna declarada valen las `groupBy: true`, como en 0.54.0.
 - **Por omisión, la primera columna que distingue filas**, y ya no la primera a secas: una columna con un solo valor entre las filas que van al papel se salta.
 

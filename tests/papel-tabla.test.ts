@@ -131,16 +131,41 @@ describe('#84 · partida: lo que manda antes que la cantidad de bloques', () => 
   })
 
   it('un escalón en que todos los bloques caben manda sobre uno de letra más grande con un bloque fuera de la hoja', () => {
-    // 25 columnas de montos y una de 175 caracteres sin corte: a 9 px esa columna sola pasa el ancho de
-    // la hoja; a 8 px cabe. Los tres escalones dan la misma cantidad de bloques.
-    const cols = [col('Id', true), ...Array.from({ length: 24 }, (_, i) => col(`C${i}`, true)), col('Larga', true)]
-    const celdas = [['A-1', ...Array.from({ length: 24 }, () => '12.345.678.901'), 'x'.repeat(175)]]
+    // Tres columnas de montos y una de 175 caracteres sin corte: a 9 px esa columna sola pasa el ancho
+    // de la hoja; a 8 y a 7 px cabe. Los tres escalones dan 2 bloques y conservan la identificación:
+    // lo único que los distingue es el bloque fuera de la hoja.
+    const cols = [col('Id', true), ...Array.from({ length: 3 }, (_, i) => col(`C${i}`, true)), col('Larga', true)]
+    const celdas = [['A-1', ...Array.from({ length: 3 }, () => '12.345.678.901'), 'x'.repeat(175)]]
     const largos = largosMinimos(cols, celdas)
     const minima = ESCALONES_PAPEL.find((e) => e.nombre === 'minima')!
     expect(Math.max(...anchosColumnas(largos, minima))).toBeGreaterThan(PAPEL_ANCHO_UTIL_PX)
+    for (const e of ESCALONES_PAPEL.slice(2)) {
+      const r = partirColumnas(anchosColumnas(largos, e), [0])
+      expect([r.bloques.length, r.identificacion.length]).toEqual([2, 1])
+    }
     const p = planPapel(cols, celdas, [0])
     expect(p.forma).toBe('partida')
     expect(p.escalon.nombre).not.toBe('minima')
+    expect(Math.max(...ancho(p, cols, celdas))).toBeLessThanOrEqual(PAPEL_ANCHO_UTIL_PX)
+  })
+
+  it('no dejar bloques fuera de la hoja manda sobre conservar la identificación completa', () => {
+    // Identificación de dos columnas de 20 caracteres, 10 montos y una columna de 185 caracteres. A 9 px
+    // la larga no cabe sola (un bloque fuera); a 8 px cabe pero la identificación se pierde entera; a
+    // 7 px cabe y conserva una de las dos. Gana 7 px: sin bloques fuera y con más identificación que 8.
+    const cols = [col('Id A', true), col('Id B', true), ...Array.from({ length: 10 }, (_, i) => col(`C${i}`, true)), col('Larga', true)]
+    const celdas = [['a'.repeat(20), 'b'.repeat(20), ...Array.from({ length: 10 }, () => '12.345.678.901'), 'x'.repeat(185)]]
+    const largos = largosMinimos(cols, celdas)
+    const clave = (nombre: string): number[] => {
+      const anchos = anchosColumnas(largos, ESCALONES_PAPEL.find((e) => e.nombre === nombre)!)
+      const r = partirColumnas(anchos, [0, 1])
+      return [r.bloques.filter((b) => b.reduce((a, i) => a + anchos[i]!, 0) > PAPEL_ANCHO_UTIL_PX).length, r.identificacion.length]
+    }
+    expect(clave('minima')).toEqual([1, 2])
+    expect(clave('ajustada')).toEqual([0, 0])
+    expect(clave('limite')).toEqual([0, 1])
+    const p = planPapel(cols, celdas, [0, 1])
+    expect(p).toMatchObject({ forma: 'partida', escalon: { nombre: 'limite' } })
     expect(Math.max(...ancho(p, cols, celdas))).toBeLessThanOrEqual(PAPEL_ANCHO_UTIL_PX)
   })
 })
