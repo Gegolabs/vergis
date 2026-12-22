@@ -152,7 +152,7 @@ async function ruta(common, o) {
   // La identidad de servicio de la corrida (`acceso.mjs`): por el borde, o dentro de `--anillo`.
   const id = identidadDe(ins, o.identity, 'marks ruta')
   const js = `${await nucleoTexto()}
-const cfg = JSON.parse(Buffer.from(process.env.VO_CFG || '', 'base64').toString('utf8'))
+const cfg = VO_CFG
 try {
   const r = await fetch(BASE + '/' + cfg.route, { headers: cabeceras(), signal: AbortSignal.timeout(120000) })
   const t = await r.text()

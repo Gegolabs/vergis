@@ -98,6 +98,17 @@ export function urlDelBorde(ins, verb) {
   return u
 }
 
+/**
+ * La configuración de la sonda, como TEXTO del programa: `VO_CFG` es una constante que el programa
+ * trae puesta, no una variable de entorno. Viaja con el programa por stdin en los dos transportes, y
+ * así ningún tope de entorno la alcanza: en Linux una variable no pasa de 128 KB (MAX_ARG_STRLEN) y
+ * por el borde la configuración lleva los specs del espejo (medido al promover 0.55.1: 471 KB → `spawn
+ * E2BIG`). El base64 no trae comillas ni barras invertidas: el literal no se escapa.
+ */
+export function conConfig(cfg, js) {
+  return `const VO_CFG = JSON.parse(Buffer.from('${b64(JSON.stringify(cfg))}', 'base64').toString('utf8'))\n` + CABECERAS_JS + js
+}
+
 /** Corre un programa de sonda EN ESTA MÁQUINA contra el borde. El token viaja como RUTA. */
 function correrLocal(js, env) {
   return new Promise((resolve) => {
@@ -115,15 +126,15 @@ function correrLocal(js, env) {
 }
 
 /**
- * Corre una sonda: `js` es el programa (lee `VO_CFG`, usa `cabeceras()` y `BASE`), `cfg` su
+ * Corre una sonda: `js` es el programa (lee la constante `VO_CFG`, usa `cabeceras()` y `BASE`), `cfg` su
  * configuración. Devuelve `{ lines, via }`. `o.anillo` elige el transporte `anillo`.
  */
 export async function correrSonda(decl, ins, { js, cfg, ident, anillo, verb, inyectar }) {
-  const programa = CABECERAS_JS + js
+  const programa = conConfig(cfg, js)
   if (!anillo) {
     const base = urlDelBorde(ins, verb)
     const tokenFile = rutaDelToken(ident)
-    const r = await correrLocal(programa, { VO_CFG: b64(JSON.stringify(cfg)), VO_NODE_BASE: base, VO_TOKEN_FILE: tokenFile })
+    const r = await correrLocal(programa, { VO_NODE_BASE: base, VO_TOKEN_FILE: tokenFile })
     if (r.rc !== 0 && !r.lines.length) fail(EXIT.MUTE, `la sonda local murió sin salida (rc=${r.rc}): ${r.stderr.split('\n').slice(-3).join(' | ')}`)
     return { lines: r.lines, via: `borde ${base}` }
   }
@@ -133,8 +144,7 @@ export async function correrSonda(decl, ins, { js, cfg, ident, anillo, verb, iny
 if [ ! -r "$VO_TF" ]; then echo NOTOKEN; exit 0; fi
 if ! $DOCKER inspect ${shq(anillo)} >/dev/null 2>&1; then echo NORING; exit 0; fi
 VO_TOKEN=$(cat "$VO_TF"); export VO_TOKEN
-VO_CFG=${b64(JSON.stringify(cfg))}; export VO_CFG
-$DOCKER exec -i -e VO_TOKEN -e VO_CFG ${shq(anillo)} node --input-type=module - <<'VO_JS'
+$DOCKER exec -i -e VO_TOKEN ${shq(anillo)} node --input-type=module - <<'VO_JS'
 ${programa}
 VO_JS
 `

@@ -21,7 +21,7 @@ import { classifyPath, gateFor } from './classify.mjs'
 import { identidadDelContrato, correrSonda } from './acceso.mjs'
 
 const CONTRACT_JS = String.raw`
-const [mode, ...args] = (JSON.parse(Buffer.from(process.env.VO_CFG || '', 'base64').toString('utf8')).args || '').split(' ').filter(Boolean)
+const [mode, ...args] = (VO_CFG.args || '').split(' ').filter(Boolean)
 const b64 = (s) => Buffer.from(String(s)).toString('base64')
 async function leer() {
   try {

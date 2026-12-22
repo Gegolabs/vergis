@@ -63,6 +63,11 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+- **Plugin `vergis`: `smoke` por el borde ya no muere con `spawn E2BIG` (#95).** La configuración de la sonda,
+  que por el borde lleva los specs del espejo, viajaba en una variable de entorno y una instalación con 471 KB
+  de specs pasaba el tope de 128 KB por variable. Ahora va en el texto del programa, por stdin: la configuración de la sonda ya no viaja por el entorno. **No exige
+  nada** al operador: basta el plugin de la versión que lo publique. El código del Producto no cambia.
+
 ## 0.55.1 — 2026-12-22
 
 El poller con que se mide un corte deja de presentar como medición de ahora lo que no midió. El código del Producto no cambia: cambian el plugin `vergis` y un guion del laboratorio.

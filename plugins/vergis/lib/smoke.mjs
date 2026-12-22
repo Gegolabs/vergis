@@ -27,7 +27,7 @@ import { resolveInstallation, requireKey, localPath, mirrorRoot } from './declar
 import { identidadDe, correrSonda } from './acceso.mjs'
 
 const SMOKE_JS = String.raw`
-const cfg = JSON.parse(Buffer.from(process.env.VO_CFG || '', 'base64').toString('utf8'))
+const cfg = VO_CFG
 const { readdirSync, readFileSync } = await import('node:fs')
 const servedPage = (t) => { const am = t.match(/<a href="\?page=([^"&]*)[^"]*" class="active"/); return am ? decodeURIComponent(am[1]) : '' }
 async function pedir(url) {

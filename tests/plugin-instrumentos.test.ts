@@ -188,6 +188,19 @@ describe('smoke: todas las vistas de todos los Lets, con sus inyectores', () => 
     expect(r.out).toMatch(/LET pi-02 vistas=2 ok=2 drill-no-medidas=drill/)
     expect(r.out).toMatch(/RLS OK pi-01 qa/)
   })
+  it('por el borde, con specs del espejo de más de 128 KB (el tope de UNA variable de entorno en Linux) → 0, sin E2BIG', async () => {
+    // Defecto medido al promover 0.55.1: los specs viajaban en VO_CFG y 471 KB de specs mataban la sonda con
+    // `spawn E2BIG`. La configuración va ahora en el texto del programa, por stdin: ningún tope de entorno aplica.
+    // 1,6 MB para que el control negativo valga en los dos sistemas: Linux limita cada cadena del entorno a
+    // 128 KB; macOS, el total de argv + entorno (~1 MB).
+    const grande = tmp('vergis-specs-grandes-')
+    writeFileSync(join(grande, 'pi-01.yaml'), SPEC('PI-01') + '# ' + 'x'.repeat(1_600_000) + '\n')
+    writeFileSync(join(grande, 'pi-02.yaml'), SPEC('PI-02', 'pages:\n  - id: resumen\n  - id: detalle\n  - id: drill\n    context: [x]\n'))
+    const r = await cliAsync(['smoke'], { cwd: declarar(decl({ probe_specs: grande })), env: env(mundo()) })
+    expect(r.all).not.toMatch(/E2BIG/)
+    expect(r.code, r.all).toBe(0)
+    expect(r.out).toMatch(/LET pi-02 vistas=2 ok=2 drill-no-medidas=drill/)
+  })
   it('PROBE_FAULT=mute → 5 (falla del transporte: va por --anillo)', async () => {
     tokenEnElHost()
     const r = await cliAsync(['smoke', '--anillo', 'vergis-1-0-0'], { cwd: declarar(decl()), env: env(mundo(), { PROBE_FAULT: 'mute' }) })
@@ -547,4 +560,52 @@ describe('los scripts remotos son sh POSIX (la VM corre dash; BusyBox ash en los
       }
     }
   }, 60_000)
+})
+
+// ─── la configuración de la sonda es TEXTO de un programa (#95): una configuración hostil no se ejecuta ───
+// La siembra del juez del PR #96: cadenas que cerrarían el literal, la plantilla, el heredoc del anillo o
+// el envoltorio del script, por los dos transportes. Vuelven intactas y no crean ningún canario.
+describe('la configuración de la sonda viaja en base64 dentro del programa: una hostil no se ejecuta', () => {
+  const can = tmp('juez96-canario-')
+  const C = (n: number) => join(can, 'CANARIO' + n)
+  const H = [
+    `'); (await import('node:fs')).writeFileSync('${C(1)}','x'); ('`,
+    `\\'); process.exit(9) // \\\\`,
+    '${(await import("node:fs")).writeFileSync("' + C(3) + '","x")} `${process.exit(9)}`',
+    '</script><script>process.exit(9)</script>',
+    'a\u2028process.exit(9)\u2029b',
+    `x\nVO_JS\ntouch ${C(6)}\nVO_JS`,
+    '$(touch ' + C(8) + ') `touch ' + C(9) + '`',
+    `x\nVO_BODY_deadbeefdeadbeefdead\ntouch ${C(7)}`,
+  ]
+  it('borde: specs del espejo hostiles → 0 y ningún canario', async () => {
+    const d = tmp('juez96-specs-')
+    writeFileSync(join(d, 'pi-01.yaml'), SPEC('PI-01') + H.map((h) => '# ' + h).join('\n') + '\n' + H.join('\n') + '\n')
+    writeFileSync(join(d, 'pi-02.yaml'), Buffer.concat([Buffer.from(SPEC('PI-02', 'pages:\n  - id: resumen\n  - id: detalle\n  - id: drill\n    context: [x]\n')), Buffer.from([0x23, 0x20, 0xff, 0xfe, 0xed, 0xa0, 0x80, 0x00, 0x0a])]))
+    const r = await cliAsync(['smoke', '--rls'], { cwd: declarar(decl({ probe_specs: d })), env: env(mundo()) })
+    expect(r.code, r.all).toBe(0)
+    expect(r.out).toMatch(/LET pi-02 vistas=2 ok=2/)
+    expect(readdirSync(can)).toEqual([])
+  })
+  it('anillo: rls_checks hostiles en la configuración → 0, ningún canario, y el token no está en el script', async () => {
+    tokenEnElHost()
+    const dump = tmp('juez96-dump-')
+    const r = await cliAsync(['smoke', '--anillo', 'vergis-1-0-0', '--rls'], { cwd: declarar(decl({ probe_specs: undefined, rls_checks: [{ route: 'pi-01', identity: 'qa', present: ['Tipo de Socio'], absent: [H[3], H[4], H[5], H[7]] }] })), env: env(mundo(), { MIRA_TOKEN_FILE: '', VERGIS_OPS_DUMP_DIR: dump }) })
+    expect(r.code, r.all).toBe(0)
+    expect(readdirSync(can)).toEqual([])
+    const scripts = readdirSync(dump).map((f) => readFileSync(join(dump, f), 'utf8'))
+    expect(scripts.length).toBeGreaterThan(0)
+    for (const s of scripts) { expect(s.includes(QA.token)).toBe(false); expect(s.includes(QA.token.split('_').pop()!)).toBe(false); expect(s).not.toMatch(/export VO_CFG|-e VO_CFG/) }
+  })
+  it('anillo: leer, contract y marks ruta corren con la constante', async () => {
+    tokenEnElHost()
+    const e = () => env(mundo(), { MIRA_TOKEN_FILE: '' })
+    const l = await cliAsync(['leer', 'pi-01', '--anillo', 'vergis-1-0-0'], { cwd: declarar(decl()), env: e() })
+    const c = await cliAsync(['contract', '--anillo', 'vergis-1-0-0'], { cwd: declarar(decl()), env: e() })
+    const m = await cliAsync(['marks', 'ruta', 'pi-01', '--anillo', 'vergis-1-0-0'], { cwd: declarar(decl()), env: e() })
+    const mb = await cliAsync(['marks', 'ruta', 'pi-01'], { cwd: declarar(decl()), env: env(mundo()) })
+    expect(l.code, l.all).toBe(0)
+    expect(c.code, c.all).toBe(0)
+    expect(m.all + mb.all).not.toMatch(/VO_CFG|ReferenceError|SyntaxError/)
+  })
 })

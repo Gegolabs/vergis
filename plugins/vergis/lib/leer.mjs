@@ -13,7 +13,7 @@ import { resolveInstallation } from './declaration.mjs'
 import { identidadDe, correrSonda, codigoDeStatus } from './acceso.mjs'
 
 const LEER_JS = String.raw`
-const cfg = JSON.parse(Buffer.from(process.env.VO_CFG || '', 'base64').toString('utf8'))
+const cfg = VO_CFG
 try {
   const r = await fetch(BASE + cfg.ruta, { headers: cabeceras(), signal: AbortSignal.timeout(120000) })
   const t = await r.text()
