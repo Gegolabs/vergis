@@ -466,6 +466,7 @@ describe('poller count: SINMEDIR no se llama corte', () => {
     process.env.VERGIS_OPS_STATE_DIR = stateDir
     const t = tmp('vergis-actos-count-')
     writeFileSync(join(t, 'p.log'), log)
+    writeFileSync(join(t, 'p.pid'), String(process.pid)) // un proceso VIVO: con uno muerto, `count` no llama medición a la cuenta (#86)
     writeRecord(join(realpathSync(dir), 'vergis-ops.json'), 'prueba', 'poller', { id: 'p-cuenta', state: 'running', container: 'borde', target: 'x', pidFile: join(t, 'p.pid'), logFile: join(t, 'p.log'), interval: '0.25', startedAt: 'ahora', instrument: 'inyector' })
     if (prev === undefined) delete process.env.VERGIS_OPS_STATE_DIR
     else process.env.VERGIS_OPS_STATE_DIR = prev

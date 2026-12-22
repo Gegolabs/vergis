@@ -63,6 +63,15 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### El poller no presenta como medición de ahora lo que no midió (#86)
+
+- **Un registro ya detenido no se recuenta.** `vergis-ops poller count` y `poller stop` sobre un poller que ya se detuvo salen con `2`, dicen de qué tramo es ese registro (arranque y detención) y no repiten su cuenta. Antes releían el log de ese tramo y lo presentaban con `MEDÍ` y una fila del corte fechada hoy.
+- **Un poller muerto no da medición.** `count` y `stop` preguntan al host si el proceso del poller vive. Si no vive, la cuenta sale como el tramo que alcanzó a muestrear, la fila del corte sale igual pero marcada (`poller NO VIVO al cerrar … tramo sin medir desde su última muestra`) y el veredicto es `NO PUDE MEDIR` (`5`), nunca `MEDÍ`.
+
+**Qué exige:** nada. Es del plugin `vergis`; el Producto no cambia.
+
+**Medido.** `tests/plugin-poller.test.ts`: registro detenido → `2` en `count` y en `stop`, con las dos fechas y sin cuenta ni fila; proceso muerto → `5`, fila marcada y sin `MEDÍ`. **Control negativo:** con `poller.mjs` de 0.55.0 caen esos dos casos y pasan los otros 22. Los casos con poller vivo (#367 y #376, y los de `tests/plugin-actos.test.ts`) siguen en verde. **Sin corroborar contra una instancia.**
+
 ## 0.55.0 — 2026-12-21
 
 En el PDF, una tabla ancha sale con todas sus columnas en una fila siempre que quepa con letra de 7 px o más; y cuando hay que partirla, cada bloque repite la columna que identifica la fila, que ahora se puede declarar en la spec.

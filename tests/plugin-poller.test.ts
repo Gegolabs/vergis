@@ -285,6 +285,8 @@ describe('#367 · la fila del corte separa sin-medir de fuera-de-predicado, y ll
     process.env.VERGIS_OPS_STATE_DIR = stateDir
     const t = tmp('vergis-poller-count-')
     writeFileSync(join(t, 'p.log'), log)
+    // el pid de esta misma prueba: un proceso VIVO, que es lo que `count` exige para llamar medición a la cuenta
+    writeFileSync(join(t, 'p.pid'), String(process.pid))
     writeRecord(join(realpathSync(dir), 'vergis-ops.json'), 'prueba', 'poller', { id: 'p-fila', state: 'running', container: 'borde', target: 'x', pidFile: join(t, 'p.pid'), logFile: join(t, 'p.log'), interval: '0.25', startedAt: 'ahora', instrument: 'inyector', ...extra })
     if (prev === undefined) delete process.env.VERGIS_OPS_STATE_DIR
     else process.env.VERGIS_OPS_STATE_DIR = prev
@@ -313,5 +315,42 @@ describe('#367 · la fila del corte separa sin-medir de fuera-de-predicado, y ll
     expect(r.code, r.all).toBe(0)
     expect(r.out).toMatch(/latencia OK máx 2500 ms \(2 OK sobre 2 s: retenidas, no cortadas\)/)
     expect(r.out).toMatch(/latencia OK máx 2500 ms · instrumento inyector \(timeout 10 s\)/)
+  })
+
+  // ─── El hallazgo de un operador (14-12): `poller stop` releyó un registro de otro día y lo presentó
+  // como la medición de ahora. Un registro detenido no se recuenta, y un proceso muerto no da medición.
+  it('registro ya detenido: count y stop se niegan, dicen de cuándo es y no presentan su cuenta', async () => {
+    const dir = decl()
+    const st = tmp()
+    await conLog(dir, st, [ok(1), ok(1.25), ok(1.5)].join('\n') + '\n', { state: 'stopped', startedAt: '2026-12-02T15:00:00.000Z', stoppedAt: '2026-12-02T15:20:00.000Z' })
+    const w = mundo({ borde: conPath(binCon(SH_TOOLS)) })
+    for (const verbo of ['count', 'stop']) {
+      const r = await cliAsync(['poller', verbo], { cwd: dir, env: env(w, { VERGIS_OPS_STATE_DIR: st }) })
+      expect(r.code, r.all).toBe(2)
+      expect(r.all).toMatch(/no hay poller vivo .*2026-12-02T15:00:00\.000Z .*2026-12-02T15:20:00\.000Z/)
+      expect(r.out).not.toMatch(/medición: \d+ muestras/)
+      expect(r.out).not.toMatch(/fila para/)
+      expect(r.out).not.toMatch(/MEDÍ/)
+    }
+  })
+
+  it('proceso muerto: la cuenta y la fila salen como tramo, con «NO PUDE MEDIR» y exit 5, nunca «MEDÍ»', async () => {
+    const dir = decl()
+    const st = tmp()
+    await conLog(dir, st, [ok(1), ok(1.25), ok(1.5)].join('\n') + '\n', { timeout: '10' })
+    const { readRecord } = await lib('state.mjs')
+    const prev = process.env.VERGIS_OPS_STATE_DIR
+    process.env.VERGIS_OPS_STATE_DIR = st
+    const rec = readRecord(join(realpathSync(dir), 'vergis-ops.json'), 'prueba', 'poller')
+    if (prev === undefined) delete process.env.VERGIS_OPS_STATE_DIR
+    else process.env.VERGIS_OPS_STATE_DIR = prev
+    writeFileSync(rec.pidFile, '2147483646') // ningún proceso tiene ese pid
+    const w = mundo({ borde: conPath(binCon(SH_TOOLS)) })
+    const r = await cliAsync(['poller', 'count'], { cwd: dir, env: env(w, { VERGIS_OPS_STATE_DIR: st }) })
+    expect(r.code, r.all).toBe(5)
+    expect(r.out).toMatch(/NO PUDE MEDIR \(exit 5\): el poller p-fila .* no estaba vivo/)
+    expect(r.out).not.toMatch(/MEDÍ/)
+    // la fila sale igual (una fila ausente hace creer que el corte no ocurrió), marcada
+    expect(r.out).toMatch(/fila para .*· poller NO VIVO al cerrar .*tramo sin medir desde su última muestra/)
   })
 })
