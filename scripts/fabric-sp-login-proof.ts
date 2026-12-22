@@ -43,6 +43,16 @@ const nomido = (msg: string): void => {
   console.log(`⚠ ${msg}`)
 }
 const primera = (e: unknown): string => String((e as Error)?.message ?? e).split('\n')[0]!.slice(0, 300)
+// La cadena entera de un error: mssql envuelve el de tedious en `originalError`, y tedious entrega el
+// fallo de la credencial como `AggregateError` ([EFEDAUTH, el error de @azure/identity]) con mensaje
+// vacío. Sin recorrerla, «por qué falló» no se puede leer.
+function cadena(e: unknown, visto = new Set<unknown>()): { code?: unknown; message?: unknown }[] {
+  if (e === null || typeof e !== 'object' || visto.has(e)) return []
+  visto.add(e)
+  const x = e as { originalError?: unknown; cause?: unknown; errors?: unknown }
+  const hijos = [x.originalError, x.cause, ...(Array.isArray(x.errors) ? x.errors : [])]
+  return [e as { code?: unknown; message?: unknown }, ...hijos.flatMap((h) => cadena(h, visto))]
+}
 
 function version(pkg: string, desde?: string): string {
   try {
@@ -86,6 +96,7 @@ async function main(): Promise<number> {
   })
   const ident = { agent: 'vergis', user: 'fab-sp-login@lab', claims: {} }
 
+  let conecto = false
   // ── L1 · conexión de producción + tipos ─────────────────────────────────────────────────────
   const dwh = createExecuteSqlDwh({ lab: perfil(cred.clientSecret) }) as ReturnType<typeof createExecuteSqlDwh> & { close(): Promise<void> }
   const t1 = Date.now()
@@ -100,6 +111,7 @@ async function main(): Promise<number> {
       ident,
     )) as { rows: Record<string, unknown>[] }
     const f = r.rows[0] ?? {}
+    conecto = true
     ok(true, `L1 · conectó con principal de servicio + secreto (encrypt:true, trustServerCertificate:false) en ${Date.now() - t1} ms`)
     const d = f['d']
     const t = f['t']
@@ -126,7 +138,10 @@ async function main(): Promise<number> {
       nomido(`L3 · la consulta larga terminó en ${Date.now() - t3} ms, antes del aborto a 1500 ms: la cancelación no se midió`)
     } catch (e) {
       const ms = Date.now() - t3
-      ok(ac.signal.aborted && ms < 10_000, `L3 · AbortSignal a 1500 ms cortó la consulta a los ${ms} ms: ${primera(e)}`)
+      // Solo la cancelación que pedimos (`ECANCEL` de mssql) prueba que el aborto cortó la consulta;
+      // cualquier otro error entre 1,5 y 10 s es una consulta que no llegó a correr o murió por otra cosa.
+      if ((e as { code?: unknown }).code !== 'ECANCEL') nomido(`L3 · la consulta larga falló a los ${ms} ms por otra razón que la cancelación: no se midió · ${primera(e)}`)
+      else ok(ac.signal.aborted && ms < 10_000, `L3 · AbortSignal a 1500 ms cortó la consulta a los ${ms} ms: ${primera(e)}`)
     } finally {
       clearTimeout(timer)
     }
@@ -168,9 +183,17 @@ async function main(): Promise<number> {
     await malo.execute({ database_ref: 'lab', sql: 'SELECT 1 AS uno' }, ident)
     ok(false, 'L2 · ✗ con el secreto alterado CONECTÓ: el control negativo no discrimina')
   } catch (e) {
-    const msg = primera(e)
-    const aadsts = /AADSTS\d+/.exec(String((e as Error)?.stack ?? '') + ' ' + JSON.stringify(e, Object.getOwnPropertyNames(e ?? {})))?.[0]
-    ok(true, `L2 · con el secreto alterado no conecta (${Date.now() - t2} ms)${aadsts ? ` · ${aadsts}` : ' · sin código AADSTS en el error'}: ${msg}`)
+    // Falla, sí — ¿pero por LA razón? Solo el rechazo de la credencial prueba el negativo: tedious lo
+    // marca `EFEDAUTH` y Entra ID lo nombra con su código `AADSTS…`. Sin red, con la capacidad apagada o
+    // con el driver roto también «no conecta», y eso es «no se midió». Del error de Entra ID se imprime
+    // solo el código: su texto lleva el id de la aplicación y de la traza.
+    const errs = cadena(e)
+    const fedauth = errs.some((x) => x.code === 'EFEDAUTH')
+    const aadsts = errs.map((x) => /AADSTS\d+/.exec(String(x.message ?? ''))?.[0]).find(Boolean)
+    const ms = Date.now() - t2
+    if (!conecto) nomido(`L2 · L1 no conectó: que el secreto alterado tampoco conecte no dice nada (${ms} ms) · ${primera(e)}`)
+    else if (fedauth && aadsts) ok(true, `L2 · con el secreto alterado Entra ID rechaza la credencial (${ms} ms) · ${aadsts}`)
+    else nomido(`L2 · con el secreto alterado no conecta (${ms} ms), pero no por el rechazo de la credencial${fedauth ? ' (EFEDAUTH sin código AADSTS)' : ''}: no se midió · ${primera(e)}`)
   } finally {
     await malo.close()
   }
