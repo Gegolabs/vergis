@@ -63,10 +63,24 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-- **Plugin `vergis`: `smoke` por el borde ya no muere con `spawn E2BIG` (#95).** La configuración de la sonda,
-  que por el borde lleva los specs del espejo, viajaba en una variable de entorno y una instalación con 471 KB
-  de specs pasaba el tope de 128 KB por variable. Ahora va en el texto del programa, por stdin: la configuración de la sonda ya no viaja por el entorno. **No exige
-  nada** al operador: basta el plugin de la versión que lo publique. El código del Producto no cambia.
+## 0.55.2 — 2026-12-22
+
+`vergis-ops smoke` por el borde deja de morir con `spawn E2BIG` cuando los specs del espejo pasan de 128 KB. El código del Producto no cambia: cambia el plugin `vergis`.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada que configurar.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.55.1 no exige restaurar nada.
+2. **El plugin `vergis` de esta versión** (`v0.55.2` en el marketplace). La imagen es la misma que la de 0.55.1 en código; cambia solo su etiqueta.
+3. **La herramienta de anillos** es la de 0.55.2 (`vergis-ops exec rollout tool 0.55.2`), como siempre; no cambió desde 0.54.0.
+
+**Sin corroborar contra una instancia.**
+
+### La configuración de la sonda viaja en el programa, no en el entorno (#95, PR #96)
+
+- **`smoke` por el borde corre con cualquier tamaño de espejo.** Por el borde, la configuración de la sonda lleva los specs del espejo, de los que `smoke` deriva las vistas. Viajaba en una variable de entorno (`VO_CFG`), y Linux admite 128 KB por variable: una instalación con 471 KB de specs veía `spawn E2BIG` y `NO CORRÍ`. Ahora va en el texto del programa de la sonda, que en los dos transportes ya viaja por stdin. La configuración de la sonda ya no viaja por el entorno: por él siguen solo la URL del borde, la ruta o el valor del token y, en `health`, `VO_ARGS`.
+- **`--anillo` también deja de pasar `VO_CFG`** por `docker exec -e`. Los verbos que usan la sonda (`smoke`, `marks`, `leer`, `contract`) leen la misma constante.
+
+**Medido.** `tests/plugin-instrumentos.test.ts`: un espejo con un spec de 1,6 MB da `0` por el borde. Doce configuraciones hostiles por los dos transportes vuelven idénticas y no ejecutan nada; el script del anillo no lleva `-e VO_CFG` ni el token. **Control negativo:** con la `lib` de 0.55.1 caen exactamente la del borde (`spawn E2BIG`) y la del anillo (`-e VO_CFG`). Revisado por un juez de otro modelo. Queda abierto, ajeno a este cambio: `marks ruta` sale con `2` por un defecto anterior a este cambio (#97).
 
 ## 0.55.1 — 2026-12-22
 

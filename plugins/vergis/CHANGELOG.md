@@ -7,6 +7,8 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
 
 ## Sin publicar
 
+## 0.55.2 — 2026-12-22
+
 - **La configuración de una sonda viaja en el texto del programa, no en el entorno (#95).** `smoke` por el
   borde lleva los specs del espejo en su configuración, y `VO_CFG` como variable de entorno topaba con los
   128 KB que Linux admite por variable (`MAX_ARG_STRLEN`): con 471 KB de specs, `spawn E2BIG`. `conConfig`
