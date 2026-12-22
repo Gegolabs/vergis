@@ -188,6 +188,17 @@ describe('smoke: todas las vistas de todos los Lets, con sus inyectores', () => 
     expect(r.out).toMatch(/LET pi-02 vistas=2 ok=2 drill-no-medidas=drill/)
     expect(r.out).toMatch(/RLS OK pi-01 qa/)
   })
+  it('por el borde, con specs del espejo de más de 128 KB (el tope de UNA variable de entorno en Linux) → 0, sin E2BIG', async () => {
+    // Defecto medido al promover 0.55.1: los specs viajaban en VO_CFG y 471 KB de specs mataban la sonda con
+    // `spawn E2BIG`. La configuración va ahora en el texto del programa, por stdin: ningún tope de entorno aplica.
+    const grande = tmp('vergis-specs-grandes-')
+    writeFileSync(join(grande, 'pi-01.yaml'), SPEC('PI-01') + '# ' + 'x'.repeat(300_000) + '\n')
+    writeFileSync(join(grande, 'pi-02.yaml'), SPEC('PI-02', 'pages:\n  - id: resumen\n  - id: detalle\n  - id: drill\n    context: [x]\n'))
+    const r = await cliAsync(['smoke'], { cwd: declarar(decl({ probe_specs: grande })), env: env(mundo()) })
+    expect(r.all).not.toMatch(/E2BIG/)
+    expect(r.code, r.all).toBe(0)
+    expect(r.out).toMatch(/LET pi-02 vistas=2 ok=2 drill-no-medidas=drill/)
+  })
   it('PROBE_FAULT=mute → 5 (falla del transporte: va por --anillo)', async () => {
     tokenEnElHost()
     const r = await cliAsync(['smoke', '--anillo', 'vergis-1-0-0'], { cwd: declarar(decl()), env: env(mundo(), { PROBE_FAULT: 'mute' }) })
