@@ -30,7 +30,7 @@ import type {
 export const renderHtmlPiece: Capability = {
   name: 'render-html-piece',
   async execute(params: unknown): Promise<unknown> {
-    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav, pinned, pinOwner, topbar, reporte } = (params ?? {}) as RenderParams
+    const { piece, title, theme: themeName, palette, meta, interactive, pages, controls, carryCtx, notas, filters, fltCarry, print, pdfUrl, contextSeals, back, drillFrom, stateKey, fltNav, pinned, pinOwner, topbar, reporte, tableFilters } = (params ?? {}) as RenderParams
     if (!piece) throw new Error('render-html-piece: falta el árbol de pieza (piece)')
     const theme = getTheme(themeName)
     // PAPEL (#65 · D6): en modo print manda la paleta declarada por el theme, ANTES de resolver los
@@ -50,7 +50,7 @@ export const renderHtmlPiece: Capability = {
     const fnav: FltNav = { ctx: fltNav?.ctx ?? carry, from: fltNav?.from }
     // El sufijo que llevan los drills: los filtros de bandeja vigentes y (#422) la miga de ESTA vista.
     const drillQ = fltQuery(flt) + (drillFrom ? `&from=${encodeURIComponent(drillFrom)}` : '')
-    const opts: RenderOpts = { tokens: chartTokens, chartVars, interactive: !!interactive, print: !!print, carry, signals, fltQ: drillQ, stateKey }
+    const opts: RenderOpts = { tokens: chartTokens, chartVars, interactive: !!interactive, print: !!print, carry, signals, fltQ: drillQ, stateKey, tableFilters: print ? tableFilters : undefined, printTableSeq: 0 }
     // CONVENCIÓN (TX-11 «una cosa, un lugar»): el selector de alcance vive en la BANDA (el sello ES
     // el control), no en la bandeja. El tab «Controles» de la bandeja queda para la maquinaria
     // (facetas de dashboard / runtime de tabla). Los selectores de alcance NO viven aquí.
@@ -295,6 +295,8 @@ const PAPEL_TABLA_CSS = `
 @media print{.layout-rows{display:block}.layout-rows>*+*{margin-top:16px}.table{break-inside:auto}.table tr{break-inside:avoid}.table thead{display:table-header-group}.table tfoot{display:table-row-group}}
 .vt-papel-compacta table{font-size:10px}.vt-papel-compacta th,.vt-papel-compacta td{padding:3px 6px}
 .vt-papel-minima table{font-size:9px}.vt-papel-minima th,.vt-papel-minima td{padding:3px 5px}
+.vt-papel-ajustada table{font-size:8px}.vt-papel-ajustada th,.vt-papel-ajustada td{padding:3px 4px}
+.vt-papel-limite table{font-size:7px}.vt-papel-limite th,.vt-papel-limite td{padding:2px 3px}
 .vt-papel td.align-right,.vt-papel th.align-right,.vt-papel td.vt-nw{white-space:nowrap}
 .vt-papel-nota{margin:0 0 6px;font-size:10px;font-style:italic;color:var(--fg-dim,#64748b)}
 .vt-papel-bloque{margin:12px 0 4px;font-size:10px;font-weight:600;color:var(--fg-dim,#64748b);break-after:avoid}

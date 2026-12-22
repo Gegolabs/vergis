@@ -197,7 +197,8 @@ import { createContractJournal } from './contract-delta'
 import { avatarMenu, csrfFactory } from './ui'
 import { gestionMenuScope } from './menu-scope'
 import { resolveBrand } from './brand-config'
-import type { InstanceBrand, TopbarParams } from '@vergis/capabilities'
+import type { InstanceBrand, TopbarParams, TableFilters } from '@vergis/capabilities'
+import { parseTableFilters } from '@vergis/capabilities'
 import { readOnlyRoleOf, resolvePins, type PinsParam } from './pinned-filters'
 import { indexHtml as renderCatalog } from './catalog'
 import { createNovedadesHandler } from './novedades'
@@ -1086,7 +1087,7 @@ async function runPi(
   headers: GateHeaders,
   nav: NavQuery = {},
   notas?: { render?: NotasRenderContext },
-  opts?: { print?: boolean; pins?: PinsParam; topbar?: TopbarParams },
+  opts?: { print?: boolean; pins?: PinsParam; topbar?: TopbarParams; tableFilters?: TableFilters },
 ): Promise<Awaited<ReturnType<typeof runSpec>>> {
   const identity = identityFor(headers)
   // Corte as-of por INGESTA: lo derivan la topología de procesos + el run-history del motor, con caché
@@ -1116,6 +1117,8 @@ async function runPi(
     pins: opts?.print ? undefined : opts?.pins,
     // CAP-238 · La barra superior: solo la página viva (ni el PDF ni el congelado: son documentos).
     topbar: opts?.print ? undefined : opts?.topbar,
+    // Los filtros de columna que el usuario tenía puestos: solo el papel los aplica (la pantalla los lleva en el navegador).
+    tableFilters: opts?.print ? opts?.tableFilters : undefined,
   })
   if (!out.ok) throw new Error(out.fallback?.reason ?? 'render falló')
   return out
@@ -1230,9 +1233,10 @@ async function invokeLet(report: Report, req: IncomingMessage, res: ServerRespon
  */
 const renderPdf = config.pdf.serviceUrl
   ? async (report: Report, headers: GateHeaders, nav: NavQuery): Promise<{ pdf: Uint8Array; filename: string }> => {
-      const out = await runPi(report, headers, nav, undefined, { print: true })
+      const tableFilters = parseTableFilters(nav.tf)
+      const out = await runPi(report, headers, nav, undefined, { print: true, tableFilters })
       const convert = createPdfClient({ serviceUrl: config.pdf.serviceUrl, timeoutMs: config.pdf.timeoutMs })
-      const filtered = !!nav.flt && Object.keys(nav.flt).length > 0
+      const filtered = (!!nav.flt && Object.keys(nav.flt).length > 0) || !!tableFilters
       return {
         pdf: await convert(out.html ?? ''),
         filename: pdfFilename(report.name, nav.page, new Date().toISOString().slice(0, 10), filtered),

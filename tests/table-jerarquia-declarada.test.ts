@@ -65,19 +65,25 @@ const PYL: TableGroupDecl = { by: ['n1', 'n2'], label: 'cuenta', open: 1 }
  * Y por #78 (regla de papel de las tablas): el papel con tabla lleva la hoja `PAPEL_TABLA_CSS` (flujo en
  * bloque, encabezado repetido, escalones). Verificado: quitando esa hoja del HTML de la rama, el hash es
  * el golden anterior; la tabla angosta queda en el escalón normal y su sección no cambia.
+ * Y por #84 (dos escalones más en la regla de papel): la hoja `PAPEL_TABLA_CSS` suma las dos reglas de
+ * `vt-papel-ajustada` y `vt-papel-limite`. Verificado: quitando esas dos líneas de la hoja, el papel da el
+ * hash anterior; solo cambia el golden de papel.
  * Y por #87 (CSV del navegador con coma decimal): diferenciado el runtime de tabla de `main` (b59109e)
  * contra la rama, lo único distinto es `vtCsvNum` y la línea de `vtCsv` que la usa; la estática y el
  * papel, sin runtime, conservan su hash.
+ * Y por el PDF con filtros de columna: lo único distinto en las tablas interactivas es `syncPdf` (reescribe el
+ * href del botón PDF con `?tf=`) y su llamada en `render()`; quitando ese bloque del HTML de la rama, el hash es
+ * el golden anterior (verificado). Estática y papel, sin runtime, conservan el suyo.
  */
 describe('golden · sin las llaves nuevas, el documento es el de main byte a byte', () => {
   const GOLDEN: Record<string, string> = {
-    'interactiva-sortBy': '0c3f2c6c4f0ed6c23d418b3873d2112b0ab4cbb8db1b1fa58f7d5fc9605f0e99',
-    'interactiva-plana': '2f5d60f219d0b3b1bebc1ee82161cc712a1f5d9692b0b72b891b0a4cd73111b7',
-    'interactiva-collapsed': '66e191d9b1c304eb9c4302794a95c1cc48b4f5b90dbc9facb6493341cd99a0d8',
-    'interactiva-drill-tones': 'e6a4f1cfa2b5ec5d63dd5a30c5900ec563515d0d385d8569eb2d9371ba2c3269',
+    'interactiva-sortBy': '76815134a97d666efdc57948a9cd1dd0e78abc0e6032c7ec85d2b419fec1ac37',
+    'interactiva-plana': '16bab7cc8b0458a8bf522c0ac01bc3ea8c0223765ae1371e19f83bad00c1504b',
+    'interactiva-collapsed': 'f474ea31890ca2f017f9b8d343ffec5c9f17a4a830187ff52520ba6c44c56beb',
+    'interactiva-drill-tones': 'fd23418af852ecb151c4b8c68d96fee503b622e2318bc8408636ea3b2e1921f9',
     estatica: '6f0854bbc31a6ba03c75474a5176edfcd761399550d1c8a6257a53f0686173cf',
-    papel: '4bbe46346045b82538da27c18df49dca4b88e6e19e574d43eca4fd1966f7fc24',
-    spec: 'c6374b388052da3e9f0ca8f235be37807c626cfd83ec871a38d72181be6d859c',
+    papel: '63cec10c7bf037736b22af185f4bbe019ca33e331eb3a3b80203109d1c9eefbd',
+    spec: '9e28aafbdc37d81388d74764499ef89e22dd9b76bd390fa3431bd613484e2ba2',
   }
   it.each(CASOS)('%s', async (n, node, opts) => {
     expect(sha(await html(node, opts))).toBe(GOLDEN[n])

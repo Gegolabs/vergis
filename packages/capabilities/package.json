@@ -12,7 +12,7 @@
     "@vergis/policy": "*",
     "mssql": "^12.7.2",
     "sql.js": "^1.14.2",
-    "tedious": "^19.2.2",
+    "tedious": "20.4.4",
     "vega": "^6.4.0",
     "vega-lite": "^6.4.3"
   }

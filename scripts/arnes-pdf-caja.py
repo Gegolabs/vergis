@@ -1,4 +1,4 @@
-"""Arnés de la CAJA DE PÁGINA (#78), parte 2 de 2: convierte y mide.
+"""Arnés de la CAJA DE PÁGINA (#78, #84), parte 2 de 2: convierte y mide.
 
 Lee el `manifiesto.json` que escribe `scripts/arnes-pdf-caja.ts`, convierte cada HTML con WeasyPrint
 —con el mismo `url_fetcher` del sidecar `vergis-pdf`, que solo admite `data:`— y mide el PDF
@@ -10,6 +10,11 @@ RESULTANTE con PyMuPDF, sin recortar a la página:
   · INCOMPLETO el PDF trae menos filas distintas que las del caso (se cuentan los folios, la llave
                de la fila, sobre el texto del PDF).
   · DENTRO     ninguna de las dos.
+  · OTRA FORMA el caso declara la forma que la tabla tiene que tener en el papel (`forma`: `entera`
+               o `partida`; y partida, el texto de `repite`) y el PDF salió con otra (#84).
+
+Además informa el cuerpo de letra más chico del PDF, en pt («letra mín»): es el de la tabla cuando el
+papel la achica.
 
 El PIE DE PÁGINA de un reporte (0.54.0: `@page` con su nombre a la izquierda y «Página N de M» a la
 derecha) va, como todo pie, en el margen inferior: fuera de la caja de contenido y dentro de la hoja.
@@ -19,8 +24,8 @@ aparte («pie N»). Cualquier otro texto en esa franja, o el pie fuera de ella, 
 
     python scripts/arnes-pdf-caja.py <OUT>
 
-rc 0 = controles válidos y todos los casos DENTRO y completos · rc 1 = controles válidos y algún caso
-DESBORDA o INCOMPLETO · rc 2 = no pude medir (falta WeasyPrint 63.1 o PyMuPDF, o el manifiesto) ·
+rc 0 = controles válidos y todos los casos DENTRO, completos y con su forma · rc 1 = controles válidos
+y algún caso DESBORDA, INCOMPLETO u OTRA FORMA · rc 2 = no pude medir (falta WeasyPrint 63.1 o PyMuPDF, o el manifiesto) ·
 rc 3 = los controles no dieron lo esperado: la corrida no vale, sea cual sea el veredicto de los casos.
 
 La versión importa: el sidecar fija WeasyPrint 63.1 (`deploy/pdf-sidecar/Dockerfile`), y otra versión
@@ -86,6 +91,7 @@ def medir(path, filas_re, filas_n):
     doc = fitz.open(stream=pdf, filetype="pdf")
     fuera = 0
     max_x = 0.0
+    letra_min = 0.0
     ejemplo = ""
     flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_MEDIABOX_CLIP
     texto = []
@@ -99,6 +105,7 @@ def medir(path, filas_re, filas_n):
                         continue
                     r = fitz.Rect(sp["bbox"])
                     max_x = max(max_x, r.x1)
+                    letra_min = sp["size"] if letra_min == 0 else min(letra_min, sp["size"])
                     if not caja.contains(r) and es_pie(sp["text"], r, W, H, pie):
                         pies += 1
                         continue
@@ -114,7 +121,9 @@ def medir(path, filas_re, filas_n):
             if r.x1 > W - MARGEN + TOL or r.x0 < MARGEN - TOL:
                 fuera += 1
         texto.append(p.get_text("text", flags=fitz.TEXTFLAGS_TEXT & ~fitz.TEXT_MEDIABOX_CLIP))
-    vistas = len(set(re.findall(filas_re, "".join(texto))))
+    todo = "".join(texto)
+    plano = " ".join(todo.split())
+    vistas = len(set(re.findall(filas_re, todo)))
     caja_x = doc[0].rect.width - MARGEN
     return {
         "veredicto": "DESBORDA" if fuera else "DENTRO",
@@ -126,8 +135,10 @@ def medir(path, filas_re, filas_n):
         "caja_x": caja_x,
         "filas": vistas,
         "ejemplo": ejemplo,
-        "partida": "bloques de columnas" in "".join(texto),
-        "compacta": "compacta para el ancho" in "".join(texto),
+        "partida": "bloques de columnas" in plano,
+        "compacta": "compacta para el ancho" in plano,
+        "letra_min": letra_min,
+        "texto": plano,
     }
 
 
@@ -148,8 +159,16 @@ def main():
         m = medir(os.path.join(out, c["archivo"]), man["filasRe"], c["filas"])
         estado = m["veredicto"] + (" INCOMPLETO" if m["incompleto"] else "")
         forma = " · partida" if m["partida"] else (" · compacta" if m["compacta"] else "")
-        linea = (f"{estado:<20} {c['archivo']:<34} {m['paginas']:>3} pág · fuera {m['fuera']:>4} · pie {m['pies']:>3} · "
-                 f"x máx {m['max_x']:.0f}/{m['caja_x']:.0f} pt · filas {m['filas']}/{c['filas']}{forma}"
+        # #84 · La forma exigida: entera = no partida; partida = partida y con lo que tiene que repetir.
+        otra = False
+        if c.get("forma") == "entera":
+            otra = m["partida"]
+        elif c.get("forma") == "partida":
+            otra = not m["partida"] or (c.get("repite") is not None and c["repite"] not in m["texto"])
+        if otra:
+            estado += " OTRA FORMA"
+        linea = (f"{estado:<20} {c['archivo']:<38} {m['paginas']:>3} pág · fuera {m['fuera']:>4} · pie {m['pies']:>3} · "
+                 f"x máx {m['max_x']:.0f}/{m['caja_x']:.0f} pt · filas {m['filas']}/{c['filas']} · letra mín {m['letra_min']:.2f} pt{forma}"
                  + (f" · p.ej. {m['ejemplo']}" if m["ejemplo"] else ""))
         if c.get("espera"):
             # Los controles miden el instrumento, no el producto: solo cuenta la caja.
@@ -157,7 +176,7 @@ def main():
             controles_ok &= bien
             print(("CONTROL ok   " if bien else "CONTROL MAL  ") + linea + f" (espera {c['espera']})")
         else:
-            malos += 1 if (m["veredicto"] != "DENTRO" or m["incompleto"]) else 0
+            malos += 1 if (m["veredicto"] != "DENTRO" or m["incompleto"] or otra) else 0
             print("             " + linea)
     if not controles_ok:
         print("LA CORRIDA NO VALE: un control no dio lo esperado (negativo DESBORDA, positivo DENTRO)")

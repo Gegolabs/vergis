@@ -1716,8 +1716,24 @@ function vtBootstrap(root){
       return head + (collapsed ? '' : renderNodeTree(rc, g.child, depth+1, path+SEP));
     }).join('');
   }
+  /* El PDF lo arma el servidor desde la URL del botón: los filtros de COLUMNA viven acá, así que viajan
+     en \`tf\` (clave = posición de esta tabla entre las .vtable). Se reescribe el href en cada render,
+     no al hacer clic: así también sirve «abrir en otra pestaña» y copiar el enlace. */
+  function syncPdf(){
+    var a=document.querySelector('.tray .tray-pdfbtn'); if(!a) return;
+    var reg=(window.__vtTf=window.__vtTf||{});
+    var f={facets:{},numFilters:{},dateFilters:{},colSearch:{},globalSearch:state.globalSearch||''}, any=!!state.globalSearch, k;
+    for(k in state.facets){ if((state.facets[k]||[]).length){ f.facets[k]=state.facets[k]; any=true; } }
+    for(k in state.numFilters){ if(state.numFilters[k]){ f.numFilters[k]=state.numFilters[k]; any=true; } }
+    for(k in state.dateFilters){ if(state.dateFilters[k]){ f.dateFilters[k]=state.dateFilters[k]; any=true; } }
+    for(k in state.colSearch){ if(state.colSearch[k]){ f.colSearch[k]=state.colSearch[k]; any=true; } }
+    if(any) reg[vtIdx]=f; else delete reg[vtIdx];
+    if(a.__vtBase==null) a.__vtBase=a.getAttribute('href');
+    a.setAttribute('href', Object.keys(reg).length ? a.__vtBase+(a.__vtBase.indexOf('?')<0?'?':'&')+'tf='+encodeURIComponent(JSON.stringify(reg)) : a.__vtBase);
+  }
   function render(){
     rendered = true;
+    syncPdf();
     var rc = renderCols(), ncols = rc.length + nactions;
     var view = vtApply(rows, state);
     if(state.groupLevels.length){

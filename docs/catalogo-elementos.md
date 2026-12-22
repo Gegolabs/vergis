@@ -444,6 +444,34 @@ data:
   demás, y uno no declarado en `data:` rechaza la spec (`dangling-data-reference`).
 - El rótulo interpolado es el que llevan la cabecera, el filtro de columna, la agrupación y el CSV.
 
+**Receta · tabla semanal con la fecha de cada día.** El texto fijo y el valor conviven en el mismo
+`label`, y el dataset del rótulo calcula las fechas desde el `ctx` (el control de semana) con la
+aritmética de fechas del motor, no la plantilla:
+
+```yaml
+- table:
+    data: data.plan
+    columns:
+      - { field: persona, label: "Persona" }
+      - { field: lun, label: "lunes {{data.dias.lun}}" }   # lunes 7
+      - { field: mar, label: "martes {{data.dias.mar}}" }  # martes 8
+data:
+  dias:
+    capability: fabric-warehouse
+    params: { sql: "SELECT DAY(:ctx.semana) AS lun, DAY(DATEADD(day, 1, :ctx.semana)) AS mar" }
+    shape: { type: rows, fields: { lun: integer, mar: integer } }
+```
+
+- **El dataset del rótulo, con `shape: rows`.** El rótulo toma la primera fila con cualquiera de las dos
+  formas, pero difieren cuando la consulta no devuelve filas: con `single_row` la vista entera falla
+  (`mira/quality` · `shape-empty`); con `rows` el rótulo cae al texto sin llaves (`lunes`) y la tabla se
+  sirve igual.
+
+- Pide el **día como número o texto** en la consulta: una columna `DATE` se interpola entera, en ISO
+  (`2026-12-07`), porque el rótulo no formatea.
+- La plantilla **no** hace aritmética de fechas ni lee `{{ctx.…}}` directo: lo que se calcula, se
+  calcula en el dataset.
+
 ## 4·septies · Negativos en rojo — convención de plataforma, con salida por columna
 
 **Toda cifra cuyo valor mostrado es negativo se pinta de rojo**, sin que el spec lo pida: en las celdas
@@ -704,6 +732,71 @@ Total                               −380    −250   −130
   (`table-group-static`): la tabla estática no agrupa.
 - **Sin estas llaves, nada cambia:** ni el HTML de la tabla, ni su payload, ni el runtime llevan un
   byte de esta capacidad.
+
+## 4·quaterdecies · La tabla en papel: el ancho de la hoja y la columna que identifica la fila (`columns[].rowHeader`)
+
+El PDF sale en A4 apaisado. El conversor no achica ni parte una tabla que no cabe: lo que pasa del
+borde de la hoja se pierde. Por eso el servidor decide la forma de cada tabla **antes** de convertir,
+con el dato a la vista. Nada de esto cambia la tabla en pantalla.
+
+**1. Primero, todas las columnas en una fila.** El servidor estima el ancho mínimo de la tabla (la
+palabra más larga de cada columna; el texto entero en números y fechas, que no se parten; el pie de
+totales cuenta) y elige la letra más grande con que cabe:
+
+| Escalón | Letra | Cuándo |
+|--|--|--|
+| normal | 13 px (9,75 pt) | la tabla de siempre; sale sin ninguna marca |
+| compacta | 10 px (7,5 pt) | |
+| mínima | 9 px (6,75 pt) | |
+| ajustada | 8 px (6 pt) | |
+| límite | 7 px (5,25 pt) | el piso: de ahí para abajo no se achica |
+
+Fuera del escalón normal, una línea bajo el título lo declara: «Tabla compacta para el ancho de la
+página».
+
+**2. Si ni a 7 px cabe, se parte por columnas.** Bloques uno debajo del otro, cada uno con su rótulo
+(«Columnas 1–13 de 21»), su pie de totales y **las columnas que identifican la fila repetidas**, para
+que cada bloque se pueda leer solo. La letra de una tabla partida se elige entre 9, 8 y 7 px, en este
+orden: la que deja menos bloques fuera de la hoja (un bloque se sale solo si trae una columna que
+sola no cabe), la que conserva más columnas de identificación,
+la que da menos bloques y, a igualdad, la más grande. La línea bajo el título dice en cuántos bloques
+quedó y qué columnas repite.
+
+**Qué columnas se repiten**, en este orden:
+
+1. Las que la spec declara con **`rowHeader: true`**.
+2. Si ninguna lo declara, las que declaran `groupBy: true`.
+3. Si tampoco, **la primera columna que distingue filas**: la primera con más de un valor entre las
+   filas que van al papel. Una primera columna con un solo valor —la deja así, por ejemplo, un filtro—
+   no identifica nada, y se salta. La regla no mira qué clase de columna es: si las de texto traen
+   todas un solo valor, la elegida puede ser un monto. Para decidirlo, declarar `rowHeader`.
+
+```yaml
+- table:
+    data: data.saldos
+    columns:
+      - { field: empresa, label: "Empresa" }
+      - { field: cliente, label: "Cliente", rowHeader: true }
+      - { field: codigo,  label: "Código",  rowHeader: true }
+      - { field: saldo,   label: "Saldo", format: int_0, align: right, total: sum }
+      # … y quince columnas más de montos
+```
+
+Con esa spec, si la tabla se parte, cada bloque trae «Cliente» y «Código» en su lugar, y la nota dice
+«Tabla partida en 2 bloques de columnas para el ancho de la página; cada bloque repite Cliente, Código».
+
+- **`rowHeader`** es booleano. Otro valor **rechaza la spec** (`table-column-rowheader-invalid`).
+  `rowHeader: false` equivale a no declararlo: no saca a la columna de las reglas 2 y 3.
+- **Solo actúa en una tabla partida.** En pantalla, en el CSV y en una tabla que cabe en la hoja no
+  cambia nada.
+- **Conviene declarar pocas y angostas.** Cada columna repetida le quita ancho a todos los bloques. Si
+  las declaradas no caben junto a cada una de las demás columnas, se repite solo la primera declarada;
+  y si ni ella cabe, ninguna.
+- **El estimador es conservador a propósito**: ante la duda elige una letra más chica o parte, porque
+  equivocarse para el otro lado es una tabla que se sale de la hoja. Una tabla puede salir a 7 px
+  aunque a 8 px hubiera cabido.
+- **Límite conocido:** el ancho que se estima es el de la hoja entera. Una tabla dentro de una grilla
+  de varias columnas (`layout: grid`) tiene menos ancho que el estimado.
 
 ## 5 · El resto del catálogo: diseñado, no construido
 

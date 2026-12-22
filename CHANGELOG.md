@@ -63,6 +63,73 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+## 0.55.0 — 2026-12-21
+
+En el PDF, una tabla ancha sale con todas sus columnas en una fila siempre que quepa con letra de 7 px o más; y cuando hay que partirla, cada bloque repite la columna que identifica la fila, que ahora se puede declarar en la spec.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada que configurar.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.54.3 no exige restaurar nada.
+2. **Cambia la forma de algunas tablas en el PDF.** Una tabla que en 0.54.3 salía partida en bloques puede salir ahora entera, con letra de 8 o 7 px (6 o 5,25 pt). Una tabla que sigue partida puede traer menos bloques, con letra más chica, y repetir otra columna: si la primera columna trae un solo valor, se repite la primera que distingue filas. La pantalla y el CSV no cambian.
+3. **Clave nueva del lenguaje, opcional:** `table.columns[].rowHeader: true` marca las columnas que identifican la fila. Una spec que no la usa sigue siendo válida.
+4. **La herramienta de anillos** es la de 0.55.0 (`vergis-ops exec rollout tool 0.55.0`), como siempre; no cambió desde 0.54.0.
+5. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** se midió con el motor del sidecar (WeasyPrint 63.1) y solo sus familias de fuentes (DejaVu y Liberation), pero **fuera del contenedor**; y sobre una tabla sintética con la forma de la que motivó el pedido, no sobre esa tabla. La legibilidad a 7 px se juzgó en pantalla y por la altura de la letra, no sobre una hoja impresa.
+
+### La tabla ancha, en una fila; y partida, con la columna que identifica la fila (#84)
+
+Pedido de un cliente: una tabla de 21 columnas salía en el PDF con 18 arriba y un bloque final de 3, y lo que cada bloque repetía era una primera columna con un solo valor.
+
+- **Dos escalones más antes de partir.** A los tres de 0.54.0 (13, 10 y 9 px) se suman **ajustada** (8 px) y **límite** (7 px = 5,25 pt). El piso sale de la medición: con la fuente del sidecar, a 7 px la altura de x es 1,01 mm y la de un dígito 1,37 mm; a 6 px la altura de x baja a 0,87 mm, bajo los 0,9 mm que se usan como mínimo para letra chica impresa.
+- **Una tabla partida usa la letra que le conviene.** Entre 9, 8 y 7 px elige, en este orden: la que deja menos bloques fuera de la hoja (un bloque se sale solo si trae una columna que sola no cabe), la que conserva más columnas de identificación, la que da menos bloques y, a igualdad, la más grande.
+- **`columns[].rowHeader: true`** declara las columnas que identifican la fila; son las que cada bloque repite. Solo booleano: otro valor rechaza la spec (`table-column-rowheader-invalid`). Sin ninguna declarada valen las `groupBy: true`, como en 0.54.0.
+- **Por omisión, la primera columna que distingue filas**, y ya no la primera a secas: una columna con un solo valor entre las filas que van al papel se salta.
+
+CAP-240; el lenguaje, en [`docs/catalogo-elementos.md`](docs/catalogo-elementos.md) §4·quaterdecies.
+
+**Medido.** Con el arnés de la caja de página (`scripts/arnes-pdf-caja.ts` + `.py`, fuera de CI; WeasyPrint 63.1 y PyMuPDF), que suma dos casos por theme y un veredicto nuevo, **OTRA FORMA**, para el caso que declara la forma que su tabla tiene que tener:
+
+- La tabla de 21 columnas con montos de seis cifras y pie de totales: **entera**, dentro de la caja, 60 de 60 filas, letra de 5,25 pt, en `default` y `roble`.
+- La misma con montos de nueve cifras: **partida en 2 bloques** a 6,75 pt, y cada bloque repite «Socio» (la primera columna trae un solo valor).
+- Los 14 casos de 0.54.0 siguen dentro de la caja y completos. La tabla de 14 columnas, que salía en 2 bloques, sale entera a 6 pt; la de 30, que salía en 3 bloques a 6,75 pt, sale en 2 bloques a 5,25 pt.
+- **Control negativo:** el mismo arnés contra el render de 0.54.3 da 4 casos con OTRA FORMA (los dos de 21 columnas, en los dos themes) y rc 1. Los controles del instrumento (una tabla forzada a 3.000 px, DESBORDA; una de 4 columnas, DENTRO) dieron lo esperado en las dos corridas.
+- Antes de diseñar se barrió la letra de la tabla entera, de 9 a 5 px: la de montos de seis cifras cabe de verdad a 8 px sin totales y a 7 px con ellos; el estimador, conservador, elige 7 px en los dos casos.
+
+`tests/papel-tabla.test.ts` (en CI): los cinco escalones, la tabla que no cabe a 9 px y sale entera a 8 o a 7, la elección del escalón de una tabla partida, la identificación por omisión, `rowHeader` sobre `groupBy`, la tabla de 21 columnas por el render (una sola tabla con sus 21 encabezados; partida, lo que repite cada bloque) y la validación del lenguaje.
+
+## 0.54.3 — 2026-12-18
+
+El PDF de una vista respeta los filtros de columna que el usuario tiene puestos en la tabla, y el conector a SQL Server sube a una versión que cierra una vulnerabilidad publicada.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada que configurar.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.54.2 no exige restaurar nada.
+2. **Cambia el conector a SQL Server y las librerías con que se inicia sesión en Fabric** (tedious 20.0.0 → 20.4.4, `@azure/identity` 4.13.1 → 4.14.1, `@azure/msal-node` 7.1.2 → 7.2.4). Lo medimos en nuestro terreno Fabric con principal de servicio y TLS estricto. **Después de actualizar, compruebe que un reporte carga datos; si no conecta, vuelva a la imagen anterior.**
+3. **Dos límites conocidos del PDF con filtros:** con cientos de valores marcados en un filtro de columna, el botón PDF puede responder error 431 en vez de descargar (#76); y «crear reporte» desde una vista filtrada todavía no guarda los filtros de columna, así que el reporte trae todas las filas (#81).
+4. **La herramienta de anillos** es la de 0.54.3 (`vergis-ops exec rollout tool 0.54.3`), como siempre; no cambió desde 0.54.0.
+5. **Plugins:** sin cambios propios.
+
+**Sin corroborar contra una instancia:** el PDF se midió en el HTML que va al conversor, no en un PDF real convertido; el conector se midió contra el Fabric propio (F2), no contra el warehouse de una instancia.
+
+### El PDF respeta los filtros de columna (#65, PR #74)
+
+El estado de filtros de una tabla (facetas, rangos de número y de fecha, búsqueda global y por columna) vive en el navegador; el PDF lo arma el servidor desde la URL del botón, y traía todas las filas. El runtime reescribe el `href` del botón con `?tf=` (clave = posición de la tabla interactiva entre las `.vtable`), el servidor lo sanea (`parseTableFilters`: tope de tamaño, tipos, claves) y el papel lo aplica con `vtApply`, la misma función de pantalla, **sobre las filas que la seguridad por fila ya autorizó**: el filtro solo quita filas. El pie de totales suma lo filtrado, la tabla lleva «Tabla filtrada: N de M filas» y el archivo, `--filtrado`. Sin `tf`, el papel sale como antes.
+
+**Medido.** `tests/pdf-filtros-columna.test.ts` (cada clase de filtro, combinados, vacío, totales, varias tablas, saneo) y `tests/pdf-filtros-cable.test.ts` (el cable entero URL → `runSpec` → Mira → papel, escrito por el juez). Revisado por un juez de otro modelo. **Sin corroborar** en un PDF real ni en un navegador real (el runtime se midió en jsdom, fuera del repositorio).
+
+### Conector a SQL Server: tedious 20.4.4 (GHSA-2mw9-3rwf-qwcg, PR #67)
+
+El aviso (alto, publicado el 2026-12-14) afecta a tedious `<= 20.4.0`: un servidor malicioso o suplantado puede colgar el proceso durante el inicio de sesión. Todos los accesos de producción ya usaban `encrypt: true` y `trustServerCertificate: false`, la mitigación del propio aviso. Se fija `tedious` en 20.4.4 por override, una sola copia en el árbol. **Medido** en el terreno Fabric propio con `fab:sp-login` (#73): conexión con principal de servicio y TLS estricto, `DATE`, `DATETIME2` y `DECIMAL` leídos con su valor, negativo con secreto alterado, cancelación y topes de la consola; y `fab:proof` sin fallos. Revisado por un juez de otro modelo.
+
+### Dependencias: el lock deja de arrastrar vega 6.2.0 anidado (PR #66)
+
+`npm ci` rechazaba el lock desde el 2026-12-18 sin que ningún commit lo cambiara (un cambio externo al repositorio); la imagen tampoco se construía. Se quitan las copias anidadas de vega del workspace; ninguna versión sube.
+
+### Documentación: la tabla semanal con la fecha de cada día (PR #75)
+
+Receta en [`docs/catalogo-elementos.md`](docs/catalogo-elementos.md) §4·sexies para el rótulo de columna derivado del dato (CAP-216, desde 0.40.0): «lunes 7», con el día calculado en el dataset del rótulo, que va con `shape: rows` (con `single_row`, una consulta sin filas hace fallar la vista entera).
+
 ## 0.54.2 — 2026-12-08
 
 El mismo Producto que 0.54.1, construido desde el historial del repositorio reescrito el 2026-12-08. Ninguna línea de código cambia.

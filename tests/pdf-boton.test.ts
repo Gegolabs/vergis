@@ -56,14 +56,14 @@ describe('bandeja · el PDF en «Sacar una copia» (D9 · CAP-238)', () => {
 
   it('sin pdfUrl → superficie idéntica a hoy: ni botón ni sección', async () => {
     const html = await render({ piece: PIECE })
-    expect(html).not.toContain('tray-pdfbtn')
+    expect(html).not.toContain('class="tray-pdfbtn')
     // Sin PDF del servidor, «Imprimir» queda como el único camino al papel.
     expect(html).toContain('<button type="button" class="tray-print tray-copia-btn" onclick="window.print()">Imprimir</button>')
   })
 
   it('en print el botón no existe (el shell de la bandeja no se compone)', async () => {
     const html = await render({ piece: PIECE, pdfUrl: '/pi-01/pdf', print: true })
-    expect(html).not.toContain('tray-pdfbtn')
+    expect(html).not.toContain('class="tray-pdfbtn')
     expect(html).not.toContain('tray-copia')
   })
 
@@ -73,7 +73,7 @@ describe('bandeja · el PDF en «Sacar una copia» (D9 · CAP-238)', () => {
       expect(html).toContain('id="vergis-tt-vista" class="tray-tabin" checked')
       expect(html).not.toMatch(/id="vergis-tt-(controles|config)"[^>]*\schecked/)
       expect(html).toContain('Este PI no tiene filtros.')
-      expect(html.includes('tray-pdfbtn')).toBe(!!pdfUrl)
+      expect(html.includes('class="tray-pdfbtn')).toBe(!!pdfUrl)
     }
   })
 })
