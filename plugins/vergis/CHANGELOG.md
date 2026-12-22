@@ -7,6 +7,11 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
 
 ## Sin publicar
 
+- **`count` y `stop` del poller (#86)** se niegan ante un registro con `state: 'stopped'` y preguntan al host
+  si el proceso vive (`vo_i_alive`) antes de matarlo: `vo_i_kill` sale 0 haya o no proceso, así que su
+  `STOPPED` no prueba nada. Con el proceso muerto, la fila del corte se emite igual, marcada, y el exit es 5.
+  El registro detenido guarda `aliveAtStop`.
+
 ## 0.55.0 — 2026-12-21
 
 Sin cambios propios del plugin: sube en lockstep con el Producto.
