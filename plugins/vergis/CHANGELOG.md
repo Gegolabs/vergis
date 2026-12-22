@@ -11,7 +11,8 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
   borde lleva los specs del espejo en su configuración, y `VO_CFG` como variable de entorno topaba con los
   128 KB que Linux admite por variable (`MAX_ARG_STRLEN`): con 471 KB de specs, `spawn E2BIG`. `conConfig`
   antepone la constante `VO_CFG` al programa, que en los dos transportes ya va por stdin; `smoke`, `marks`,
-  `leer` y `contract` la leen de ahí. Ninguna variable de entorno de la sonda lleva datos.
+  `leer` y `contract` la leen de ahí. La configuración de la sonda ya no viaja por el entorno (siguen por él solo la URL del borde, la ruta o el
+  valor del token y, en `health`, `VO_ARGS`: chicos y acotados).
 
 ## 0.55.1 — 2026-12-22
 
