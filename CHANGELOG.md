@@ -63,14 +63,28 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### El poller no presenta como medición de ahora lo que no midió (#86)
+## 0.55.1 — 2026-12-22
+
+El poller con que se mide un corte deja de presentar como medición de ahora lo que no midió. El código del Producto no cambia: cambian el plugin `vergis` y un guion del laboratorio.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada que configurar.** Sin migración ni cambio de esquema, sin variable de entorno nueva. Volver a 0.55.0 no exige restaurar nada.
+2. **El plugin `vergis` cambia dos salidas del poller.** `vergis-ops poller count` y `poller stop` salen con `2` ante un poller ya detenido, y con `5` (`NO PUDE MEDIR`) cuando el poller no vive o el host no contesta si vive. Un operador que lea el exit de esos verbos tiene que esperar esos dos.
+3. **La herramienta de anillos** es la de 0.55.1 (`vergis-ops exec rollout tool 0.55.1`), como siempre; no cambió desde 0.54.0.
+
+**Sin corroborar contra una instancia** ni en el banco con BusyBox real (#91).
+
+### El poller no presenta como medición de ahora lo que no midió (#86, PR #87)
 
 - **Un registro ya detenido no se recuenta.** `vergis-ops poller count` y `poller stop` sobre un poller que ya se detuvo salen con `2`, dicen de qué tramo es ese registro (arranque y detención) y no repiten su cuenta. Antes releían el log de ese tramo y lo presentaban con `MEDÍ` y una fila del corte fechada hoy.
-- **Un poller muerto no da medición.** `count` y `stop` preguntan al host si el proceso del poller vive. Si no vive, la cuenta sale como el tramo que alcanzó a muestrear, la fila del corte sale igual pero marcada (`poller NO VIVO al cerrar … tramo sin medir desde su última muestra`) y el veredicto es `NO PUDE MEDIR` (`5`), nunca `MEDÍ`.
+- **Un poller muerto no da medición.** `count` y `stop` preguntan al host si el proceso del poller vive, con tres respuestas: vive, no vive y no pude preguntar. Si no vive, la cuenta sale como el tramo que alcanzó a muestrear, la fila del corte sale igual pero marcada (`poller NO VIVO al cerrar … tramo sin medir desde su última muestra`) y el veredicto es `NO PUDE MEDIR` (`5`), nunca `MEDÍ`. Si el host no contesta la pregunta, también es `5`, y la fila dice `vida del poller SIN VERIFICAR`: no afirma que esté muerto ni que esté vivo.
 
-**Qué exige:** nada. Es del plugin `vergis`; el Producto no cambia.
+**Medido.** `tests/plugin-poller.test.ts`: registro detenido → `2` en `count` y en `stop`, con las dos fechas y sin cuenta ni fila; proceso muerto → `5`, fila marcada y sin `MEDÍ`; pregunta de vida fallida con el proceso vivo → `5`, «SIN VERIFICAR» y nunca «NO VIVO» (escrita por el juez). **Control negativo:** con `poller.mjs` de 0.55.0 caen los dos casos del registro detenido y del proceso muerto, y pasan los otros 22. Revisado por un juez de otro modelo. Mejoras que quedan abiertas: #88 a #93.
 
-**Medido.** `tests/plugin-poller.test.ts`: registro detenido → `2` en `count` y en `stop`, con las dos fechas y sin cuenta ni fila; proceso muerto → `5`, fila marcada y sin `MEDÍ`. **Control negativo:** con `poller.mjs` de 0.55.0 caen esos dos casos y pasan los otros 22. Los casos con poller vivo (#367 y #376, y los de `tests/plugin-actos.test.ts`) siguen en verde. **Sin corroborar contra una instancia.**
+### Laboratorio: `fab:sp-login` (PR #73)
+
+`npm run fab:sp-login` repite contra el terreno Fabric propio el inicio de sesión de producción, con principal de servicio, secreto y TLS estricto, y no pisa `fab:proof`. El control negativo (secreto alterado) solo da verde con el rechazo de la credencial, y la cancelación solo con la cancelación pedida: cualquier otro error es «no se midió». Fuera de la imagen y de CI. Revisado por un juez de otro modelo.
 
 ## 0.55.0 — 2026-12-21
 

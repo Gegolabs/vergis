@@ -7,10 +7,14 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
 
 ## Sin publicar
 
+## 0.55.1 — 2026-12-22
+
 - **`count` y `stop` del poller (#86)** se niegan ante un registro con `state: 'stopped'` y preguntan al host
-  si el proceso vive (`vo_i_alive`) antes de matarlo: `vo_i_kill` sale 0 haya o no proceso, así que su
+  si el proceso vive (`vo_i_life`) antes de matarlo: `vo_i_kill` sale 0 haya o no proceso, así que su
   `STOPPED` no prueba nada. Con el proceso muerto, la fila del corte se emite igual, marcada, y el exit es 5.
-  El registro detenido guarda `aliveAtStop`.
+  La vida tiene tres respuestas (`vo_i_life`: ALIVE, DEAD, NOASK); con NOASK el exit es 5 y la fila dice
+  «SIN VERIFICAR», sin llamar muerto ni vivo al proceso (C-1 del juez). El registro detenido guarda
+  `aliveAtStop` (`null` si no se pudo preguntar).
 
 ## 0.55.0 — 2026-12-21
 
