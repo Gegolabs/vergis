@@ -67,6 +67,9 @@ vo_i_head1() { if [ "$VO_FLAVOR" = node ]; then vo_i_node 'try { process.stdout.
 vo_i_rm() { if [ "$VO_FLAVOR" = node ]; then vo_i_node 'require("fs").rmSync(process.argv[1], { force: true })' "$1"; else $DOCKER exec "$VO_CT" rm -f "$1"; fi; }
 vo_i_now() { if [ "$VO_FLAVOR" = node ]; then vo_i_node 'try { process.stdout.write(require("fs").readFileSync("/proc/uptime", "utf8").split(" ")[0]) } catch { process.stdout.write(require("os").uptime().toFixed(2)) }' 2>/dev/null; else $DOCKER exec "$VO_CT" cut -d' ' -f1 /proc/uptime 2>/dev/null; fi; }
 vo_i_alive() { if [ "$VO_FLAVOR" = node ]; then vo_i_node 'process.kill(Number(require("fs").readFileSync(process.argv[1], "utf8")), 0)' "$1" >/dev/null 2>&1; else $DOCKER exec "$VO_CT" sh -c "kill -0 \"\$(cat $1)\" 2>/dev/null"; fi; }
+# La VIDA del poller, con tres respuestas: imprime ALIVE o DEAD solo si pudo preguntar ADENTRO del contenedor;
+# si el exec falla (daemon, contenedor, permisos) no imprime nada, y eso es «no pude preguntar», no «muerto».
+vo_i_life() { if [ "$VO_FLAVOR" = node ]; then vo_i_node 'let p; try { p = Number(require("fs").readFileSync(process.argv[1], "utf8")) } catch { process.stdout.write("DEAD"); process.exit(0) } try { process.kill(p, 0); process.stdout.write("ALIVE") } catch (e) { if (e.code === "ESRCH") process.stdout.write("DEAD") }' "$1" 2>/dev/null; else $DOCKER exec "$VO_CT" sh -c "if kill -0 \"\$(cat $1 2>/dev/null)\" 2>/dev/null; then echo ALIVE; else echo DEAD; fi" 2>/dev/null; fi; }
 vo_i_kill() { if [ "$VO_FLAVOR" = node ]; then vo_i_node 'const f = require("fs"); try { process.kill(Number(f.readFileSync(process.argv[1], "utf8"))) } catch {} f.rmSync(process.argv[1], { force: true })' "$1"; else $DOCKER exec "$VO_CT" sh -c "kill \"\$(cat $1)\" 2>/dev/null; rm -f $1"; fi; }
 # La fase de un anillo por la ruta del instrumento (la espera del standby del CN-1).
 vo_i_phase() { if [ "$VO_FLAVOR" = node ]; then vo_i_node 'fetch(process.argv[1], { signal: AbortSignal.timeout(2000) }).then((r) => r.text()).then((b) => { try { const p = JSON.parse(b).phase; if (typeof p === "string") process.stdout.write(p) } catch {} }, () => {})' "$1" 2>/dev/null; else $DOCKER exec "$VO_CT" wget -q -T 2 -O- "$1" 2>/dev/null | tr -d '\r\n' | sed -n 's/.*"phase"[[:space:]]*:[[:space:]]*"\([a-z-]*\)".*/\1/p'; fi; }
@@ -215,7 +218,7 @@ async function count(decl, ins, { stop = false } = {}) {
   // es dar un resultado sin haber medido. Se niega y dice de cuándo es.
   if (rec.state === 'stopped') fail(EXIT.NOT_RUN, `no hay poller vivo que ${stop ? 'detener' : 'contar'}: el último (${rec.id}) corrió desde ${rec.startedAt} y se detuvo ${rec.stoppedAt ?? 'en fecha sin registrar'}. Su medición es de ese tramo, no de ahora, y no la repito como si lo fuera. Para medir, arranca uno con \`vergis-ops poller start\`.`)
   const body = String.raw`${recordSh(rec)}
-if vo_i_alive ${rec.pidFile}; then echo ALIVE; else echo DEAD; fi
+case "$(vo_i_life ${rec.pidFile})" in ALIVE) echo ALIVE ;; DEAD) echo DEAD ;; *) echo NOASK ;; esac
 ${stop ? `vo_i_kill ${rec.pidFile} && echo STOPPED` : ''}
 if ! vo_i_has ${rec.logFile}; then echo NOLOG; exit 0; fi
 vo_i_cat ${rec.logFile} | ${COUNT_AWK}`
@@ -223,8 +226,10 @@ vo_i_cat ${rec.logFile} | ${COUNT_AWK}`
   if (r.lines.includes('NOLOG')) fail(EXIT.MUTE, `el log del poller (${rec.logFile}) no está en «${rec.container}»: ¿se recreó el contenedor del instrumento? La medición no existe.`)
   const c = parseCount(r.lines)
   if (!c) fail(EXIT.MUTE, 'el host no devolvió la cuenta del poller.')
+  // Tres respuestas, no dos: «vive», «no vive» y «no pude preguntar». La tercera no se llama muerto ni vivo.
   const alive = r.lines.includes('ALIVE')
-  if (stop) writeRecord(decl.path, ins.id, 'poller', { ...rec, state: 'stopped', stoppedAt: new Date().toISOString(), final: c, aliveAtStop: alive })
+  const asked = alive || r.lines.includes('DEAD')
+  if (stop) writeRecord(decl.path, ins.id, 'poller', { ...rec, state: 'stopped', stoppedAt: new Date().toISOString(), final: c, aliveAtStop: asked ? alive : null })
   out(`== vergis-ops poller ${stop ? 'stop' : 'count'} · ${ins.id} · ${rec.id} en «${rec.container}» → ${rec.target} ==`)
   out(`   ${report('medición', c)}`)
   for (const e of c.examples) out(`   | ${e}`)
@@ -234,10 +239,14 @@ vo_i_cat ${rec.logFile} | ${COUNT_AWK}`
   if (!c.n) { out('✗ NO PUDE MEDIR (exit 5): el log está vacío.'); return EXIT.MUTE }
   if (c.sinmedir) out(`⚠ ${c.sinmedir} muestra(s) SINMEDIR: en ese tramo el instrumento no obtuvo respuesta — se cuentan aparte, no como verde.`)
   // El proceso ya no estaba: el log termina donde murió, y lo que pasó después no se midió.
-  const ago = !alive && c.n && c.now !== null && c.last !== null ? ` (su última muestra es de hace ${(c.now - c.last).toFixed(1)} s)` : ''
+  const ago = asked && !alive && c.n && c.now !== null && c.last !== null ? ` (su última muestra es de hace ${(c.now - c.last).toFixed(1)} s)` : ''
   const cuts = ins.governance?.cuts_log
   out(`   fila para ${cuts ?? 'el registro de cortes (la instalación no declara governance.cuts_log: no hay dónde registrarla — la fila queda en esta salida)'}: ` +
-    `${new Date().toISOString().slice(0, 10)} · ${c.n} muestras · ${mal} fuera de predicado · ${sm} sin medir · tramo máximo sin OK ${c.maxrun.toFixed(2)} s · latencia OK máx ${c.okmaxms ?? '-'} ms · instrumento ${rec.instrument} (timeout ${rec.timeout ?? '2'} s) en ${rec.container} · CN-1 ${cn1Line(decl, ins)}${alive ? '' : ` · poller NO VIVO al cerrar${ago}: tramo sin medir desde su última muestra`}`)
+    `${new Date().toISOString().slice(0, 10)} · ${c.n} muestras · ${mal} fuera de predicado · ${sm} sin medir · tramo máximo sin OK ${c.maxrun.toFixed(2)} s · latencia OK máx ${c.okmaxms ?? '-'} ms · instrumento ${rec.instrument} (timeout ${rec.timeout ?? '2'} s) en ${rec.container} · CN-1 ${cn1Line(decl, ins)}${alive ? '' : asked ? ` · poller NO VIVO al cerrar${ago}: tramo sin medir desde su última muestra` : ' · vida del poller SIN VERIFICAR al cerrar (el host no contestó la pregunta): no consta que la cuenta llegue hasta ahora'}`)
+  if (!asked) {
+    out(`✗ NO PUDE MEDIR (exit 5): no pude preguntarle al host si el poller ${rec.id} (arrancado ${rec.startedAt}) vive — no digo que esté muerto ni que esté vivo. Sin esa respuesta, la cuenta de arriba no se presenta como medición hasta ahora.${stop ? ' El registro queda detenido: si el proceso seguía vivo, la orden de detenerlo se envió igual.' : ' Repite `vergis-ops poller count`.'}`)
+    return EXIT.MUTE
+  }
   if (!alive) {
     out(`✗ NO PUDE MEDIR (exit 5): el poller ${rec.id} (arrancado ${rec.startedAt}) no estaba vivo al ${stop ? 'detenerlo' : 'contarlo'}${ago}. La cuenta de arriba es del tramo que alcanzó a muestrear, no una medición hasta ahora.`)
     return EXIT.MUTE

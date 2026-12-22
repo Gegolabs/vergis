@@ -353,4 +353,22 @@ describe('#367 · la fila del corte separa sin-medir de fuera-de-predicado, y ll
     // la fila sale igual (una fila ausente hace creer que el corte no ocurrió), marcada
     expect(r.out).toMatch(/fila para .*· poller NO VIVO al cerrar .*tramo sin medir desde su última muestra/)
   })
+
+  // «No pude preguntar» no es «no vive»: si el exec de la pregunta falla, el veredicto no dice muerto ni vivo.
+  it('el host no pudo preguntar si vive (proceso VIVO): exit 5, «SIN VERIFICAR», nunca «NO VIVO» ni «MEDÍ»', async () => {
+    const dir = decl()
+    const st = tmp()
+    await conLog(dir, st, [ok(1), ok(1.25), ok(1.5)].join('\n') + '\n', { timeout: '10' })
+    const w = mundo({ borde: conPath(binCon(SH_TOOLS)) })
+    // un docker que falla SOLO en la pregunta de vida (un daemon que no contesta ese exec)
+    const d = join(tmp('vergis-poller-docker-'), 'docker')
+    writeFileSync(d, `#!/bin/sh\ncase "$*" in *"kill -0"*) echo "Error response from daemon" >&2; exit 126 ;; esac\nexec ${DOCKER} "$@"\n`)
+    chmodSync(d, 0o755)
+    const r = await cliAsync(['poller', 'count'], { cwd: dir, env: env(w, { VERGIS_OPS_STATE_DIR: st, VERGIS_OPS_DOCKER: d }) })
+    expect(r.code, r.all).toBe(5)
+    expect(r.out).toMatch(/NO PUDE MEDIR \(exit 5\): no pude preguntarle al host si el poller p-fila .* vive/)
+    expect(r.out).toMatch(/fila para .*· vida del poller SIN VERIFICAR al cerrar/)
+    expect(r.out).not.toMatch(/NO VIVO|no estaba vivo/)
+    expect(r.out).not.toMatch(/MEDÍ/)
+  })
 })
