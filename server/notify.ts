@@ -25,7 +25,7 @@ import {
   type GuiaResuelta,
 } from '@vergis/capabilities'
 import { erroresHref, lineaDeAviso } from './admin-cargas'
-import { sendSmtp, type MailMessage, type SmtpConnectConfig } from './smtp'
+import { esDireccionUnica, esMessageId, sendSmtp, type MailMessage, type SmtpConnectConfig } from './smtp'
 
 export type NotificationSeverity = 'warning' | 'ok' | 'info'
 export interface NotificationLink {
@@ -42,6 +42,10 @@ export interface Notification {
   links: NotificationLink[]
   /** Evento estructurado (los sinks de máquina lo reenvían tal cual). */
   data: Record<string, unknown>
+  /** Message-ID (`<id@dominio>`) del correo al que este aviso RESPONDE. El sink de email lo pone en
+   *  `In-Reply-To`/`References` y le manda el aviso solo a `$uploader` (el hilo es de esa persona);
+   *  los demás sinks lo ignoran. Ausente = aviso suelto. */
+  inReplyTo?: string
 }
 
 export interface NotificationSink {
@@ -66,6 +70,14 @@ export type NotifyEvent = 'alerts' | 'reports' | 'cargas-usuario' | 'cargas-oper
  * Existe porque el destinatario de este flujo NO es declarable en la config: cambia con cada carga.
  */
 export const UPLOADER_TOKEN = '$uploader'
+
+/**
+ * Tope por omisión de avisos por hora a una misma persona (`$uploader`) desde un destino email. Es el
+ * freno ante un bucle (un remitente que manda lo mismo cada minuto, un job que falla en cada corrida):
+ * pasado el tope el aviso NO sale y el fan-out lo loguea con el destino. Se cambia por destino con
+ * `uploaderMaxPerHour`.
+ */
+export const DEFAULT_UPLOADER_MAX_PER_HOUR = 20
 
 export interface WebhookDestination {
   id: string
@@ -97,6 +109,12 @@ export interface EmailDestination {
   from: string
   /** Destinatarios (lista configurable por instancia). */
   to: string[]
+  /** `Reply-To` del correo (configurable por instancia): a dónde vuelve una respuesta. Ausente =
+   *  sin la cabecera. Caso de uso: la carga por correo declara aquí el buzón de cargas. */
+  replyTo?: string
+  /** Tope de avisos por hora a UNA misma dirección resuelta de `$uploader`. Solo con `$uploader` en
+   *  el `to`; ausente = `DEFAULT_UPLOADER_MAX_PER_HOUR`. */
+  uploaderMaxPerHour?: number
 }
 export type NotifyDestination = WebhookDestination | EmailDestination
 
@@ -184,7 +202,7 @@ function parseEvents(raw: unknown, i: number): NotifyEvent[] {
   return lista as NotifyEvent[]
 }
 
-function parseEmail(o: Record<string, unknown>, id: string): { smtp: EmailSmtpDecl; from: string; to: string[] } {
+function parseEmail(o: Record<string, unknown>, id: string): { smtp: EmailSmtpDecl; from: string; to: string[]; replyTo?: string; uploaderMaxPerHour?: number } {
   const s = (o['smtp'] ?? {}) as Record<string, unknown>
   const host = String(s['host'] ?? '').trim()
   if (!host) throw new Error(`notify: destino '${id}' sin smtp.host.`)
@@ -211,7 +229,21 @@ function parseEmail(o: Record<string, unknown>, id: string): { smtp: EmailSmtpDe
   if (caFile) smtp.caFile = caFile
   if (user) smtp.user = user
   if (passEnv) smtp.passEnv = passEnv
-  return { smtp, from, to }
+  const out: { smtp: EmailSmtpDecl; from: string; to: string[]; replyTo?: string; uploaderMaxPerHour?: number } = { smtp, from, to }
+  if (o['replyTo'] != null) {
+    const replyTo = String(o['replyTo']).trim()
+    if (!esDireccionUnica(replyTo)) throw new Error(`notify: destino '${id}' con replyTo inválido '${replyTo}' (una sola dirección: a@b o Nombre <a@b>).`)
+    out.replyTo = replyTo
+  }
+  if (o['uploaderMaxPerHour'] != null) {
+    const n = Number(o['uploaderMaxPerHour'])
+    if (!Number.isInteger(n) || n < 1) throw new Error(`notify: destino '${id}' con uploaderMaxPerHour inválido '${String(o['uploaderMaxPerHour'])}' (entero ≥ 1).`)
+    // El tope es POR PERSONA resuelta de `$uploader`: en un destino sin el token no limita nada, y
+    // declararlo ahí es una promesa sin efecto — se rompe con nombre, no se ignora.
+    if (!to.includes(UPLOADER_TOKEN)) throw new Error(`notify: destino '${id}' declara uploaderMaxPerHour sin ${UPLOADER_TOKEN} en su to (el tope es por persona que subió).`)
+    out.uploaderMaxPerHour = n
+  }
+  return out
 }
 
 function parseReport(raw: unknown): ReportSchedule {
@@ -255,6 +287,44 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
 export type SmtpSendLike = (cfg: SmtpConnectConfig, mail: MailMessage) => Promise<void>
 
 /**
+ * Tope de envíos por clave en una ventana móvil de una hora. Vive FUERA de los sinks a propósito: la
+ * recarga en caliente de `VERGIS_NOTIFY` recrea los sinks, y un contador que naciera con ellos se
+ * reiniciaría con cada recarga. No sobrevive a un reinicio del nodo ni se comparte entre anillos: es
+ * un freno contra el bucle, no una cuota contable.
+ */
+export interface TopePorHora {
+  /** Registra un envío para `clave` si cabe bajo `max` en la última hora. `false` = no cabe (no se registra). */
+  tomar(clave: string, max: number): boolean
+}
+
+const HORA_MS = 3_600_000
+
+export function crearTopePorHora(now: () => number = Date.now): TopePorHora {
+  const envios = new Map<string, number[]>()
+  return {
+    tomar(clave, max) {
+      const t = now()
+      const vivos = (envios.get(clave) ?? []).filter((x) => t - x < HORA_MS)
+      if (vivos.length >= max) {
+        envios.set(clave, vivos)
+        return false
+      }
+      vivos.push(t)
+      envios.set(clave, vivos)
+      return true
+    },
+  }
+}
+
+/** El tope compartido del proceso (ver `TopePorHora`). */
+const TOPE_AVISOS_USUARIO = crearTopePorHora()
+
+export interface CreateSinksOpts {
+  /** Tope por persona del flujo `$uploader` (tests). Default: el del proceso. */
+  tope?: TopePorHora
+}
+
+/**
  * Sinks desde la config. Ninguno captura errores: el aislamiento es del despachante (`fanout` para
  * las alertas; el lazo del reporte sink por sink — necesita saber quién entregó).
  *
@@ -262,9 +332,10 @@ export type SmtpSendLike = (cfg: SmtpConnectConfig, mail: MailMessage) => Promis
  * secreto ausente o un PEM ilegible tumban el arranque nombrando la variable o la ruta — no la
  * madrugada del primer envío.
  */
-export function createSinks(cfg: NotifyConfig, fetchImpl?: FetchLike, sendMail?: SmtpSendLike): NotificationSink[] {
+export function createSinks(cfg: NotifyConfig, fetchImpl?: FetchLike, sendMail?: SmtpSendLike, opts: CreateSinksOpts = {}): NotificationSink[] {
   const post: FetchLike = fetchImpl ?? ((url, init) => fetch(url, init))
   const enviar: SmtpSendLike = sendMail ?? ((c, m) => sendSmtp(c, m))
+  const tope = opts.tope ?? TOPE_AVISOS_USUARIO
   return cfg.destinations.map((d): NotificationSink => {
     if (d.type === 'email-smtp') {
       const smtpCfg: SmtpConnectConfig = { host: d.smtp.host, port: d.smtp.port, tls: d.smtp.tls ?? 'starttls' }
@@ -281,10 +352,28 @@ export function createSinks(cfg: NotifyConfig, fetchImpl?: FetchLike, sendMail?:
         if (!pass) throw new Error(`notify: destino '${d.id}': la variable ${nombre} no está definida.`)
         smtpCfg.auth = { user: d.smtp.user, pass, method: d.smtp.authMethod ?? 'plain' }
       }
+      const conUploader = d.to.includes(UPLOADER_TOKEN)
+      const maxPorHora = d.uploaderMaxPerHour ?? DEFAULT_UPLOADER_MAX_PER_HOUR
       return {
         id: d.id,
         send: async (n) => {
-          await enviar(smtpCfg, { from: d.from, to: resolveTo(d.to, n, d.id), subject: renderEmailSubject(n), text: renderEmailText(n) })
+          let to = resolveTo(d.to, n, d.id)
+          const mail: MailMessage = { from: d.from, to, subject: renderEmailSubject(n), text: renderEmailText(n) }
+          if (d.replyTo) mail.replyTo = d.replyTo
+          if (conUploader) {
+            const quien = (n.data['uploadedBy'] as string).trim()
+            // En el hilo de SU correo el aviso es una respuesta a esa persona: las copias operativas no
+            // entran a un hilo ajeno (y verían la conversación de otro). Un Message-ID sin forma no se
+            // usa: el aviso sale suelto y completo, nunca con una cabecera fabricada.
+            if (n.inReplyTo != null && esMessageId(n.inReplyTo)) {
+              to = [quien]
+              mail.to = to
+              mail.inReplyTo = n.inReplyTo
+            }
+            if (!tope.tomar(`${d.id}\u0000${quien.toLowerCase()}`, maxPorHora))
+              throw new Error(`destino '${d.id}': tope de ${maxPorHora} avisos por hora a ${quien} alcanzado; este aviso no se envía.`)
+          }
+          await enviar(smtpCfg, mail)
         },
       }
     }
@@ -578,8 +667,11 @@ export function composeIntakeRecovery(ctx: { slotId: string; slotLabel: string; 
 export interface CargaUserNoticeContext {
   /** Basename tal como lo subió. */
   filename: string
-  /** Solo los desenlaces que se avisan. `procesada` no notifica (anti-ruido, §6.2). */
-  desenlace: Exclude<CargaDesenlace, 'procesada'>
+  /** El desenlace que se avisa. `procesada` avisa «cargado» (carga por correo, decisión §2 A de
+   *  work/417: también a quien cargó por la pantalla); los demás, que falló y por qué. */
+  desenlace: CargaDesenlace
+  /** Message-ID del correo con que llegó la carga (solo carga por correo): el aviso va en su hilo. */
+  inReplyTo?: string
   /** #269·V12 · hay un destino suscrito a `cargas-operador`: el aviso puede decir que el equipo sabe. */
   equipoAvisado?: boolean
   /** #269·V12 · a quién avisar cuando nadie más fue avisado (`contacto` del intake). */
@@ -638,7 +730,12 @@ export function composeCargaUserNotice(ctx: CargaUserNoticeContext): Notificatio
   // resolvió el llamador desde el código que el JOB declaró — acá no se reconoce ningún texto.
   // Solo `fallida`/`saltada` pueden traer código (son los desenlaces que el job declara por archivo).
   const guia = (ctx.desenlace === 'fallida' || ctx.desenlace === 'saltada') ? ctx.guia : undefined
-  if (guia) {
+  if (ctx.desenlace === 'procesada') {
+    // El éxito es el único aviso sin «qué hacer»: no hay nada que hacer. Lo que dice es el hecho que
+    // la plataforma tiene — el job declaró `✔` para este archivo — y nada más.
+    title = `Tu archivo ${archivo} quedó cargado`
+    lines.push('La conversión lo procesó y declaró este archivo como cargado.')
+  } else if (guia) {
     title = `${redactSecrets(guia.titulo)} — ${archivo}`
     lines.push(LINEA_ACTOR[guia.actor] + '.')
     lines.push(redactSecrets(guia.quePaso))
@@ -688,8 +785,8 @@ export function composeCargaUserNotice(ctx: CargaUserNoticeContext): Notificatio
   // #269·§5.1 · el correo lleva a la PÁGINA DEL ARCHIVO (`/cargar/<tipo>`), no a la vista técnica.
   const links: NotificationLink[] = ctx.domainId != null ? [{ label: 'Ver cómo va este archivo', url: `${ctx.baseUrl}/cargar/${encodeURIComponent(ctx.slotId)}` }] : []
   if (guia && ctx.domainId != null) links.push({ label: 'Problemas frecuentes y cómo resolverlos', url: `${ctx.baseUrl}/cargar/${encodeURIComponent(ctx.slotId)}#problemas` })
-  return {
-    severity: 'warning',
+  const n: Notification = {
+    severity: ctx.desenlace === 'procesada' ? 'ok' : 'warning',
     title,
     lines,
     links,
@@ -706,8 +803,11 @@ export function composeCargaUserNotice(ctx: CargaUserNoticeContext): Notificatio
       slotId: ctx.slotId,
       uploadId: ctx.uploadId ?? null,
       domainId: ctx.domainId ?? null,
+      inReplyTo: ctx.inReplyTo ?? null,
     },
   }
+  if (ctx.inReplyTo) n.inReplyTo = ctx.inReplyTo
+  return n
 }
 
 // ── Aviso al OPERADOR por carga (#269·V12, flujo `'cargas-operador'`) — PURO ─────────────────────

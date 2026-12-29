@@ -253,14 +253,26 @@ destinations:
     smtp: { host: smtp.relay.interno, port: 587 }
     from: Mira <mira@ejemplo.cl>
     to: ['$uploader', ops@ejemplo.cl]   # $uploader = quien subió el archivo; el resto, copia operativa
+    replyTo: cargas@ejemplo.cl          # opcional: a dónde vuelve una respuesta (p. ej. el buzón de cargas)
+    uploaderMaxPerHour: 20              # opcional: tope de avisos por hora a una misma persona (default 20)
 ```
 
 Reglas, todas verificadas en el arranque (config mala = boot roto con el nombre del destino, nunca un
 correo que no sale en silencio): un `email-smtp` suscrito **debe** traer `$uploader` en su `to`; el
 token sin la suscripción también rompe; un `slack-webhook` suscrito se **rechaza** (un canal
 compartido no es una persona); un `webhook` genérico sí puede suscribirse y recibe `uploadedBy` en el
-JSON para que el puente externo decida. Solo se avisa al **entrar** a `fallida` o `sin-informe`:
-`procesada` y `saltada` se consultan en la consola, no llenan la bandeja de nadie.
+JSON para que el puente externo decida. Se avisa al **entrar** a `procesada` («quedó cargado»),
+`fallida` o `sin-informe`; `saltada` se consulta en la consola. El «cargado» que infiere el puente
+histórico (§3.1) no se avisa: es una carga anterior al contrato, no el acto que alguien espera.
+
+**Carga por correo:** el aviso de una carga que llegó por correo va **en el hilo** de ese correo
+(`In-Reply-To` y `References` con el Message-ID de su `acto_ref`) y **solo** a quien lo mandó: las
+copias operativas no entran a un hilo ajeno. Si la fila no trae un Message-ID legible, el aviso sale
+igual, suelto. `replyTo` lo declara la instancia (el buzón de cargas, para que una respuesta vuelva
+ahí); el Producto no fija ninguno. Pasado `uploaderMaxPerHour` en la última hora para una misma
+persona, el aviso no sale y queda en el log del nodo con el destino (`notify[<id>]: … tope …`). El
+contador vive en el proceso: sobrevive a la recarga de `VERGIS_NOTIFY`, no a un reinicio ni entre
+anillos.
 
 **Al operador, por carga (#269·V12):** el flujo `cargas-operador` recibe un aviso por cada carga que
 queda `sin-informe` o con una guía cuyo actor es el operador (deduplicado por carga). El aviso al

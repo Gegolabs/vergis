@@ -101,7 +101,9 @@ describe('#269·B · D1 · el estado avanza: falló, siguió en espera, y se car
     const fila = await a.fila(id)
     expect(fila).toMatchObject({ desenlace: 'procesada', desenlaceFinal: true, desenlaceRunStartedAt: iso(20) })
     expect((await a.store.listIntentos(id)).map((i) => i.resultado)).toEqual(['fallida', 'procesada'])
-    expect(a.avisosUsuario).toHaveLength(1) // procesada no manda correo
+    // La falla avisó al entrar; el éxito posterior avisa «cargado» (work/417 §2 A).
+    expect(a.avisosUsuario.map((n) => n.severity)).toEqual(['warning', 'ok'])
+    expect(a.avisosUsuario[1]!.title).toBe('Tu archivo «x.xlsx» quedó cargado')
   })
 })
 

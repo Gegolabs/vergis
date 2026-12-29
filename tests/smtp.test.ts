@@ -9,7 +9,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createServer as netServer, type Socket } from 'node:net'
 import { createServer as tlsServer, TLSSocket } from 'node:tls'
-import { buildMime, dotStuff, encodeHeaderWord, envelopeAddr, sendSmtp, SmtpError } from '../server/smtp'
+import { buildMime, dotStuff, encodeHeaderWord, envelopeAddr, esDireccionUnica, esMessageId, sendSmtp, SmtpError } from '../server/smtp'
 
 const CERT = readFileSync(new URL('./fixtures/smtp-cert.pem', import.meta.url), 'utf8')
 const KEY = readFileSync(new URL('./fixtures/smtp-key.pem', import.meta.url), 'utf8')
@@ -342,5 +342,67 @@ describe('smtp · TLS', () => {
     }
     expect(fake.cmds.map((c) => c.split(' ')[0])).toEqual(['EHLO', 'STARTTLS', 'EHLO', 'MAIL', 'RCPT', 'DATA', 'QUIT'])
     expect(leerMensaje(fake.message!).body).toBe(TEXTO)
+  })
+})
+
+describe('smtp · Reply-To y el hilo (carga por correo, P4)', () => {
+  const T = Date.UTC(2026, 11, 29, 12, 0, 0)
+  const base = { from: 'Mira <mira@x.cl>', to: ['ana@cliente.cl'], subject: 'Tu archivo quedó cargado', text: 'ok' }
+
+  it('pone Reply-To, In-Reply-To y References cuando vienen', () => {
+    const { headers } = leerMensaje(buildMime({ ...base, replyTo: 'cargas@cliente.cl', inReplyTo: '<abc.123@soveria.ai>' }, T))
+    expect(headers['reply-to']).toBe('cargas@cliente.cl')
+    expect(headers['in-reply-to']).toBe('<abc.123@soveria.ai>')
+    expect(headers['references']).toBe('<abc.123@soveria.ai>')
+  })
+
+  it('control negativo: sin esos campos, el mensaje no trae ninguna de las tres cabeceras', () => {
+    const { headers } = leerMensaje(buildMime(base, T))
+    expect(headers['reply-to']).toBeUndefined()
+    expect(headers['in-reply-to']).toBeUndefined()
+    expect(headers['references']).toBeUndefined()
+  })
+
+  it('References explícitas se pliegan una por línea y conservan el orden', () => {
+    const mime = buildMime({ ...base, inReplyTo: '<b@x>', references: ['<a@x>', '<b@x>'] }, T)
+    expect(mime).toContain('References: <a@x>\r\n <b@x>\r\n')
+  })
+
+  it('un In-Reply-To con CR/LF (inyección de cabeceras) se rechaza con nombre, no se limpia', () => {
+    expect(() => buildMime({ ...base, inReplyTo: '<a@x>\r\nBcc: otro@x.cl' }, T)).toThrow(/In-Reply-To no es un Message-ID/)
+    expect(() => buildMime({ ...base, inReplyTo: 'a@x' }, T)).toThrow(SmtpError)
+    expect(() => buildMime({ ...base, inReplyTo: '<a@x>', references: ['<a b@x>'] }, T)).toThrow(/References/)
+    expect(() => buildMime({ ...base, references: ['<a@x>'] }, T)).toThrow(/References sin In-Reply-To/)
+    expect(() => buildMime({ ...base, replyTo: 'a@x.cl\r\nBcc: b@x.cl' }, T)).toThrow(/Reply-To inválido/)
+    expect(() => buildMime({ ...base, replyTo: 'a@x.cl, b@x.cl' }, T)).toThrow(/Reply-To inválido/)
+  })
+
+  it('esMessageId y esDireccionUnica: las formas que pasan y las que no', () => {
+    expect(esMessageId('<e.cb921bb5@soveria.ai>')).toBe(true)
+    for (const malo of ['', 'a@b', '<a@b', '<ab>', '<a @b>', '<a@b>\r\n', '<a<x@b>']) expect(esMessageId(malo)).toBe(false)
+    expect(esDireccionUnica('cargas-mira@grupo.cl')).toBe(true)
+    expect(esDireccionUnica('Cargas Mira <cargas-mira@grupo.cl>')).toBe(true)
+    for (const malo of ['', 'sin-arroba', 'a@b.cl b@c.cl', 'a@b.cl,b@c.cl', 'a@b.cl\nX: y', 'Nombre <a@b.cl> extra']) expect(esDireccionUnica(malo)).toBe(false)
+  })
+
+  it('un mensaje mal formado no abre sesión con el relay: falla en fase mime y el relay no ve ni un EHLO', async () => {
+    const fake = await startFake()
+    try {
+      await expect(sendSmtp({ host: '127.0.0.1', port: fake.port, tls: 'none' }, { ...base, inReplyTo: '<a@x>\r\nBcc: b@x' })).rejects.toMatchObject({ phase: 'mime' })
+    } finally {
+      await fake.close()
+    }
+    expect(fake.cmds).toEqual([])
+  })
+
+  it('por el relay, el mensaje entregado lleva las tres cabeceras', async () => {
+    const fake = await startFake()
+    try {
+      await sendSmtp({ host: '127.0.0.1', port: fake.port, tls: 'none' }, { ...base, replyTo: 'cargas@cliente.cl', inReplyTo: '<m1@soveria.ai>' })
+    } finally {
+      await fake.close()
+    }
+    const { headers } = leerMensaje(fake.message!)
+    expect(headers).toMatchObject({ 'reply-to': 'cargas@cliente.cl', 'in-reply-to': '<m1@soveria.ai>', references: '<m1@soveria.ai>' })
   })
 })
