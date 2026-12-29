@@ -63,7 +63,11 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### Avisos por Microsoft Graph: el destino `email-graph` (CAP-245)
+## 0.57.0 — 2026-12-30
+
+**Los avisos pueden salir por Microsoft Graph.** Un destino nuevo de `VERGIS_NOTIFY`, `email-graph`, manda los avisos desde una casilla de Microsoft 365 con la llave de una aplicación, sin cuenta SMTP. Sirve para que el desenlace de una carga por correo salga desde la misma casilla que la recibe. Sin ese destino declarado, nada cambia. Lo que exige al operador está en la sección de abajo.
+
+### Avisos por Microsoft Graph: el destino `email-graph` (CAP-245, PR #104)
 
 - **Tipo de destino nuevo en `VERGIS_NOTIFY`: `email-graph`**, hermano de `email-smtp`. El aviso sale por `POST /users/{from}/sendMail` de Microsoft Graph desde una casilla de Microsoft 365, con la llave de una aplicación (client credentials). Sirve para que el desenlace de una carga por correo salga desde la misma casilla que la recibe, con la aplicación que ya usa el lector de buzón y sin una cuenta SMTP.
 - **El secreto se declara por referencia a un archivo** (`graph.clientSecretFile`, ruta absoluta), nunca por valor: un `clientSecret` en el YAML rompe el arranque. Al crear el destino (arranque y recarga) el archivo tiene que existir, ser un archivo regular, tener contenido de una línea y no ser legible por el grupo ni por otros (modo 600 o 400); si no, el arranque se cae nombrando la ruta, y una recarga conserva lo vigente. El archivo se vuelve a leer en cada pedido de token, así que rotarlo no exige reiniciar. Ni el secreto ni el token aparecen en un error ni en el log; de la respuesta de Graph solo entra al mensaje su código (`ErrorAccessDenied`, `invalid_client`) y, en el token, los `error_codes` numéricos de AAD (`AADSTS 7000215`). Los errores de arranque no citan el valor de `tenantId` ni de `clientId`.
