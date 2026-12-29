@@ -269,8 +269,10 @@ histórico (§3.1) no se avisa: es una carga anterior al contrato, no el acto qu
 (`In-Reply-To` y `References` con el Message-ID de su `acto_ref`) y **solo** a quien lo mandó: las
 copias operativas no entran a un hilo ajeno. Si la fila no trae un Message-ID legible, el aviso sale
 igual, suelto. `replyTo` lo declara la instancia (el buzón de cargas, para que una respuesta vuelva
-ahí); el Producto no fija ninguno. Pasado `uploaderMaxPerHour` en la última hora para una misma
-persona, el aviso no sale y queda en el log del nodo con el destino (`notify[<id>]: … tope …`). El
+ahí); el Producto no fija ninguno. El aviso de **éxito** va siempre solo a quien subió: las copias
+operativas reciben solo las fallas. `uploaderMaxPerHour` topa los éxitos por persona y por hora; las
+fallas llevan un cupo propio, el mayor entre 100 y cinco veces ese valor, y un envío que el relay
+rechaza no gasta cupo. Pasado el tope, el aviso no sale y queda en el log del nodo con el destino (`notify[<id>]: … tope …`). El
 contador vive en el proceso: sobrevive a la recarga de `VERGIS_NOTIFY`, no a un reinicio ni entre
 anillos.
 

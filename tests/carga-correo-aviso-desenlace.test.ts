@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { SqliteGovernanceStore, runLogFileName, type IntakeSlot, type OneLakeEntry, type OneLakeListing, type RunRecord } from '@vergis/capabilities'
 import { createIntakeLoop, messageIdDeActo, type IntakeLoopDeps } from '../server/intake-loop'
-import { composeCargaUserNotice, createSinks, crearTopePorHora, DEFAULT_UPLOADER_MAX_PER_HOUR, fanout, parseNotifyConfig, type Notification } from '../server/notify'
+import { composeCargaUserNotice, createSinks, crearTopePorHora, DEFAULT_UPLOADER_MAX_PER_HOUR, esDestinatarioValido, fanout, parseNotifyConfig, uploaderFailureMaxPerHour, type Notification } from '../server/notify'
 import { buildMime, type MailMessage } from '../server/smtp'
 
 /**
@@ -160,6 +160,27 @@ describe('P4 · el aviso de una carga por correo va en el hilo de su correo', ()
   })
 })
 
+describe('P4 · m1 · el lazo no avisa a un uploadedBy que no es una dirección única', () => {
+  for (const [caso, malo] of [['CR/LF', 'ana@ejemplo.cl\r\nBcc: otro@x.cl'], ['coma', 'ana@ejemplo.cl,otro@x.cl']] as const) {
+    it(`con ${caso}: sin aviso y queda en el log`, async () => {
+      const a = await arnes()
+      await a.store.recordUpload({ slotId: 'ventas', filename: 'x.xlsx', sha256: 'a'.repeat(64), bytes: 10, uploadedBy: malo, uploadedAt: iso(0), ok: true, triggered: true, origen: 'correo' })
+      a.corrida(5, '[intake] ✔ procesado: x.xlsx\n')
+      await a.loop.tick()
+      expect(a.avisos).toHaveLength(0)
+      expect(a.logLines.some((l) => l.includes('sin aviso') && l.includes('no es una dirección'))).toBe(true)
+    })
+  }
+
+  it('control: la misma carga con la dirección limpia sí avisa', async () => {
+    const a = await arnes()
+    await a.subir('x.xlsx', 0, 'correo')
+    a.corrida(5, '[intake] ✔ procesado: x.xlsx\n')
+    await a.loop.tick()
+    expect(a.avisos).toHaveLength(1)
+  })
+})
+
 describe('P4 · messageIdDeActo (el punto de unión con P1)', () => {
   it('lee el Message-ID solo, el JSON con messageId y el texto con «Message-ID:»', () => {
     expect(messageIdDeActo(MID)).toBe(MID)
@@ -205,10 +226,10 @@ describe('P4 · el destino email: Reply-To de la instancia, hilo solo a quien ma
     expect(sin.mails[0]!.replyTo).toBeUndefined()
   })
 
-  it('en el hilo, el aviso va SOLO a quien mandó el correo, con In-Reply-To; suelto, conserva las copias', async () => {
+  it('en el hilo, el aviso va SOLO a quien mandó el correo, con In-Reply-To; una falla suelta conserva las copias', async () => {
     const { sinks, mails } = capturar({ destinations: [destino] })
-    await sinks[0]!.send(aviso({ inReplyTo: MID }))
-    await sinks[0]!.send(aviso())
+    await sinks[0]!.send(aviso({ severity: 'warning', inReplyTo: MID }))
+    await sinks[0]!.send(aviso({ severity: 'warning' }))
     expect(mails[0]).toMatchObject({ to: [UPLOADER], inReplyTo: MID })
     expect(mails[1]!.to).toEqual([UPLOADER, 'ops@x.cl'])
     expect(mails[1]!.inReplyTo).toBeUndefined()
@@ -221,7 +242,7 @@ describe('P4 · el destino email: Reply-To de la instancia, hilo solo a quien ma
 
   it('un inReplyTo sin forma de Message-ID no entra al correo: sale suelto y completo', async () => {
     const { sinks, mails } = capturar({ destinations: [destino] })
-    await sinks[0]!.send(aviso({ inReplyTo: '<a@x>\r\nBcc: b@x' }))
+    await sinks[0]!.send(aviso({ severity: 'warning', inReplyTo: '<a@x>\r\nBcc: b@x' }))
     expect(mails[0]!.inReplyTo).toBeUndefined()
     expect(mails[0]!.to).toEqual([UPLOADER, 'ops@x.cl'])
   })
@@ -231,7 +252,7 @@ describe('P4 · el destino email: Reply-To de la instancia, hilo solo a quien ma
     const { sinks, mails } = capturar({ destinations: [{ ...destino, uploaderMaxPerHour: 2 }] }, crearTopePorHora(() => reloj.ms))
     await sinks[0]!.send(aviso())
     await sinks[0]!.send(aviso({}, 'ANA@ejemplo.cl')) // misma persona, otra caja
-    await expect(sinks[0]!.send(aviso())).rejects.toThrow(/tope de 2 avisos por hora a ana@ejemplo.cl alcanzado/)
+    await expect(sinks[0]!.send(aviso())).rejects.toThrow(/tope de 2 avisos de éxito por hora a ana@ejemplo.cl alcanzado/)
     await sinks[0]!.send(aviso({}, 'beto@ejemplo.cl'))
     reloj.ms = T0 + 3_600_000
     await sinks[0]!.send(aviso())
@@ -244,7 +265,59 @@ describe('P4 · el destino email: Reply-To de la instancia, hilo solo a quien ma
     const logs: string[] = []
     await fanout(sinks, aviso(), (l) => void logs.push(l))
     expect(mails).toHaveLength(DEFAULT_UPLOADER_MAX_PER_HOUR)
-    expect(logs[0]).toMatch(/notify\[aviso-usuario\]: .*tope de 20 avisos por hora/)
+    expect(logs[0]).toMatch(/notify\[aviso-usuario\]: .*tope de 20 avisos de éxito por hora/)
+  })
+
+  it('M1 · los éxitos no gastan el cupo de las fallas: 25 «cargado» en la hora no callan la falla 26', async () => {
+    const { sinks, mails } = capturar({ destinations: [destino] })
+    const logs: string[] = []
+    for (let i = 0; i < 25; i++) await fanout(sinks, aviso(), (l) => void logs.push(l))
+    expect(mails).toHaveLength(DEFAULT_UPLOADER_MAX_PER_HOUR) // los éxitos sí se toparon
+    await sinks[0]!.send(aviso({ severity: 'warning', title: 'Tu archivo «x.xlsx» no pudo procesarse' }))
+    expect(mails).toHaveLength(DEFAULT_UPLOADER_MAX_PER_HOUR + 1)
+    expect(mails.at(-1)!.subject).toContain('no pudo procesarse')
+  })
+
+  it('M1 · las fallas tienen su propio tope, mucho más alto (contra el bucle desbocado)', async () => {
+    const { sinks, mails } = capturar({ destinations: [{ ...destino, uploaderMaxPerHour: 2 }] })
+    const max = uploaderFailureMaxPerHour(2)
+    expect(max).toBe(100)
+    for (let i = 0; i < max; i++) await sinks[0]!.send(aviso({ severity: 'warning' }))
+    await expect(sinks[0]!.send(aviso({ severity: 'warning' }))).rejects.toThrow(/tope de 100 avisos de falla por hora/)
+    expect(mails).toHaveLength(max)
+    expect(uploaderFailureMaxPerHour(40)).toBe(200)
+  })
+
+  it('M1 · un envío SMTP que falla no gasta cupo', async () => {
+    const tope = crearTopePorHora(() => T0)
+    let caido = true
+    const mails: MailMessage[] = []
+    const sinks = createSinks(parseNotifyConfig({ destinations: [{ ...destino, uploaderMaxPerHour: 1 }] }), undefined, async (_c, m) => {
+      if (caido) throw new Error('relay caído')
+      mails.push(m)
+    }, { tope })
+    await expect(sinks[0]!.send(aviso())).rejects.toThrow(/relay caído/)
+    await expect(sinks[0]!.send(aviso())).rejects.toThrow(/relay caído/)
+    caido = false
+    await sinks[0]!.send(aviso()) // el cupo de 1 sigue entero
+    expect(mails).toHaveLength(1)
+    await expect(sinks[0]!.send(aviso())).rejects.toThrow(/tope de 1/) // control: el envío exitoso sí lo gastó
+  })
+
+  it('M2 · un éxito va SOLO a quien cargó, haya hilo o no; una falla sigue yendo también a las copias', async () => {
+    const { sinks, mails } = capturar({ destinations: [destino] })
+    await sinks[0]!.send(aviso()) // éxito por pantalla, sin hilo
+    await sinks[0]!.send(aviso({ severity: 'warning' })) // control negativo: la falla conserva la copia
+    expect(mails.map((m) => m.to)).toEqual([[UPLOADER], [UPLOADER, 'ops@x.cl']])
+    expect(mails[0]!.inReplyTo).toBeUndefined()
+  })
+
+  it('m1 · un uploadedBy con CR/LF, coma o espacios no se usa como destinatario: no sale nada', async () => {
+    const { sinks, mails } = capturar({ destinations: [destino] })
+    for (const malo of ['ana@x.cl\r\nBcc: b@x.cl', 'ana@x.cl,b@x.cl', 'ana@x.cl b@x.cl', 'Ana <ana@x.cl>'])
+      await expect(sinks[0]!.send(aviso({ severity: 'warning' }, malo))).rejects.toThrow(/no trae uploadedBy con forma de dirección/)
+    expect(mails).toHaveLength(0)
+    expect(esDestinatarioValido(UPLOADER)).toBe(true) // control: la dirección desnuda pasa
   })
 
   it('el tope sobrevive a la recarga de la config (los sinks se recrean, el contador no)', async () => {

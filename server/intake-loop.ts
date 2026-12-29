@@ -77,7 +77,7 @@ import { nombresAmbiguos, firmaDePatrones, patronesQueSePisan, slotProcessedDir 
 import { nombreSinSello, selloDelNombre } from '../packages/capabilities/src/intake-observability'
 import { esCargaVivida, type CargaEstadoInput, type IntakeIntentoInput } from '../packages/capabilities/src/governance-store'
 import { diagnosticoDeFalla, type SlotVigilancia } from './admin-cargas'
-import { composeCargaOperadorNotice, composeCargaUserNotice, composeIntakeAlert, composeIntakeRecovery, type CargaOperadorContext, type IntakeAlertContext, type Notification } from './notify'
+import { composeCargaOperadorNotice, composeCargaUserNotice, composeIntakeAlert, composeIntakeRecovery, esDestinatarioValido, type CargaOperadorContext, type IntakeAlertContext, type Notification } from './notify'
 import { esMessageId } from './smtp'
 
 export interface IntakeLoopConfig {
@@ -657,8 +657,8 @@ export function createIntakeLoop(deps: IntakeLoopDeps, cfg: IntakeLoopConfig): I
     const quien = (carga.uploadedBy ?? '').trim()
     // Sin dirección válida no se envía y se DICE: el desenlace ya quedó persistido y consultable en la
     // consola, así que la información no se pierde — solo no sale por correo.
-    if (!quien.includes('@')) {
-      deps.log(`intake-loop: carga ${carga.id} de '${slot.id}' resuelta '${r.estado}' sin aviso — uploadedBy '${quien}' no es una dirección`)
+    if (!esDestinatarioValido(quien)) {
+      deps.log(`intake-loop: carga ${carga.id} de '${slot.id}' resuelta '${r.estado}' sin aviso — uploadedBy ${JSON.stringify(quien)} no es una dirección`)
       return
     }
     const ctx: Parameters<typeof composeCargaUserNotice>[0] = {

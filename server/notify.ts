@@ -79,6 +79,23 @@ export const UPLOADER_TOKEN = '$uploader'
  */
 export const DEFAULT_UPLOADER_MAX_PER_HOUR = 20
 
+/**
+ * Las FALLAS llevan un cupo propio y mucho más alto que el de los éxitos: un aviso «cargado» de más es
+ * ruido, una falla callada es información perdida. Este cupo existe solo contra el bucle desbocado (un
+ * job que falla cada minuto): es el mayor entre 100 y cinco veces el cupo de éxitos.
+ */
+export const MIN_UPLOADER_FAILURE_MAX_PER_HOUR = 100
+export const uploaderFailureMaxPerHour = (okMax: number): number => Math.max(MIN_UPLOADER_FAILURE_MAX_PER_HOUR, okMax * 5)
+
+/**
+ * ¿Sirve `s` como destinatario de un aviso? Una sola dirección desnuda (`a@b`), sin espacios, saltos de
+ * línea ni comas. Es la compuerta de `$uploader`: ese valor puede venir del `From` de un correo
+ * externo, y una coma o un CR/LF ahí multiplicaría o inyectaría destinatarios.
+ */
+export function esDestinatarioValido(s: string): boolean {
+  return esDireccionUnica(s) && !/\s/.test(s)
+}
+
 export interface WebhookDestination {
   id: string
   type: 'slack-webhook' | 'webhook'
@@ -295,6 +312,8 @@ export type SmtpSendLike = (cfg: SmtpConnectConfig, mail: MailMessage) => Promis
 export interface TopePorHora {
   /** Registra un envío para `clave` si cabe bajo `max` en la última hora. `false` = no cabe (no se registra). */
   tomar(clave: string, max: number): boolean
+  /** Devuelve el último cupo tomado para `clave` (el envío falló: no salió nada que contar). */
+  devolver(clave: string): void
 }
 
 const HORA_MS = 3_600_000
@@ -312,6 +331,9 @@ export function crearTopePorHora(now: () => number = Date.now): TopePorHora {
       vivos.push(t)
       envios.set(clave, vivos)
       return true
+    },
+    devolver(clave) {
+      envios.get(clave)?.pop()
     },
   }
 }
@@ -360,20 +382,33 @@ export function createSinks(cfg: NotifyConfig, fetchImpl?: FetchLike, sendMail?:
           let to = resolveTo(d.to, n, d.id)
           const mail: MailMessage = { from: d.from, to, subject: renderEmailSubject(n), text: renderEmailText(n) }
           if (d.replyTo) mail.replyTo = d.replyTo
+          let clave: string | null = null
           if (conUploader) {
             const quien = (n.data['uploadedBy'] as string).trim()
-            // En el hilo de SU correo el aviso es una respuesta a esa persona: las copias operativas no
-            // entran a un hilo ajeno (y verían la conversación de otro). Un Message-ID sin forma no se
-            // usa: el aviso sale suelto y completo, nunca con una cabecera fabricada.
-            if (n.inReplyTo != null && esMessageId(n.inReplyTo)) {
+            const exito = n.severity === 'ok'
+            // Un éxito es asunto de quien cargó: las copias operativas siguen recibiendo solo las
+            // fallas. Y en el hilo de SU correo el aviso es una respuesta a esa persona: las copias no
+            // entran a un hilo ajeno. Un Message-ID sin forma no se usa: el aviso sale suelto, nunca
+            // con una cabecera fabricada.
+            const enHilo = n.inReplyTo != null && esMessageId(n.inReplyTo)
+            if (exito || enHilo) {
               to = [quien]
               mail.to = to
-              mail.inReplyTo = n.inReplyTo
             }
-            if (!tope.tomar(`${d.id}\u0000${quien.toLowerCase()}`, maxPorHora))
-              throw new Error(`destino '${d.id}': tope de ${maxPorHora} avisos por hora a ${quien} alcanzado; este aviso no se envía.`)
+            if (enHilo) mail.inReplyTo = n.inReplyTo!
+            // Cupos separados: los éxitos no gastan el de las fallas.
+            const max = exito ? maxPorHora : uploaderFailureMaxPerHour(maxPorHora)
+            clave = `${d.id}\u0000${exito ? 'ok' : 'falla'}\u0000${quien.toLowerCase()}`
+            if (!tope.tomar(clave, max))
+              throw new Error(`destino '${d.id}': tope de ${max} avisos ${exito ? 'de éxito' : 'de falla'} por hora a ${quien} alcanzado; este aviso no se envía.`)
           }
-          await enviar(smtpCfg, mail)
+          try {
+            await enviar(smtpCfg, mail)
+          } catch (e) {
+            // Lo que no salió no cuenta contra el cupo.
+            if (clave != null) tope.devolver(clave)
+            throw e
+          }
         },
       }
     }
@@ -399,7 +434,7 @@ export function createSinks(cfg: NotifyConfig, fetchImpl?: FetchLike, sendMail?:
 export function resolveTo(to: string[], n: Notification, destinoId: string): string[] {
   if (!to.includes(UPLOADER_TOKEN)) return to
   const quien = typeof n.data['uploadedBy'] === 'string' ? (n.data['uploadedBy'] as string).trim() : ''
-  if (!quien.includes('@')) throw new Error(`destino '${destinoId}': el aviso no trae uploadedBy con forma de dirección (${quien ? `'${quien}'` : 'ausente'}) y su to declara ${UPLOADER_TOKEN}.`)
+  if (!esDestinatarioValido(quien)) throw new Error(`destino '${destinoId}': el aviso no trae uploadedBy con forma de dirección (${quien ? `'${quien}'` : 'ausente'}) y su to declara ${UPLOADER_TOKEN}.`)
   return to.map((t) => (t === UPLOADER_TOKEN ? quien : t))
 }
 
