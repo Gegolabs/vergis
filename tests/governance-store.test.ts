@@ -882,3 +882,46 @@ describe('GovernanceStore · estado por carga que avanza (#162·§3.4, #269·D1)
     await g2.close()
   })
 })
+
+describe('GovernanceStore · origen «correo» de primera clase (carga por correo, P2)', () => {
+  it('una fila `correo` sobrevive al insert, a la lectura y al reinicio; el LECTOR lee `upload` un origen desconocido', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'vergis-gov-correo-')), 'governance.sqlite')
+    const g1 = await SqliteGovernanceStore.open(file, {})
+    const correo = await g1.recordUpload(upload({ origen: 'correo' }))
+    const raro = await g1.recordUpload(upload({ filename: 'raro.xlsx', sha256: SHA_B }))
+    // Un valor ajeno que llegó a la columna por otra vía (no por `recordUpload`, que lo rechaza).
+    ;(g1 as unknown as { db: { run(sql: string, p?: unknown[]): void } }).db.run(`UPDATE intake_upload SET origen = 'fax' WHERE id = ?`, [raro])
+    await g1.close()
+    const g2 = await SqliteGovernanceStore.open(file, {})
+    const filas = await g2.listUploads('saldos', 10)
+    expect(filas.find((r) => r.id === correo)?.origen).toBe('correo')
+    expect(filas.find((r) => r.id === raro)?.origen).toBe('upload')
+    expect((await g2.findUploadBySha('saldos', SHA_A))?.origen).toBe('correo')
+    await g2.close()
+  })
+
+  it('cuenta como carga vivida donde la pantalla cuenta (no finales, nombre aceptado, códigos), y `retro` sigue fuera', async () => {
+    const g = await SqliteGovernanceStore.open(null, {})
+    const pantalla = await g.recordUpload(upload({ filename: 'pantalla.xlsx', uploadedAt: '2026-08-01T10:00:00Z' }))
+    const correo = await g.recordUpload(upload({ filename: 'correo.xlsx', sha256: SHA_B, uploadedAt: '2026-08-02T10:00:00Z', origen: 'correo' }))
+    const retro = await g.recordUpload(upload({ filename: 'retro.xlsx', uploadedAt: '2026-08-03T10:00:00Z', origen: 'retro' }))
+    expect((await g.listUploadsNoFinales('saldos')).map((r) => r.id)).toEqual([pantalla, correo])
+    expect((await g.findAcceptedUploadByFilename('correo.xlsx'))?.id).toBe(correo)
+    expect(await g.findAcceptedUploadByFilename('retro.xlsx')).toBeNull()
+    for (const id of [pantalla, correo, retro]) await g.avanzarEstado(id, { estado: 'fallida', final: false, codigo: 'ancho', at: '2026-08-13T10:00:00Z' })
+    expect(await g.contarDesenlaceCodigos('saldos', '2026-07-01T00:00:00Z')).toEqual([{ codigo: 'ancho', n: 2 }])
+    await g.close()
+  })
+})
+
+describe('GovernanceStore · el ESCRITOR no tolera un origen fuera de IntakeOrigen (P2)', () => {
+  it('recordUpload rechaza un origen desconocido y no escribe la fila; los tres admitidos entran', async () => {
+    const g = await SqliteGovernanceStore.open(null, {})
+    await expect(g.recordUpload(upload({ origen: 'fax' as unknown as IntakeUploadRow['origen'] }))).rejects.toThrow(/origen desconocido "fax"/)
+    await expect(g.recordUpload(upload({ origen: undefined as unknown as IntakeUploadRow['origen'] }))).rejects.toThrow(/origen desconocido/)
+    expect(await g.listUploads('saldos', 10)).toEqual([])
+    for (const origen of ['upload', 'correo', 'retro'] as const) await g.recordUpload(upload({ origen, filename: `${origen}.xlsx` }))
+    expect((await g.listUploads('saldos', 10)).map((r) => r.origen).sort()).toEqual(['correo', 'retro', 'upload'])
+    await g.close()
+  })
+})

@@ -100,7 +100,7 @@ async function armar(opts: { slots?: IntakeSlot[]; conRunLogs?: boolean; conAvis
 }
 
 /** Registra una carga vivida y aceptada (las únicas que el resolver mira, decisión de H3). */
-async function subir(a: Arnes, filename: string, minutosAtras: number, over: { by?: string; ok?: boolean; origen?: 'upload' | 'retro' } = {}): Promise<number> {
+async function subir(a: Arnes, filename: string, minutosAtras: number, over: { by?: string; ok?: boolean; origen?: 'upload' | 'correo' | 'retro' } = {}): Promise<number> {
   return a.store.recordUpload({
     slotId: 'saldos',
     filename,
@@ -525,5 +525,49 @@ describe('intake-resolver · #346 · el código del job llega al registro y la g
     expect(n.title).toBe('Tu archivo «saldos.xlsx» no pudo procesarse')
     expect(n.lines[0]).toBe('Motivo: encogimiento: 3 empresas con menos filas')
     expect(n.data).toMatchObject({ codigo: 'volumen-anomalo/semana-encogida', actor: null })
+  })
+})
+
+describe('intake-resolver · origen «correo» (carga por correo, P2): llega a su desenlace igual que la pantalla', () => {
+  /** El mismo caso del criterio 1, con una carga de cada origen en la misma corrida. */
+  async function correrFallida(origen: 'upload' | 'correo' | 'retro'): Promise<{ desenlace?: string; motivo?: string; avisos: Notification[] }> {
+    const a = await armar()
+    const id = await subir(a, 'saldos.xlsx', 30, { origen })
+    const started = new Date(T0 - 25 * 60_000).toISOString()
+    a.runs.records = [{ startedAt: started, status: 'Failed', endedAt: new Date(T0 - 24 * 60_000).toISOString() }]
+    a.runLogs.entries = [logDe(started)]
+    a.runLogs.textos[logDe(started).path] = '[intake] ✖ fallido: saldos.xlsx — ancho inesperado: 28 columnas (se esperaban 48)\n'
+    a.landing.entries = [archivo('saldos.xlsx', 30)]
+    await a.loop.tick()
+    const fila = await filaDe(a, id)
+    return { ...(fila?.desenlace ? { desenlace: fila.desenlace } : {}), ...(fila?.desenlaceMotivo ? { motivo: fila.desenlaceMotivo } : {}), avisos: a.avisos }
+  }
+
+  it('una carga `correo` que falla queda `fallida` con el mismo motivo y el mismo aviso que una `upload`', async () => {
+    const pantalla = await correrFallida('upload')
+    const correo = await correrFallida('correo')
+    expect(pantalla.desenlace).toBe('fallida')
+    expect(correo.desenlace).toBe('fallida')
+    expect(correo.motivo).toBe(pantalla.motivo)
+    expect(correo.avisos).toHaveLength(1)
+    expect(correo.avisos[0]!.title).toBe(pantalla.avisos[0]!.title)
+    expect(correo.avisos[0]!.data['uploadedBy']).toBe(UPLOADER)
+  })
+
+  it('una carga `correo` declarada `✔ procesado` queda `procesada`', async () => {
+    const a = await armar()
+    const id = await subir(a, 'saldos.xlsx', 30, { origen: 'correo' })
+    const started = new Date(T0 - 25 * 60_000).toISOString()
+    a.runs.records = [{ startedAt: started, status: 'Completed', endedAt: new Date(T0 - 24 * 60_000).toISOString() }]
+    a.runLogs.entries = [logDe(started)]
+    a.runLogs.textos[logDe(started).path] = '[intake] ✔ procesado: saldos.xlsx\n'
+    await a.loop.tick()
+    expect((await filaDe(a, id))?.desenlace).toBe('procesada')
+  })
+
+  it('control negativo: la misma corrida no resuelve ni avisa una fila `retro`', async () => {
+    const retro = await correrFallida('retro')
+    expect(retro.desenlace).toBeUndefined()
+    expect(retro.avisos).toHaveLength(0)
   })
 })

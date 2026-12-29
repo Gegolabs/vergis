@@ -506,8 +506,8 @@ async function arnes(opts: { operador?: boolean; contacto?: string; slots?: Inta
   const loop = createIntakeLoop(deps, { publicUrl: 'https://mira.ejemplo.cl', pollMs: 600_000 })
   return {
     store, runs, logs, landing, avisosUsuario, avisosOperador, logLines, clock, loop,
-    subir: (filename: string, min: number) =>
-      store.recordUpload({ slotId: slots[0]!.id, filename, sha256: filename.padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, '0'), bytes: 10, uploadedBy: 'ana@ejemplo.cl', uploadedAt: iso(min), ok: true, triggered: true, origen: 'upload' }),
+    subir: (filename: string, min: number, origen: 'upload' | 'correo' | 'retro' = 'upload') =>
+      store.recordUpload({ slotId: slots[0]!.id, filename, sha256: filename.padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, '0'), bytes: 10, uploadedBy: 'ana@ejemplo.cl', uploadedAt: iso(min), ok: true, triggered: true, origen }),
     fila: async (id: number) => (await store.listUploads(slots[0]!.id, 50)).find((r) => r.id === id),
   }
 }
@@ -601,5 +601,41 @@ describe('#269 · juez P1 · M2: la corrida que ya corría al subir y sigue en c
     expect((await a.fila(id))?.desenlace).toBeUndefined()
     expect(a.avisosUsuario).toHaveLength(0)
     expect(a.avisosOperador).toHaveLength(0)
+  })
+})
+
+describe('origen «correo» (carga por correo, P2) en el lazo: reemplazos y disjunción', () => {
+  it('una re-subida por correo del mismo nombre base cierra la carga por correo anterior (`reemplazada`); una `retro` posterior no', async () => {
+    const a = await arnes()
+    const previa = await a.subir('m.xlsx', -20, 'correo')
+    await a.subir('m.xlsx', -10, 'correo')
+    a.runs.push({ startedAt: iso(-19), endedAt: iso(-18), status: 'Failed' })
+    a.logs[iso(-19)] = '[intake] ✖ fallido: m.xlsx — faltan 3 tiendas\n'
+    await a.loop.tick()
+    expect(await a.fila(previa)).toMatchObject({ desenlace: 'reemplazada', desenlaceFinal: true, actoAt: iso(-10) })
+
+    const b = await arnes()
+    const sola = await b.subir('m.xlsx', -20, 'correo')
+    await b.subir('m.xlsx', -10, 'retro')
+    b.runs.push({ startedAt: iso(-19), endedAt: iso(-18), status: 'Failed' })
+    b.logs[iso(-19)] = '[intake] ✖ fallido: m.xlsx — faltan 3 tiendas\n'
+    await b.loop.tick()
+    expect((await b.fila(sola))?.desenlace).toBe('fallida')
+  })
+
+  it('la disjunción cuenta los nombres recibidos por correo; los `retro` no', async () => {
+    const slots: IntakeSlot[] = [
+      { id: 'ventas', label: 'V', domain: 'd', accept: '*ventas*.xlsx', target: { workspaceId: 'W', lakehouseId: 'L', path: LANDING }, trigger: { processRef: 'P' } },
+      { id: 'otro', label: 'O', domain: 'd', accept: '*mensual*.xlsx', target: { workspaceId: 'W', lakehouseId: 'L', path: 'Files/intake/otro' } },
+    ]
+    const a = await arnes({ slots })
+    await a.subir('ventas mensual.xlsx', -10, 'correo')
+    await a.loop.tick()
+    expect(JSON.parse((await a.store.getSetting('intake.disjuncion'))!).ambiguos).toEqual([{ nombre: 'ventas mensual.xlsx', slots: ['ventas', 'otro'] }])
+
+    const b = await arnes({ slots })
+    await b.subir('ventas mensual.xlsx', -10, 'retro')
+    await b.loop.tick()
+    expect(JSON.parse((await b.store.getSetting('intake.disjuncion'))!).ambiguos).toEqual([])
   })
 })

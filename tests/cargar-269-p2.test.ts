@@ -16,7 +16,8 @@ import {
 } from '@vergis/capabilities'
 import { describirPatron, parseFicha } from '../packages/capabilities/src/intake'
 import { createAdmin, type AdminHandler, type IntakeRunner } from '../server/admin'
-import { decidirDestino, enrutarPorNombre } from '../server/cargar'
+import { decidirDestino, enrutarPorNombre, recibir, filaDeEventoDeCarga, historiaDeCargas, cargasParaElLanding, nombresEnEspera } from '../server/cargar'
+import { esCargaVivida } from '../packages/capabilities/src/governance-store'
 import type { CargasOps } from '../server/admin-cargas'
 import { createIntakeLoop, ACELERAR_VENTANA_MS, type IntakeLoopDeps } from '../server/intake-loop'
 import { PAGE_CSS, TOKENS_CSS, avatarMenu } from '../server/ui'
@@ -86,7 +87,7 @@ interface Arnes {
   runs: Map<string, RunRecord[]>
   audit: Record<string, unknown>[]
 }
-async function arnes(doc: unknown, opts: { guias?: boolean; proyeccion?: boolean } = {}): Promise<Arnes> {
+async function arnes(doc: unknown, opts: { guias?: boolean; proyeccion?: boolean; sinCargasOps?: boolean } = {}): Promise<Arnes> {
   const slots = parseIntakeConfig(doc)
   const store = await SqliteGovernanceStore.open(null, {})
   const landing = new Map<string, Set<string>>()
@@ -107,7 +108,7 @@ async function arnes(doc: unknown, opts: { guias?: boolean; proyeccion?: boolean
     runNow: async (trigger) => { disparos.push(trigger.processRef) },
   }
   const cargas: CargasOps = {
-    history: async (slot, limit) => Promise.all((await store.listUploads(slot.id, limit)).filter((r) => r.origen === 'upload').map(async (r) => ({
+    history: async (slot, limit) => Promise.all((await store.listUploads(slot.id, limit)).filter((r) => esCargaVivida(r.origen)).map(async (r) => ({
       intentos: r.ok && r.desenlace != null ? await store.listIntentos(r.id) : [],
       id: r.id, ts: r.uploadedAt, filename: r.filename, bytes: r.bytes, by: r.uploadedBy ?? '', ok: r.ok, triggered: r.triggered, sha256: r.sha256,
       ...(r.error != null && !r.ok ? { error: r.error } : {}), ...(r.desenlace != null ? { desenlace: r.desenlace } : {}), ...(r.desenlaceFinal != null ? { desenlaceFinal: r.desenlaceFinal } : {}),
@@ -132,7 +133,7 @@ async function arnes(doc: unknown, opts: { guias?: boolean; proyeccion?: boolean
     domains: DOMINIOS,
     intakeSlots: slots,
     intake,
-    cargas,
+    ...(opts.sinCargasOps ? {} : { cargas }),
     intakeUploads: store,
     ...(opts.guias ? { intakeGuias: [] } : {}),
     acelerarCarga: (id) => { acelerados.push(id) },
@@ -658,5 +659,86 @@ describe('juez P2 · P2-01/P2-02/P2-03/P2-10', () => {
   it('P2-03 · los ids que chocan con subrutas de /cargar se acusan al parsear', () => {
     for (const id of ['revisar', 'tarjetas'])
       expect(() => parseIntakeConfig({ slots: [{ id, target: { ...ts, path: 'Files/a' } }] })).toThrow(new RegExp(`'${id}' está reservado`))
+  })
+})
+
+describe('origen «correo» (carga por correo, P2): historia de /cargar y reconstrucción desde el audit', () => {
+  const fila = (filename: string, sha: string, origen: 'upload' | 'correo' | 'retro', min: number) => ({
+    slotId: 'productos', filename, sha256: sha.repeat(64), bytes: 1, uploadedBy: 'x@ejemplo.cl', uploadedAt: iso(min), triggered: true, origen, ok: true,
+  })
+
+  it('la historia del tipo muestra la carga por correo con su canal; la de pantalla sin él; la `retro` no aparece', async () => {
+    const h = await arnes(SLOTS_DISJUNTOS, { sinCargasOps: true })
+    await h.store.recordUpload(fila('oc-1-products-details.xlsx', '1', 'upload', -30))
+    await h.store.recordUpload(fila('oc-2-products-details.xlsx', '2', 'correo', -20))
+    await h.store.recordUpload(fila('oc-3-products-details.xlsx', '3', 'retro', -10))
+    const lista = (await go(h.admin, 'GET', '/cargar/productos/cargas')).body
+    const filaDe = (nombre: string): string => lista.split(nombre)[1]?.split('oc-')[0] ?? ''
+    expect(lista).toContain('oc-1-products-details.xlsx')
+    expect(lista).toContain('oc-2-products-details.xlsx')
+    expect(lista).not.toContain('oc-3-products-details.xlsx')
+    expect(filaDe('oc-2-products-details.xlsx')).toContain('por x@ejemplo.cl · por correo')
+    expect(filaDe('oc-1-products-details.xlsx')).not.toContain('por correo')
+    expect(sinJerga(lista)).toEqual([])
+  })
+
+  it('el evento de audit de una recepción lleva su origen, y la reconstrucción lo conserva (`correo`) o lo supone (`upload`)', async () => {
+    const slots = parseIntakeConfig(SLOTS_DISJUNTOS)
+    const productos = slots.find((s) => s.id === 'productos')!
+    const store = await SqliteGovernanceStore.open(null, {})
+    const audit: Record<string, unknown>[] = []
+    const deps = {
+      intake: { put: async () => {}, runNow: async () => {} } satisfies IntakeRunner,
+      intakeSlots: slots, intakeUploads: store, audit: (e: unknown) => void audit.push(e as Record<string, unknown>),
+    } as unknown as Parameters<typeof recibir>[0]
+    const r = await recibir(deps, [productos], [{ filename: 'oc-9-products-details.xlsx', bytes: Buffer.from('x'), slot: productos }], {}, 'x@ejemplo.cl', 'correo')
+    expect(r.ok).toBe(true)
+    expect((await store.listUploads('productos', 5))[0]?.origen).toBe('correo')
+    const ev = audit.find((e) => e['type'] === 'intake')!
+    expect(ev['origen']).toBe('correo')
+
+    const conocidos = new Set(['productos'])
+    expect(filaDeEventoDeCarga(JSON.stringify(ev), conocidos)).toMatchObject({ slotId: 'productos', filename: 'oc-9-products-details.xlsx', origen: 'correo', ok: true })
+    // Un evento anterior al campo era de la pantalla; un `retro` no se acepta del audit; lo que no es carga, null.
+    const { origen: _o, ...viejo } = ev
+    expect(filaDeEventoDeCarga(JSON.stringify(viejo), conocidos)?.origen).toBe('upload')
+    expect(filaDeEventoDeCarga(JSON.stringify({ ...ev, origen: 'retro' }), conocidos)?.origen).toBe('upload')
+    expect(filaDeEventoDeCarga(JSON.stringify({ ...ev, slot: 'otro' }), conocidos)).toBeNull()
+    expect(filaDeEventoDeCarga('no es json', conocidos)).toBeNull()
+
+    // La pantalla sigue escribiendo `upload` (por omisión), también en su evento.
+    const audit2: Record<string, unknown>[] = []
+    await recibir({ ...deps, audit: (e: unknown) => void audit2.push(e as Record<string, unknown>) } as typeof deps, [productos], [{ filename: 'oc-8-products-details.xlsx', bytes: Buffer.from('y'), slot: productos }], {}, 'x@ejemplo.cl')
+    expect(audit2.find((e) => e['type'] === 'intake')?.['origen']).toBe('upload')
+    expect((await store.listUploads('productos', 5)).find((x) => x.filename === 'oc-8-products-details.xlsx')?.origen).toBe('upload')
+  })
+})
+
+describe('origen «correo» (P2): las funciones del nodo que sirven historia, landing y cargas en espera', () => {
+  const T = (min: number) => iso(min)
+  async function sembrar() {
+    const store = await SqliteGovernanceStore.open(null, {})
+    const base = { slotId: 'productos', bytes: 1, uploadedBy: 'x@ejemplo.cl', triggered: true, ok: true }
+    const up = await store.recordUpload({ ...base, filename: 'a.xlsx', sha256: '1'.repeat(64), uploadedAt: T(-30), origen: 'upload' })
+    const co = await store.recordUpload({ ...base, filename: 'b.xlsx', sha256: '2'.repeat(64), uploadedAt: T(-20), origen: 'correo' })
+    const re = await store.recordUpload({ ...base, filename: 'c.xlsx', sha256: '3'.repeat(64), uploadedAt: T(-10), origen: 'retro' })
+    for (const id of [up, co, re]) await store.avanzarEstado(id, { estado: 'fallida', final: false, at: T(-5) })
+    return store
+  }
+
+  it('historiaDeCargas: pantalla y correo (con su canal), sin `retro`', async () => {
+    const store = await sembrar()
+    const h = await historiaDeCargas(store, 'productos', 10)
+    expect(h.map((e) => [e.filename, e.origen ?? 'pantalla'])).toEqual([['b.xlsx', 'correo'], ['a.xlsx', 'pantalla']])
+  })
+
+  it('cargasParaElLanding: predice la de pantalla y la de correo; la `retro` no', async () => {
+    const store = await sembrar()
+    expect(cargasParaElLanding(await store.listUploads('productos', 10)).map((c) => c.filename)).toEqual(['b.xlsx', 'a.xlsx'])
+  })
+
+  it('nombresEnEspera: cuenta la de pantalla y la de correo; la `retro` no', async () => {
+    const store = await sembrar()
+    expect(nombresEnEspera(await store.listUploads('productos', 10))).toEqual(['b.xlsx', 'a.xlsx'])
   })
 })

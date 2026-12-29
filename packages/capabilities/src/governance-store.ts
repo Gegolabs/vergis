@@ -302,6 +302,23 @@ export interface MirandaStore {
 }
 
 /**
+ * Por dónde llegó una carga. `upload` (la pantalla) y `correo` (la carga por correo) son cargas
+ * VIVIDAS: una persona las mandó, tienen desenlace, salen en la historia y avisan. `retro` es lo
+ * único que no lo es: el indexado retroactivo de `_processed/` la dedujo, y solo cuenta para el dedup.
+ */
+export type IntakeOrigen = 'upload' | 'correo' | 'retro'
+
+/** ¿Es una carga vivida (todo origen salvo `retro`)? El único predicado para filtrar historia, desenlace y conteos. */
+export const esCargaVivida = (origen: string): boolean => origen !== 'retro'
+
+/** Los orígenes que el registro admite al ESCRIBIR. */
+export const INTAKE_ORIGENES: readonly IntakeOrigen[] = ['upload', 'correo', 'retro']
+
+/** El origen de una fila tal como se guardó, al LEER: un valor desconocido (o ausente) se lee como `upload`.
+ *  El escritor no es tolerante: `recordUpload` rechaza un origen fuera de `IntakeOrigen`. */
+export const normalizarOrigen = (v: unknown): IntakeOrigen => (v === 'retro' || v === 'correo' ? v : 'upload')
+
+/**
  * Una CARGA registrada del intake (issue #62). El registro de cargas es estado de gobierno
  * («quién / cuándo / qué entró»), no evidencia encadenada: el audit log sigue recibiendo su evento,
  * pero la consulta —y el dedup por contenido— viven acá, indexados.
@@ -319,8 +336,9 @@ export interface IntakeUploadRow {
   ok: boolean
   error?: string
   triggered: boolean
-  /** `retro` = fila derivada del indexado retroactivo de `_processed/` (no es un evento vivido). */
-  origen: 'upload' | 'retro'
+  /** Por dónde llegó la carga: `upload` = la pantalla `/cargar`; `correo` = la carga por correo;
+   *  `retro` = fila derivada del indexado retroactivo de `_processed/` (no es un evento vivido). */
+  origen: IntakeOrigen
   /** Id de la carga ORIGINAL cuando el contenido es idéntico a una previa del slot. */
   dupOfId?: number
   /** Desenlace resuelto por el vigilante (#162). Ausente = todavía pendiente. */
@@ -457,7 +475,7 @@ export interface IntakeDesenlaceStore {
    * que el resolvedor vigente lo confirme). `limit` acota el lote de una vuelta; no es una política.
    *
    * Quedan FUERA las rechazadas (`ok = 0`: nunca aterrizaron) y las del indexado retroactivo
-   * (`origen = 'retro'`: no son un evento vivido).
+   * (`origen = 'retro'`: no son un evento vivido). Entran todas las vividas: pantalla y correo.
    */
   listUploadsNoFinales(slotId: string, limit?: number): Promise<IntakeUploadRow[]>
   /**
@@ -2130,7 +2148,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
       uploadedAt: String(r['uploaded_at']),
       ok: Number(r['ok']) !== 0,
       triggered: Number(r['triggered']) !== 0,
-      origen: String(r['origen']) === 'retro' ? 'retro' : 'upload',
+      origen: normalizarOrigen(String(r['origen'])),
     }
     if (r['uploaded_by'] != null) row.uploadedBy = String(r['uploaded_by'])
     if (r['error'] != null) row.error = String(r['error'])
@@ -2161,6 +2179,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
   private static readonly INTAKE_COLS = `id, slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of, desenlace, desenlace_motivo, desenlace_run_started_at, desenlace_at, desenlace_codigo, desenlace_params, desenlace_final, evaluado_hasta, operador_avisado_at, acto_at`
 
   async recordUpload(row: Omit<IntakeUploadRow, 'id'>): Promise<number> {
+    if (!INTAKE_ORIGENES.includes(row.origen)) throw new Error(`intake_upload: origen desconocido ${JSON.stringify(row.origen)} (se admiten: ${INTAKE_ORIGENES.join(', ')})`)
     this.db.run(
       `INSERT INTO intake_upload (slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
@@ -2174,7 +2193,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
         row.ok ? 1 : 0,
         row.error ?? null,
         row.triggered ? 1 : 0,
-        row.origen === 'retro' ? 'retro' : 'upload',
+        row.origen,
         row.dupOfId ?? null,
       ],
     )
@@ -2220,7 +2239,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
   async findAcceptedUploadByFilename(filename: string): Promise<IntakeUploadRow | null> {
     const stmt = this.db.prepare(
       `SELECT ${SqliteGovernanceStore.INTAKE_COLS} FROM intake_upload
-       WHERE filename = ? AND ok = 1 AND origen = 'upload' ORDER BY uploaded_at DESC, id DESC LIMIT 1`,
+       WHERE filename = ? AND ok = 1 AND origen <> 'retro' ORDER BY uploaded_at DESC, id DESC LIMIT 1`,
     )
     stmt.bind([String(filename ?? '')])
     if (!stmt.step()) {
@@ -2265,7 +2284,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
   async listUploadsNoFinales(slotId: string, limit = 500): Promise<IntakeUploadRow[]> {
     const stmt = this.db.prepare(
       `SELECT ${SqliteGovernanceStore.INTAKE_COLS} FROM intake_upload
-       WHERE slot_id = ? AND ok = 1 AND origen = 'upload' AND COALESCE(desenlace_final, 0) = 0
+       WHERE slot_id = ? AND ok = 1 AND origen <> 'retro' AND COALESCE(desenlace_final, 0) = 0
        ORDER BY uploaded_at ASC, id ASC LIMIT ?`,
     )
     stmt.bind([slotId.trim(), Math.max(0, Math.trunc(limit))])
@@ -2418,7 +2437,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
   async contarDesenlaceCodigos(slotId: string, desdeIso: string): Promise<DesenlaceCodigoConteo[]> {
     const stmt = this.db.prepare(
       `SELECT desenlace_codigo AS codigo, COUNT(*) AS n FROM intake_upload
-       WHERE slot_id = ? AND origen = 'upload' AND desenlace IN ('fallida','saltada') AND uploaded_at >= ?
+       WHERE slot_id = ? AND origen <> 'retro' AND desenlace IN ('fallida','saltada') AND uploaded_at >= ?
        GROUP BY desenlace_codigo ORDER BY n DESC, desenlace_codigo ASC`,
     )
     stmt.bind([slotId.trim(), desdeIso])

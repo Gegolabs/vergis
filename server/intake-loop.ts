@@ -75,7 +75,7 @@ import {
 import { declaracionDeArchivo } from '../packages/capabilities/src/run-logs'
 import { nombresAmbiguos, firmaDePatrones, patronesQueSePisan, slotProcessedDir } from '../packages/capabilities/src/intake'
 import { nombreSinSello, selloDelNombre } from '../packages/capabilities/src/intake-observability'
-import type { CargaEstadoInput, IntakeIntentoInput } from '../packages/capabilities/src/governance-store'
+import { esCargaVivida, type CargaEstadoInput, type IntakeIntentoInput } from '../packages/capabilities/src/governance-store'
 import { diagnosticoDeFalla, type SlotVigilancia } from './admin-cargas'
 import { composeCargaOperadorNotice, composeCargaUserNotice, composeIntakeAlert, composeIntakeRecovery, type CargaOperadorContext, type IntakeAlertContext, type Notification } from './notify'
 
@@ -291,7 +291,7 @@ export function createIntakeLoop(deps: IntakeLoopDeps, cfg: IntakeLoopConfig): I
   async function medirDisjuncion(slots: IntakeSlot[], nowIso: string): Promise<void> {
     try {
       const nombres: string[] = []
-      for (const s of slots) for (const u of await deps.store.listUploads(s.id, RESOLVER_HISTORIA)) if (u.ok && u.origen === 'upload') nombres.push(u.filename)
+      for (const s of slots) for (const u of await deps.store.listUploads(s.id, RESOLVER_HISTORIA)) if (u.ok && esCargaVivida(u.origen)) nombres.push(u.filename)
       const firma = `${firmaDePatrones(slots)}#${nombres.length}`
       if (firma === firmaDisjuncion) return
       const ambiguos = nombresAmbiguos(slots, nombres)
@@ -394,7 +394,7 @@ export function createIntakeLoop(deps: IntakeLoopDeps, cfg: IntakeLoopConfig): I
     try {
       const cargas = await deps.uploads(slot.id)
       // `ok = false` es una subida RECHAZADA: nunca aterrizó, así que no prueba escritura alguna en
-      // el directorio. (El wiring de instancia ya filtra `origen === 'upload' && ok`; se vuelve a
+      // el directorio. (El wiring de instancia ya filtra las cargas vividas —todo origen salvo `retro`— y `ok`; se vuelve a
       // filtrar acá porque el contrato de `deps.uploads` es el tipo, no ese wiring.)
       const vividas = cargas.filter((c) => c?.ok)
       const out: InsumosRegistro = { expected: [] }
@@ -490,7 +490,7 @@ export function createIntakeLoop(deps: IntakeLoopDeps, cfg: IntakeLoopConfig): I
         }
         if (!legado && carga.evaluadoHasta != null) opts.evaluadoHasta = carga.evaluadoHasta
         const reemplazos = todas
-          .filter((o) => o.id !== carga.id && o.ok && o.origen === 'upload' && base(o.filename) === base(carga.filename))
+          .filter((o) => o.id !== carga.id && o.ok && esCargaVivida(o.origen) && base(o.filename) === base(carga.filename))
           .map((o) => ({ uploadedAt: o.uploadedAt }))
         opts.nowMs = now()
         const maxRun = watchConfigDe(slot)?.maxRunMinutes

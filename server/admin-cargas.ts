@@ -62,6 +62,8 @@ export interface IntakeUploadEvent {
   actoAt?: string
   /** Instante en que la plataforma escribió el estado. */
   desenlaceAt?: string
+  /** Por dónde llegó la carga cuando NO fue la pantalla (hoy: `correo`). Ausente = la pantalla `/cargar`. */
+  origen?: 'correo'
 }
 
 /**
