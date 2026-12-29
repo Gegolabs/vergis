@@ -48,7 +48,8 @@ const PERSONA_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9]
 /** Message-ID entre ángulos, sin espacios ni ángulos internos; el tope es el de una línea RFC 5322. */
 const MESSAGE_ID_RE = /^<[^<>\s]{3,996}>$/
 const CONTROL_RE = /[\u0000-\u001f\u007f]/
-const ACTO_CLAVES = ['message_id', 'from', 'authentication_results', 'auth_as'] as const
+/** Las claves del JSON de `X-Vergis-Acto`: las que manda el lector de buzón (P5), ni más ni menos. */
+const ACTO_CLAVES = ['message_id', 'de', 'authentication_results', 'authas'] as const
 const ACTO_MAX = 8 * 1024
 
 /** El acto que trajo la carga: el Message-ID, la dirección autenticada y la evidencia que la autenticó. */
@@ -80,8 +81,12 @@ export interface RespuestaCargaServicio {
   estado: 'cargado' | 'ya-estaba' | 'ya-procesado' | 'rechazado'
   /** Código estable cuando `estado` es `rechazado`. */
   error?: 'carga-deshabilitada' | 'cabecera-invalida' | 'cuerpo-invalido' | 'sin-adjuntos' | 'nombres-repetidos' | 'acto-en-curso' | 'remitente-no-declarado' | 'no-enruta' | 'no-autorizado' | 'rechazado'
-  /** Texto legible del error (para el operador; el de la persona va por archivo). */
+  /** Texto legible del error (para el operador; el de la persona va por archivo y en `mensaje`). */
   detalle?: string
+  /** El mismo código de `error` cuando es `remitente-no-declarado`: el canal calla con él (contrato de P5). */
+  motivo?: 'remitente-no-declarado'
+  /** El texto para la PERSONA, listo para la respuesta del canal: lo arma el nodo con lo de cada archivo. */
+  mensaje?: string
   acto_ref?: string
   /** ¿El nodo reconoce a la persona como remitente declarado de algún tipo? Si es `false`, el canal NO
    *  le contesta (J-4). Ausente cuando no se llegó a evaluar (cabeceras, carga deshabilitada). */
@@ -89,13 +94,27 @@ export interface RespuestaCargaServicio {
   archivos: ArchivoRespuesta[]
 }
 
+/** El texto para la persona: una línea por archivo, con lo que pasó. Vacío si no hay nada que decirle. */
+export function mensajeParaLaPersona(b: RespuestaCargaServicio): string {
+  const lineas = b.archivos.map((a) => {
+    const tipo = a.tipo_label ? ` («${a.tipo_label}»)` : ''
+    if (a.estado === 'recibido') return `«${a.nombre}»${tipo}: recibido.`
+    if (a.estado === 'ya-estaba') return `«${a.nombre}»${tipo}: ${a.texto ?? 'ya estaba cargado.'}`
+    return `«${a.nombre}»${tipo}: ${a.texto ?? 'no se cargó.'}`
+  })
+  if (b.estado === 'ya-procesado') lineas.unshift('Este correo ya se había procesado. Esto fue lo que pasó con sus archivos:')
+  if (!lineas.length && b.estado === 'rechazado' && b.remitente_declarado) lineas.push(b.detalle ?? 'No se pudo cargar el correo.')
+  return lineas.join('\n')
+}
+
 function responder(res: ServerResponse, status: number, body: RespuestaCargaServicio): void {
   if (res.headersSent) {
     res.destroy()
     return
   }
+  const mensaje = body.mensaje ?? mensajeParaLaPersona(body)
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(JSON.stringify(body))
+  res.end(JSON.stringify({ ...body, ...(mensaje ? { mensaje } : {}) }))
 }
 
 /** Todos los valores de una cabecera tal como llegaron por el cable (Node une los repetidos con coma). */
@@ -137,11 +156,11 @@ export function leerCabecerasDelActo(req: IncomingMessage): { ok: true; persona:
     if (typeof v !== 'string' || !v.trim()) return { ok: false, detalle: `${CABECERA_ACTO}: falta '${k}' (texto no vacío).` }
     if (CONTROL_RE.test(v)) return { ok: false, detalle: `${CABECERA_ACTO}: '${k}' trae caracteres de control.` }
   }
-  const acto: ActoDeCanal = { messageId: String(r['message_id']), from: String(r['from']), authenticationResults: String(r['authentication_results']), authAs: String(r['auth_as']) }
+  const acto: ActoDeCanal = { messageId: String(r['message_id']), from: String(r['de']), authenticationResults: String(r['authentication_results']), authAs: String(r['authas']) }
   if (!MESSAGE_ID_RE.test(acto.messageId)) return { ok: false, detalle: `${CABECERA_ACTO}: 'message_id' no tiene la forma <id@dominio>.` }
   // La dirección autenticada del acto y la persona a cuyo nombre se carga son la MISMA: si difieren, el
   // canal está cargando a nombre de alguien que no es quien autenticó.
-  if (acto.from !== persona) return { ok: false, detalle: `${CABECERA_ACTO}: 'from' no es la dirección de ${CABECERA_A_NOMBRE_DE}.` }
+  if (acto.from !== persona) return { ok: false, detalle: `${CABECERA_ACTO}: 'de' no es la dirección de ${CABECERA_A_NOMBRE_DE}.` }
   return { ok: true, persona, acto }
 }
 
@@ -247,14 +266,24 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
     if (!suyos.length) {
       drenar()
       auditar('remitente-no-declarado', 403, [])
-      return responder(res, 403, { estado: 'rechazado', error: 'remitente-no-declarado', detalle: 'La persona no es remitente declarado de ningún tipo de archivo de este canal.', acto_ref: actoRef, remitente_declarado: false, archivos: [] })
+      return responder(res, 403, { estado: 'rechazado', error: 'remitente-no-declarado', motivo: 'remitente-no-declarado', detalle: 'La persona no es remitente declarado de ningún tipo de archivo de este canal.', acto_ref: actoRef, remitente_declarado: false, archivos: [] })
     }
     let multipart: Awaited<ReturnType<typeof readMultipart>>
     try {
       multipart = await readMultipart(req, LIMITE_BYTES)
     } catch (e) {
       drenar()
-      return responder(res, 400, { estado: 'rechazado', error: 'cuerpo-invalido', detalle: e instanceof Error ? e.message : String(e), acto_ref: actoRef, remitente_declarado: true, archivos: [] })
+      const detalle = e instanceof Error ? e.message : String(e)
+      const grande = /demasiado grande/.test(detalle)
+      return responder(res, grande ? 413 : 400, {
+        estado: 'rechazado',
+        error: 'cuerpo-invalido',
+        detalle,
+        ...(grande ? { mensaje: `El correo trae más de ${LIMITE_BYTES / (1024 * 1024)} MB de adjuntos: envíalos en correos separados.` } : {}),
+        acto_ref: actoRef,
+        remitente_declarado: true,
+        archivos: [],
+      })
     }
     const adjuntos = multipart.files.filter((f) => f.field === 'file' && f.filename).map((f) => ({ filename: nombreCanonico(f.filename), bytes: f.bytes }))
     if (!adjuntos.length) {

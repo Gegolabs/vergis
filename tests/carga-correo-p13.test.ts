@@ -171,7 +171,7 @@ function multipart(archivos: { nombre: string; bytes?: string }[]): Buffer {
 let n = 0
 const nuevoMsgId = (): string => `<m${++n}.${Date.now()}@correo.ejemplo.test>`
 const acto = (persona: string, messageId: string, extra: Record<string, unknown> = {}): string =>
-  JSON.stringify({ message_id: messageId, from: persona, authentication_results: 'mx.microsoft.com 1; dmarc=pass action=none header.from=ejemplo.test', auth_as: 'Anonymous', ...extra })
+  JSON.stringify({ message_id: messageId, de: persona, authentication_results: 'mx.microsoft.com 1; dmarc=pass action=none header.from=ejemplo.test', authas: 'Anonymous', ...extra })
 
 interface Resp { status: number; body: Record<string, unknown> & { archivos?: Record<string, unknown>[] }; texto: string }
 async function cargar(m: Mundo, persona: string, archivos: { nombre: string; bytes?: string }[], o: { token?: string; messageId?: string; headers?: Record<string, string> } = {}): Promise<Resp> {
@@ -326,6 +326,7 @@ describe('P1 · POST /cargar/servicio', () => {
     expect(r.status).toBe(200)
     expect(r.body).toMatchObject({ estado: 'cargado', acto_ref: id, remitente_declarado: true })
     expect(r.body.archivos).toEqual([{ nombre: 'Ventas enero.xlsx', estado: 'recibido', tipo: 'ventas', tipo_label: 'Ventas' }])
+    expect(r.body['mensaje']).toBe('«Ventas enero.xlsx» («Ventas»): recibido.')
     const [fila] = await m.store.listUploads('ventas', 5)
     expect(fila).toMatchObject({ origen: 'correo', uploadedBy: STEWARD, actoRef: id, ok: true, filename: 'Ventas enero.xlsx' })
     expect(m.puts).toEqual([{ slot: 'ventas', filename: 'Ventas enero.xlsx' }])
@@ -376,7 +377,8 @@ describe('P1 · POST /cargar/servicio', () => {
   it('una persona fuera de senders ⇒ 403 remitente-no-declarado (el canal no le contesta); nada cargado', async () => {
     const r = await cargar(m, EXTRANO, [{ nombre: 'Ventas enero.xlsx' }])
     expect(r.status).toBe(403)
-    expect(r.body).toMatchObject({ error: 'remitente-no-declarado', remitente_declarado: false, archivos: [] })
+    expect(r.body).toMatchObject({ error: 'remitente-no-declarado', motivo: 'remitente-no-declarado', remitente_declarado: false, archivos: [] })
+    expect(r.body['mensaje']).toBeUndefined()
     expect(m.puts).toEqual([])
     expect(await m.store.listUploads('ventas', 5)).toEqual([])
   })
@@ -406,6 +408,10 @@ describe('P1 · POST /cargar/servicio', () => {
     const r = await cargar(m, STEWARD, [{ nombre: 'Interno q1.xlsx' }])
     expect(r.status).toBe(403)
     expect(r.body.archivos?.[0]).toMatchObject({ estado: 'no-autorizado', motivo: 'slot-sin-correo', tipo: 'interno' })
+    // el texto para la persona, listo para la respuesta del canal (contrato de P5)
+    expect(r.body).toMatchObject({ remitente_declarado: true })
+    expect(String(r.body['mensaje'])).toContain('«Interno q1.xlsx»')
+    expect(r.body['motivo']).toBeUndefined()
     expect(m.puts).toEqual([])
   })
 
