@@ -396,7 +396,13 @@ function parseSlot(s: unknown, i: number, seen: Set<string>, catalogs: Map<strin
   if (o['contrato_desde'] != null) out.contratoDesde = parseContratoDesde(o['contrato_desde'], id)
   if (o['contacto'] != null) out.contacto = parseContacto(o['contacto'], `intake: '${id}'.contacto`)
   if (o['ficha'] !== undefined) out.ficha = parseFicha(o['ficha'], id)
-  if (o['mail'] !== undefined) out.mail = parseMail(o['mail'], id)
+  if (o['mail'] !== undefined) {
+    out.mail = parseMail(o['mail'], id)
+    // Por correo no hay página ni elección: el tipo se decide por su nombre y su dueño, por su dominio.
+    // Sin cualquiera de los dos, abrirlo al correo es abrirlo a nadie (o a todo).
+    if (!out.domain) throw new Error(`intake: '${id}'.mail exige 'domain': por correo carga quien puede cargar el tipo por pantalla, y eso lo decide su dominio.`)
+    if (!out.accept) throw new Error(`intake: '${id}'.mail exige 'accept': por correo el tipo se decide por el nombre del archivo, y sin patrón no hay forma de elegirlo.`)
+  }
   return out
 }
 

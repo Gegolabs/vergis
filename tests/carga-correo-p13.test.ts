@@ -43,7 +43,11 @@ const FINANZAS = 'precios@ejemplo.test'
 const EXTRANO = 'nadie@ejemplo.test'
 /** Tiene permiso de USO de un PI (lector) y no es responsable de ningún dominio. */
 const LECTOR_PI = 'lector@ejemplo.test'
-const DOMINIOS = parseDomainsConfig({ domains: [{ id: 'comercial', label: 'Comercial', stewards: [STEWARD] }, { id: 'finanzas', label: 'Finanzas', stewards: [FINANZAS] }] })
+const DOMINIOS = parseDomainsConfig({ domains: [{ id: 'comercial', label: 'Comercial', stewards: [STEWARD] }, { id: 'finanzas', label: 'Finanzas', stewards: [FINANZAS, 'group:tesoreria'] }] })
+/** Responsable de finanzas por pertenecer al grupo de Mira `tesoreria`, que el dominio nombra. */
+const TESORERO = 'tesorero@ejemplo.test'
+/** Steward de todos los dominios por pertenecer a un `default-steward-group`. */
+const CEX = 'cex@ejemplo.test'
 const QW04: Report = { code: 'QW-04', slug: 'qw-04', name: 'Asistencia', specName: 'Asistencia', specPath: '/a.yaml', proto: 'mira', tables: ['t'], databaseRefs: [] }
 const enDias = (d: number): string => new Date(Date.now() + d * 86_400_000).toISOString()
 const enHoras = (h: number): string => new Date(Date.now() + h * 3_600_000).toISOString()
@@ -75,7 +79,7 @@ interface Mundo {
 }
 
 /** Un nodo. `compartido` = el store y la proyección de OTRO anillo (la prueba de anillos). */
-async function mundo(opts: { store?: SqliteGovernanceStore; escritor?: IssuedToken; lector?: IssuedToken; activo?: boolean; fallaPut?: (n: number, filename: string) => boolean } = {}): Promise<Mundo> {
+async function mundo(opts: { store?: SqliteGovernanceStore; escritor?: IssuedToken; lector?: IssuedToken; activo?: boolean; fallaPut?: (n: number, filename: string) => boolean; stewardGroups?: string[] } = {}): Promise<Mundo> {
   const slots: IntakeSlot[] = parseIntakeConfig(SLOTS)
   const store = opts.store ?? (await SqliteGovernanceStore.open(null, { admins: [ADMIN] }))
   let escritor = opts.escritor
@@ -111,6 +115,9 @@ async function mundo(opts: { store?: SqliteGovernanceStore; escritor?: IssuedTok
     mdStore: await SqliteMasterDataStore.open(null, ENT),
     adminStore: await SqliteAdminStore.open(null, [ADMIN]),
     domains: DOMINIOS,
+    // Los grupos de Mira, del MISMO store (como en el nodo): `group:` en un dominio y el steward de todos.
+    groupStore: store,
+    ...(opts.stewardGroups ? { domainStewardGroups: opts.stewardGroups } : {}),
     intakeSlots: slots,
     intake,
     intakeUploads: store,
@@ -220,6 +227,14 @@ describe('P3 · el bloque `mail:` del slot: solo abre el tipo al correo', () => 
     expect(() => parseMail({ senders: 'steward' }, 's')).toThrow(/solo admite 'true'.*'senders'/)
     expect(() => parseIntakeConfig({ slots: [{ id: 'a', target: { ...ts, path: 'Files/a' }, mail: { senders: ['steward', 'x@y.cl'] } }] })).toThrow(/'a'.mail solo admite 'true'/)
     for (const v of [false, null, 'true', 1, {}, []]) expect(() => parseMail(v, 's'), JSON.stringify(v)).toThrow(/solo admite 'true'/)
+  })
+  it('m-4 · m-5 · `mail: true` exige `domain` (quién lo carga) y `accept` (cómo se elige por nombre)', () => {
+    const base = { id: 'a', target: { ...ts, path: 'Files/a' }, mail: true }
+    expect(() => parseIntakeConfig({ slots: [{ ...base, accept: 'A*.xlsx' }] })).toThrow(/'a'.mail exige 'domain'/)
+    expect(() => parseIntakeConfig({ slots: [{ ...base, domain: 'comercial' }] })).toThrow(/'a'.mail exige 'accept'/)
+    // control: con los dos, parsea; y sin `mail:`, el mismo slot sin dominio ni patrón sigue valiendo
+    expect(parseIntakeConfig({ slots: [{ ...base, domain: 'comercial', accept: 'A*.xlsx' }] })[0]!.mail).toBe(true)
+    expect(parseIntakeConfig({ slots: [{ id: 'a', target: { ...ts, path: 'Files/a' } }] })[0]!.mail).toBeUndefined()
   })
   it('`servicio` es un id de slot reservado (es la ruta del canal)', () => {
     expect(() => parseIntakeConfig({ slots: [{ id: 'servicio', target: { ...ts, path: 'Files/a' } }] })).toThrow(/'servicio' está reservado/)
@@ -542,6 +557,67 @@ describe('P1 · POST /cargar/servicio', () => {
     expect((await cargar(m, STEWARD, [{ nombre: 'Ventas caída.xlsx' }], { messageId: id })).body.estado).toBe('cargado')
     expect(m.puts.length).toBe(1)
   })
+
+  it('M-1 · un acto mixto (uno nuevo y uno «ya estaba») reintentado no pide otra corrida', async () => {
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas base.xlsx', bytes: 'base' }])).status).toBe(200)
+    const id = nuevoMsgId()
+    const mixto = [{ nombre: 'Ventas nuevo.xlsx', bytes: 'nuevo' }, { nombre: 'Ventas copia.xlsx', bytes: 'base' }]
+    const r1 = await cargar(m, STEWARD, mixto, { messageId: id })
+    expect(r1.status).toBe(200)
+    expect(r1.body.archivos?.map((a) => a['estado']).sort()).toEqual(['recibido', 'ya-estaba'])
+    expect(m.disparos.length).toBe(2)
+    const r2 = await cargar(m, STEWARD, mixto, { messageId: id })
+    expect(r2.status).toBe(200)
+    expect(m.disparos.length).toBe(2)
+    expect(m.puts.length).toBe(2)
+    // la fila del acto quedó marcada como disparada después de pedir la corrida
+    expect((await m.store.findUploadsByActo(id)).map((x) => x.triggered)).toEqual([true])
+  })
+
+  it('m-3 · si el almacenamiento falla al dejar el archivo ⇒ 503 almacenamiento-no-disponible (no registro-no-disponible)', async () => {
+    const b = await mundo({ fallaPut: () => true })
+    try {
+      const r = await cargar(b, STEWARD, [{ nombre: 'Ventas sin disco.xlsx' }])
+      expect(r.status).toBe(503)
+      expect(r.body.error).toBe('almacenamiento-no-disponible')
+      expect(b.disparos).toEqual([])
+    } finally {
+      await b.cerrar()
+    }
+  })
+})
+
+describe('m-2 · los responsables por grupo cargan por correo, igual que en pantalla (groupStore real)', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('responsable por `group:` del dominio: sin ser miembro no carga; al ser miembro, carga', async () => {
+    const m = await mundo()
+    try {
+      await m.store.createGroup('tesoreria', 'Tesorería')
+      expect((await cargar(m, TESORERO, [{ nombre: 'Precios grupo.xlsx' }])).body.error).toBe('remitente-no-declarado')
+      await m.store.addMember('tesoreria', TESORERO, ADMIN)
+      const r = await cargar(m, TESORERO, [{ nombre: 'Precios grupo.xlsx' }])
+      expect(r.status).toBe(200)
+      // el grupo lo hace responsable de finanzas, no de comercial
+      expect((await cargar(m, TESORERO, [{ nombre: 'Ventas grupo.xlsx' }])).status).toBe(403)
+    } finally {
+      await m.cerrar()
+    }
+  })
+
+  it('steward de todos los dominios por `default-steward-groups`: sin ser miembro no carga; al ser miembro, carga en todos', async () => {
+    const m = await mundo({ stewardGroups: ['centro-excelencia'] })
+    try {
+      await m.store.createGroup('centro-excelencia', 'Centro de Excelencia')
+      expect((await cargar(m, CEX, [{ nombre: 'Ventas cex.xlsx' }])).status).toBe(403)
+      await m.store.addMember('centro-excelencia', CEX, ADMIN)
+      expect((await cargar(m, CEX, [{ nombre: 'Ventas cex.xlsx' }])).status).toBe(200)
+      expect((await cargar(m, CEX, [{ nombre: 'Precios cex.xlsx' }])).status).toBe(200)
+    } finally {
+      await m.cerrar()
+    }
+  })
+})
 })
 
 describe('M3 · un acto a medias se completa', () => {
@@ -554,6 +630,7 @@ describe('M3 · un acto a medias se completa', () => {
       const id = nuevoMsgId()
       const r1 = await cargar(m, STEWARD, [{ nombre: 'Ventas A.xlsx' }, { nombre: 'Ventas B.xlsx' }], { messageId: id })
       expect(r1.status).toBe(503)
+      expect(r1.body.error).toBe('almacenamiento-no-disponible')
       expect(m.puts).toEqual([{ slot: 'ventas', filename: 'Ventas A.xlsx' }])
       expect(m.disparos).toEqual([])
       caer = false
@@ -638,6 +715,15 @@ describe('P1 · la renovación (J-6)', () => {
     // control: el token y la credencial de otra emisión de la misma identidad siguen vivos
     const otro = await m.store.issueServiceToken({ identityId: 'servicio:buzon', by: ADMIN, instancia: 'banco' })
     expect((await renovar(m, otro.renovacion!.credencial)).status).toBe(200)
+  })
+
+  it('m-1 · revocar T1 después de rotar ⇒ C2 revocada y T2 revocado (la cadena entera, como el reuso)', async () => {
+    const r1 = await renovar(m, m.escritor.renovacion!.credencial)
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas t2.xlsx' }], { token: r1.body['token'] })).status).toBe(200)
+    await m.store.revokeServiceToken(m.escritor.tokenId, ADMIN)
+    await m.proj.refresh(m.store)
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas t2 bis.xlsx' }], { token: r1.body['token'] })).status).toBe(401)
+    expect((await renovar(m, r1.body['renovacion']!)).body.motivo).toBe('revocada')
   })
 
   it('M2 · la credencial ya rotada de un token revocado tampoco revive', async () => {

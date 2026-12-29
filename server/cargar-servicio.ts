@@ -35,7 +35,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { IntakeSlot } from '@vergis/capabilities'
 import { nombreCanonico } from '../packages/capabilities/src/intake'
 import { readMultipart } from './multipart'
-import { decidirDestino, recibir, textoNinguno, avisoDeDuplicado, insumosDeDuplicado, ultimaConContenido, tiposQuePuedeCargar, type Entrante, type QuienCarga } from './cargar'
+import { decidirDestino, recibir, textoNinguno, avisoDeDuplicado, insumosDeDuplicado, ultimaConContenido, tiposQuePuedeCargar, RegistroNoDisponible, type Entrante, type QuienCarga } from './cargar'
 import type { AdminDeps } from './admin'
 import { RUTA_CARGA_SERVICIO, type ServicePrincipal } from './service-identity'
 
@@ -81,7 +81,7 @@ export interface ArchivoRespuesta {
 export interface RespuestaCargaServicio {
   estado: 'cargado' | 'ya-estaba' | 'ya-procesado' | 'rechazado'
   /** Código estable cuando `estado` es `rechazado`. */
-  error?: 'carga-deshabilitada' | 'cabecera-invalida' | 'cuerpo-invalido' | 'sin-adjuntos' | 'nombres-repetidos' | 'acto-en-curso' | 'remitente-no-declarado' | 'no-enruta' | 'no-autorizado' | 'rechazado' | 'registro-no-disponible'
+  error?: 'carga-deshabilitada' | 'cabecera-invalida' | 'cuerpo-invalido' | 'sin-adjuntos' | 'nombres-repetidos' | 'acto-en-curso' | 'remitente-no-declarado' | 'no-enruta' | 'no-autorizado' | 'rechazado' | 'registro-no-disponible' | 'almacenamiento-no-disponible'
   /** Texto legible del error (para el operador; el de la persona va por archivo y en `mensaje`). */
   detalle?: string
   /** El mismo código de `error` cuando es `remitente-no-declarado`: el canal calla con él (contrato de P5). */
@@ -182,8 +182,6 @@ const enCurso = new Set<string>()
 const TEXTO_NO_AUTORIZADO = (nombre: string): string => `No puedes enviar «${nombre}» por correo.`
 const TEXTO_LOTE = 'No se cargó: otro archivo del mismo correo no se pudo cargar.'
 
-/** Una falla del registro de cargas en esta ruta: sin él no hay idempotencia, así que no se carga. */
-class RegistroNoDisponible extends Error {}
 
 /**
  * Atiende `POST /cargar/servicio` para un principal en modo `escritura` que el router ya verificó.
@@ -229,6 +227,15 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
     auditar('registro-no-disponible', 503, [])
     responder(res, 503, { estado: 'rechazado', error: 'registro-no-disponible', detalle: 'El registro de cargas no respondió: no se cargó nada. Reintenta.', acto_ref: actoRef, archivos: [] })
   }
+  /** El almacenamiento (o el motor, al pedir la corrida) falló: el acto puede quedar a medias, y su
+   *  reintento lo completa. Distinto del registro, que es lo que hace posible ese reintento. */
+  const almacenCaido = (e: unknown): void => {
+    drenar()
+    console.error(`[vergis-rls] /cargar/servicio: el almacenamiento falló (acto ${actoRef}): ${e instanceof Error ? e.message : String(e)}`)
+    auditar('almacenamiento-no-disponible', 503, [])
+    responder(res, 503, { estado: 'rechazado', error: 'almacenamiento-no-disponible', detalle: 'No se pudo dejar el archivo o pedir su carga: reintenta el mismo correo para completarlo.', acto_ref: actoRef, archivos: [] })
+  }
+  const fallo = (e: unknown): void => (e instanceof RegistroNoDisponible ? registroCaido(e) : almacenCaido(e))
 
   if (enCurso.has(actoRef)) {
     drenar()
@@ -298,7 +305,28 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
         cargado_el: r.uploadedAt,
       }
     }
+    /**
+     * Las filas del acto que aterrizaron y cuya corrida NO se alcanzó a pedir (`triggered = 0`): el acto
+     * se cortó entre el aterrizaje y el disparo. Se piden ahora, una vez por tipo —salvo los que el lote
+     * nuevo ya disparó—, y se marcan. Una fila ya marcada no vuelve a disparar: reintentar un acto mixto
+     * (uno nuevo y uno «ya estaba») no pide otra corrida.
+     */
+    const dispararPendientes = async (yaDisparados: ReadonlySet<string>): Promise<void> => {
+      const porTipo = new Map<string, number[]>()
+      for (const r of previas) if (r.ok && !r.triggered) (porTipo.get(r.slotId) ?? porTipo.set(r.slotId, []).get(r.slotId)!).push(r.id)
+      for (const [id, ids] of porTipo) {
+        const s = todos.find((x) => x.id === id)
+        if (!s?.trigger || !deps.intake?.runNow) continue
+        if (!yaDisparados.has(id)) await deps.intake.runNow(s.trigger, s.target)
+        if (uploads.marcarDisparadas) await uploads.marcarDisparadas(ids).catch((e: unknown) => { throw new RegistroNoDisponible(e instanceof Error ? e.message : String(e)) })
+      }
+    }
     if (previas.length && (previas.some((r) => !r.ok) || adjuntos.every((a) => filaPrevia(a.filename)))) {
+      try {
+        await dispararPendientes(new Set())
+      } catch (e) {
+        return fallo(e)
+      }
       const archivos = previas.map(comoArchivo)
       auditar('ya-procesado', 200, archivos)
       return responder(res, 200, { estado: 'ya-procesado', acto_ref: actoRef, remitente_declarado: true, archivos })
@@ -367,11 +395,12 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
     } catch (e) {
       return registroCaido(e)
     }
-    // Un acto a medias: los tipos de sus adjuntos ya aterrizados no alcanzaron a dispararse (la corrida
-    // va después del lote). Se disparan ahora, una vez por tipo, si el lote nuevo no lo hace ya.
-    const tiposPrevios = [...new Set(previas.filter((r) => r.ok).map((r) => r.slotId))].map((id) => todos.find((s) => s.id === id)).filter((s): s is IntakeSlot => !!s)
     if (!lote.length) {
-      for (const s of tiposPrevios) if (s.trigger && deps.intake.runNow) await deps.intake.runNow(s.trigger, s.target)
+      try {
+        await dispararPendientes(new Set())
+      } catch (e) {
+        return fallo(e)
+      }
       const archivos = [...yaDelActo, ...yaEstaban]
       auditar('ya-estaba', 200, archivos)
       return responder(res, 200, { estado: yaDelActo.length ? 'cargado' : 'ya-estaba', acto_ref: actoRef, remitente_declarado: true, archivos })
@@ -383,7 +412,7 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
     try {
       r = await recibir(deps, [...new Set(lote.map((u) => u.slot))], lote, multipart.fields, persona, 'correo', actoRef)
     } catch (e) {
-      return registroCaido(new RegistroNoDisponible(e instanceof Error ? e.message : String(e)))
+      return fallo(e)
     }
     if (!r.ok) {
       const archivos: ArchivoRespuesta[] = [
@@ -393,8 +422,11 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
       auditar('rechazado', 400, archivos)
       return responder(res, 400, { estado: 'rechazado', error: 'rechazado', acto_ref: actoRef, remitente_declarado: true, archivos })
     }
-    const disparados = new Set(r.conDisparo.map((s) => s.id))
-    for (const s of tiposPrevios) if (!disparados.has(s.id) && s.trigger && deps.intake.runNow) await deps.intake.runNow(s.trigger, s.target)
+    try {
+      await dispararPendientes(new Set(r.conDisparo.map((s) => s.id)))
+    } catch (e) {
+      return fallo(e)
+    }
     const recibidos = lote.map((u): ArchivoRespuesta => ({ nombre: u.filename, estado: 'recibido', tipo: u.slot.id, tipo_label: u.slot.label }))
     const archivos = [...yaDelActo, ...recibidos, ...yaEstaban]
     auditar('cargado', 200, archivos)

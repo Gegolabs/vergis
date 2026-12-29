@@ -51,6 +51,9 @@ import { shellNav, send, redirect, readForm, requireCsrf, chip, aviso, ficha, fi
 import { estadoVisible, guiaDeCarga, historiaDeIntentos, lineaDeAviso, motivoDeRechazo, cargasHref, type ContextoEstado, type IntakeUploadEvent } from './admin-cargas'
 import type { AdminDeps } from './admin'
 
+/** Con acto (un canal), el registro de cargas no respondió: sin él no hay idempotencia. */
+export class RegistroNoDisponible extends Error {}
+
 // ─── Quién carga qué (la regla ÚNICA de la pantalla y del correo) ───────────────────────────────
 
 /** Lo que el nodo sabe de quien carga, resuelto por request (los grupos, contra el store). */
@@ -308,7 +311,12 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
   // Con acto (un canal), el registro ES la llave de idempotencia: su falla no se traga, sube al llamador,
   // que deja el acto a medias y responde para que se reintente. La pantalla sigue como siempre.
   const registrar = async (row: Omit<IntakeUploadRow, 'id'>): Promise<number | undefined> =>
-    deps.intakeUploads ? await deps.intakeUploads.recordUpload(row).catch((e: unknown) => { if (actoRef) throw e; return undefined }) : undefined
+    deps.intakeUploads
+      ? await deps.intakeUploads.recordUpload(row).catch((e: unknown) => {
+          if (actoRef) throw new RegistroNoDisponible(e instanceof Error ? e.message : String(e))
+          return undefined
+        })
+      : undefined
   const rechazar = async (i: number, error: string, reason?: 'accept'): Promise<ResultadoRecepcion> => {
     const u = lote[i]!
     await registrar(uploadRow(i, false, { error }))
@@ -344,6 +352,7 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
   const insumos = new Map<string, InsumosDuplicado>()
   const conDisparo: IntakeSlot[] = []
   const sinDisparo: IntakeSlot[] = []
+  const idsPorTipo = new Map<string, number[]>()
   for (const [i, u] of lote.entries()) {
     const slot = u.slot
     const willTrigger = !!(slot.trigger && intake.runNow)
@@ -359,13 +368,20 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
     const m = metaPorArchivo[i]!
     const sidecar = (slot.meta?.length ?? 0) > 0 ? buildSidecar(slot.id, m.values, by, uploadedAt, m.verify) : undefined
     await intake.put(slot.target, u.filename, u.bytes, sidecar)
-    await registrar(uploadRow(i, true, { uploadedAt, triggered: willTrigger, ...(previa ? { dupOfId: previa.id } : {}) }))
+    // Con acto, la fila nace sin disparo y se marca DESPUÉS de pedir la corrida: un acto que se corta
+    // entre el aterrizaje y el disparo sabe, al reintentarse, qué tipos le falta disparar.
+    const id = await registrar(uploadRow(i, true, { uploadedAt, triggered: actoRef ? false : willTrigger, ...(previa ? { dupOfId: previa.id } : {}) }))
+    if (actoRef && willTrigger && id != null) (idsPorTipo.get(slot.id) ?? idsPorTipo.set(slot.id, []).get(slot.id)!).push(id)
     deps.audit({ type: 'intake', slot: slot.id, domain: slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: true, triggered: willTrigger, sha256, origen, ...acto, ...(dupOf ? { dupOf } : {}), ...(tambienCalza[u.filename] ? { tambienCalza: tambienCalza[u.filename] } : {}) })
     const lista = willTrigger ? conDisparo : sinDisparo
     if (!lista.includes(slot)) lista.push(slot)
   }
   // UN SOLO disparo por tipo y por lote (N disparos = N corridas = throttling de capacidad).
-  for (const s of conDisparo) await intake.runNow!(s.trigger!, s.target)
+  for (const s of conDisparo) {
+    await intake.runNow!(s.trigger!, s.target)
+    const ids = idsPorTipo.get(s.id)
+    if (ids?.length && deps.intakeUploads?.marcarDisparadas) await deps.intakeUploads.marcarDisparadas(ids).catch((e: unknown) => { throw new RegistroNoDisponible(e instanceof Error ? e.message : String(e)) })
+  }
   for (const s of new Set([...conDisparo, ...sinDisparo])) deps.acelerarCarga?.(s.id)
   return { ok: true, n: lote.length, conDisparo, sinDisparo, duplicados }
 }

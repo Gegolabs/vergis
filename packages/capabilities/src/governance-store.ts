@@ -466,6 +466,9 @@ export interface IntakeUploadStore {
   /** Carga por correo (P1) · las filas que dejó un acto (aceptadas y rechazadas), en orden de id.
    *  Vacío = el acto no se procesó. Es la llave de idempotencia del canal. */
   findUploadsByActo?(actoRef: string): Promise<IntakeUploadRow[]>
+  /** Carga por correo (P1) · marca `triggered` en esas filas, DESPUÉS de que su corrida se pidió. Con
+   *  acto, la fila nace `triggered = 0`: así un reintento del acto sabe qué tipos falta disparar. */
+  marcarDisparadas?(ids: number[]): Promise<void>
   /** Cargas del slot, recientes primero. */
   listUploads(slotId: string, limit: number): Promise<IntakeUploadRow[]>
   /** ¿El indexado retroactivo de `_processed/` del slot ya corrió? */
@@ -2248,6 +2251,13 @@ export class SqliteGovernanceStore implements GovernanceStore {
     while (stmt.step()) out.push(this.intakeUploadRow(stmt.getAsObject()))
     stmt.free()
     return out
+  }
+
+  async marcarDisparadas(ids: number[]): Promise<void> {
+    const limpios = ids.filter((x) => Number.isInteger(x) && x > 0)
+    if (!limpios.length) return
+    this.db.run(`UPDATE intake_upload SET triggered = 1 WHERE id IN (${limpios.map(() => '?').join(',')})`, limpios)
+    this.persist()
   }
 
   async findLatestUploadBySha(slotId: string, sha256: string): Promise<IntakeUploadRow | null> {

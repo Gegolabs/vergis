@@ -370,12 +370,15 @@ export function revokeServiceToken(db: SqlDb, tokenId: string, by: string, ahora
   const en = new Date(ahora).toISOString()
   const por = normEmail(by)
   db.run(`UPDATE service_token SET revocado_en = ?, revocado_por = ? WHERE token_id = ?`, [en, por, String(t['token_id'])])
-  // Revocar el token de un canal corta también su cadena de renovación: si no, la credencial que salió
-  // junto con él (o una sucesora) emitiría un token nuevo y la revocación no cortaría nada.
+  // Revocar el token de un canal corta su CADENA entera, como el reuso: las credenciales de renovación
+  // (si no, una sucesora emitiría un token nuevo y la revocación no cortaría nada) y los tokens vivos
+  // que salieron de rotarla (si no, el token de la rotación siguiente seguiría cargando).
+  const cadenas = `SELECT cadena FROM service_renewal WHERE token_id = ?`
   db.run(
-    `UPDATE service_renewal SET revocada_en = ?, revocada_por = ? WHERE cadena IN (SELECT cadena FROM service_renewal WHERE token_id = ?) AND revocada_en IS NULL`,
+    `UPDATE service_token SET revocado_en = ?, revocado_por = ? WHERE token_id IN (SELECT token_id FROM service_renewal WHERE cadena IN (${cadenas})) AND revocado_en IS NULL`,
     [en, por, String(t['token_id'])],
   )
+  db.run(`UPDATE service_renewal SET revocada_en = ?, revocada_por = ? WHERE cadena IN (${cadenas}) AND revocada_en IS NULL`, [en, por, String(t['token_id'])])
   return true
 }
 
