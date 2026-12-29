@@ -12,6 +12,7 @@ import { fail, constantTimeEqual, headerValue } from './http-util'
 import { contentDisposition, PdfUnavailableError } from './pdf'
 import type { Report } from './discovery'
 import type { AdminHandler } from './admin'
+import { parseRenewalBearer, type RenewalResult } from '@vergis/capabilities'
 import type { PiConfigHandler } from './pi-config'
 import type { MirandaHandler } from './miranda'
 import type { ConsolaHandler } from './consola'
@@ -28,6 +29,8 @@ import {
   principalPermitePi,
   principalTieneSuperficie,
   ipDe,
+  RUTA_RENOVAR,
+  RUTA_CARGA_SERVICIO,
   type ServicePrincipal,
   type ServiceVerification,
   type ServiceAccessEvent,
@@ -145,6 +148,12 @@ export interface RouteDeps {
   service?: {
     verify: (authorization: string) => ServiceVerification
     record: (e: ServiceAccessEvent) => void
+    /**
+     * Renovación con credencial (`POST /servicio/renovar`, carga por correo P1). AUSENTE ⇒ la ruta
+     * responde 401 «apagada» a toda credencial: sin renovador, un canal de escritura vive lo que dure
+     * su token.
+     */
+    renovar?: (authorization: string) => Promise<RenewalResult>
   }
   /** G3 (diseño 022 §6.3): observa las requests SIN token de servicio. Ausente ⇒ no se cuenta nada. */
   agentHeaderWatch?: (req: IncomingMessage) => void
@@ -157,6 +166,16 @@ const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(
 
 /** Métodos que una identidad de servicio en modo `lectura` puede usar (§3.2 «Autorización»). */
 const LECTURA = new Set(['GET', 'HEAD'])
+
+/** Respuesta JSON de las rutas de un canal de escritura (las consume una máquina, no un navegador). */
+function json(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
+  if (res.headersSent) {
+    res.destroy()
+    return
+  }
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra })
+  res.end(JSON.stringify(body))
+}
 
 /** 401 del camino de servicio. Propio y no `fail`: lleva `www-authenticate` y nunca hace eco de nada. */
 function rechazarServicio(res: ServerResponse, msg: string): void {
@@ -263,6 +282,41 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
     const auth = auths[0]
     if (esBearerDeServicio(auth)) {
       const method = (req.method ?? 'GET').toUpperCase()
+      // RENOVACIÓN (carga por correo, P1 · J-6): la ÚNICA ruta donde vale una credencial de renovación
+      // (`vgs_<instancia>_r<id>_<secreto>`). Va antes de verificar el token porque lo que llega no es un
+      // token: `verify` la rechazaría como malformada, y en cualquier otra ruta eso es lo correcto.
+      if (url === RUTA_RENOVAR) {
+        const rechazo = (motivo: string, renovacionId?: string): void => {
+          deps.service?.record({ type: 'rechazo-servicio', motivo, ...(renovacionId ? { tokenId: renovacionId } : {}), method, path: url, ip: ipDe(req), cabeceras: cabecerasDeIdentidad(req.headers) })
+          json(res, 401, { error: 'credencial-rechazada', motivo }, { 'www-authenticate': 'Bearer realm="vergis-servicio"' })
+        }
+        req.resume()
+        if (method !== 'POST') return json(res, 405, { error: 'metodo', detalle: `${RUTA_RENOVAR} solo admite POST.` }, { allow: 'POST' })
+        if (!deps.service?.renovar) return rechazo('apagada')
+        // La forma se mira ANTES del standby: un 409 a cualquier `Bearer vgs_basura` diría a quien prueba
+        // que el nodo está en espera. Y el 409 no nombra al activo: quien lo recibe todavía no probó nada.
+        if (!parseRenewalBearer(auth)) return rechazo('malformada')
+        // Renovar ESCRIBE el store: un nodo en espera no lo hace (el canal reintenta contra el activo).
+        if (!hasControl()) return json(res, 409, { error: 'standby', detalle: 'Este nodo está en espera: no renueva. Reintenta.' })
+        const renovar = deps.service.renovar
+        renovar(auth)
+          .then((r) => {
+            if (!r.ok) return rechazo(r.motivo, r.renovacionId)
+            const t = r.token
+            deps.service?.record({ type: 'renovacion-servicio', id: r.identityId, tokenId: t.tokenId, renovacionUsada: r.renovacionUsada, renovacionNueva: t.renovacion?.renovacionId ?? '', method, path: url, ip: ipDe(req), status: 200 })
+            json(res, 200, {
+              identidad: r.identityId,
+              token: t.token,
+              token_id: t.tokenId,
+              vence: t.vence,
+              renovacion: t.renovacion?.credencial,
+              renovacion_id: t.renovacion?.renovacionId,
+              renovacion_vence: t.renovacion?.vence,
+            })
+          })
+          .catch((e) => json(res, 500, { error: 'interno', detalle: errMsg(e) }))
+        return
+      }
       const v: ServiceVerification = deps.service ? deps.service.verify(auth) : { ok: false, motivo: 'apagada' }
       if (!v.ok) {
         deps.service?.record({
@@ -278,6 +332,28 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
       }
       svc = v.principal
       marcarPrincipal(req, svc)
+      // Una identidad de ESCRITURA es un canal de carga (carga por correo, P1 · J-3): pasa SOLO por
+      // `POST /cargar/servicio` (la renovación ya se atendió arriba). Toda otra ruta, GET o POST, da 403
+      // ACÁ, en el despacho, antes de que ningún handler la vea.
+      if (svc.modo === 'escritura') {
+        if (url !== RUTA_CARGA_SERVICIO || method !== 'POST') {
+          deps.service?.record({ type: 'rechazo-servicio', motivo: 'fuera-del-canal', tokenId: svc.tokenId, id: svc.id, method, path: url, ip: ipDe(req), cabeceras: [] })
+          return fail(res, 403, `La identidad ${svc.id} es un canal de escritura: solo puede POST ${RUTA_CARGA_SERVICIO} y POST ${RUTA_RENOVAR}.`)
+        }
+        if (deps.service) instrumentarAcceso(req, res, svc, deps.service.record, url)
+        if (!hasControl()) {
+          req.resume()
+          return json(res, 409, { estado: 'rechazado', error: 'standby', detalle: `Este nodo está en espera: no escribe. El nodo activo es ${deps.control?.activeHolder() ?? 'otro nodo'}.`, archivos: [] })
+        }
+        const admin = deps.getAdmin()
+        if (!admin?.cargarServicio) {
+          req.resume()
+          return json(res, 503, { estado: 'rechazado', error: 'carga-deshabilitada', detalle: 'La carga de archivos no está habilitada en este nodo.', archivos: [] })
+        }
+        const principal = svc
+        admin.cargarServicio(req, res, principal).catch((e) => json(res, 500, { estado: 'rechazado', error: 'interno', detalle: errMsg(e), archivos: [] }))
+        return
+      }
       // Una identidad de LECTURA no muta: 403 ANTES de que ningún handler vea la request.
       if (!LECTURA.has(method)) {
         deps.service?.record({ type: 'rechazo-servicio', motivo: 'escritura', tokenId: svc.tokenId, id: svc.id, method, path: url, ip: ipDe(req), cabeceras: [] })

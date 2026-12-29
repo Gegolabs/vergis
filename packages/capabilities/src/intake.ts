@@ -241,7 +241,17 @@ export interface IntakeSlot {
   contacto?: string
   /** #269·§4.4 · la ficha del tipo de archivo (opcional; parser estricto dentro del bloque). */
   ficha?: IntakeFicha
+  /**
+   * Carga por correo (P3, `work/417`) · `mail: true` abre este tipo al correo. Ausente = cerrado, aunque
+   * una identidad de servicio tenga su `cargar:<slot>`. **No declara quién**: por correo carga quien
+   * puede cargar ese tipo por la pantalla `/cargar` (`tiposQuePuedeCargar`), sin lista aparte
+   * (decisión de César, 2026-12-29: «Igual que la pantalla, sin lista»).
+   */
+  mail?: true
 }
+
+/** El bloque `mail:` de un slot ya validado: solo existe la apertura. */
+export type IntakeMail = true
 
 const SLUG_RE = /^[a-z][a-z0-9_]*$/
 
@@ -250,7 +260,7 @@ const SLUG_RE = /^[a-z][a-z0-9_]*$/
  * tipo de archivo. Un slot con uno de estos ids perdería su página o su subida en silencio; se acusa al
  * parsear, como las rutas reservadas del nodo.
  */
-export const IDS_RESERVADOS_DE_LA_PUERTA: readonly string[] = ['revisar', 'tarjetas']
+export const IDS_RESERVADOS_DE_LA_PUERTA: readonly string[] = ['revisar', 'tarjetas', 'servicio']
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 
 /**
@@ -386,7 +396,27 @@ function parseSlot(s: unknown, i: number, seen: Set<string>, catalogs: Map<strin
   if (o['contrato_desde'] != null) out.contratoDesde = parseContratoDesde(o['contrato_desde'], id)
   if (o['contacto'] != null) out.contacto = parseContacto(o['contacto'], `intake: '${id}'.contacto`)
   if (o['ficha'] !== undefined) out.ficha = parseFicha(o['ficha'], id)
+  if (o['mail'] !== undefined) {
+    out.mail = parseMail(o['mail'], id)
+    // Por correo no hay página ni elección: el tipo se decide por su nombre y su dueño, por su dominio.
+    // Sin cualquiera de los dos, abrirlo al correo es abrirlo a nadie (o a todo).
+    if (!out.domain) throw new Error(`intake: '${id}'.mail exige 'domain': por correo carga quien puede cargar el tipo por pantalla, y eso lo decide su dominio.`)
+    if (!out.accept) throw new Error(`intake: '${id}'.mail exige 'accept': por correo el tipo se decide por el nombre del archivo, y sin patrón no hay forma de elegirlo.`)
+  }
   return out
+}
+
+/**
+ * Valida el bloque `mail:` de un slot (carga por correo, P3). Estricto: el único valor admitido es
+ * `true`. `false`, un mapa (también el `senders:` de una versión de borrador), un texto o un número
+ * **lanzan** — el chequeo de arranque lo acusa y el hot-reload conserva los slots vigentes. Quién carga
+ * no se declara acá: es quien puede cargar el tipo por la pantalla. `false` no se admite porque cerrar
+ * es omitir la clave, y dos formas de decir lo mismo son un typo esperando a pasar.
+ */
+export function parseMail(raw: unknown, slotId: string): IntakeMail {
+  if (raw === true) return true
+  const visto = raw === null ? 'vacío' : typeof raw === 'object' ? (Array.isArray(raw) ? 'una lista' : `un mapa con ${Object.keys(raw as object).map((k) => `'${k}'`).join(', ') || 'nada'}`) : JSON.stringify(raw)
+  throw new Error(`intake: '${slotId}'.mail solo admite 'true' (abre el tipo al correo; carga quien puede cargarlo por la pantalla). Recibido: ${visto}. Para cerrarlo, omite la clave.`)
 }
 
 /** Claves admitidas dentro del bloque `ficha` (#269·§4.4). El bloque nace ESTRICTO, como `watch`. */

@@ -43,12 +43,42 @@ import {
   type DesenlaceCodigoConteo,
   type GuiaResuelta,
 } from '@vergis/capabilities'
+import { manageableDomains } from '@vergis/capabilities'
 import { nombreCanonico, slotsQueCalzan, describirPatron, IDS_RESERVADOS_DE_LA_PUERTA } from '../packages/capabilities/src/intake'
 import { readMultipart } from './multipart'
 import { esCargaVivida, type IntakeOrigen } from '../packages/capabilities/src/governance-store'
 import { shellNav, send, redirect, readForm, requireCsrf, chip, aviso, ficha, filaCarga, pasos, plegado, zonaSubida, fecha, FECHAS_LOCALES_JS } from './ui'
 import { estadoVisible, guiaDeCarga, historiaDeIntentos, lineaDeAviso, motivoDeRechazo, cargasHref, type ContextoEstado, type IntakeUploadEvent } from './admin-cargas'
 import type { AdminDeps } from './admin'
+
+/** Con acto (un canal), el registro de cargas no respondió: sin él no hay idempotencia. */
+export class RegistroNoDisponible extends Error {}
+
+// ─── Quién carga qué (la regla ÚNICA de la pantalla y del correo) ───────────────────────────────
+
+/** Lo que el nodo sabe de quien carga, resuelto por request (los grupos, contra el store). */
+export interface QuienCarga {
+  email: string
+  isAdmin: boolean
+  /** Grupos de Mira de la identidad (`groupsOf`). */
+  groups: string[]
+}
+
+/**
+ * Los dominios que la identidad gestiona y los TIPOS DE ARCHIVO que puede cargar: admin o steward de
+ * todos los dominios (`default-steward-groups`) ⇒ todos; si no, los dominios donde `canManageDomain` la
+ * admite (por correo o por grupo). La usan la pantalla `/cargar` (`cargarContexto`) y la carga por
+ * correo (`/cargar/servicio`): es una sola función para que las dos puertas no puedan divergir
+ * (decisión de César, 2026-12-29: por correo carga quien puede cargar ese tipo por la pantalla).
+ * El permiso de USO de un PI (dueño, colaborador, lector) no entra: cargar es gestión de dominio.
+ */
+export function tiposQuePuedeCargar(deps: Pick<AdminDeps, 'domains' | 'domainStewardGroups' | 'intakeSlots'>, q: QuienCarga): { dominios: DomainDecl[]; tipos: IntakeSlot[] } {
+  const todos = deps.domains ?? []
+  const stewardAll = !!deps.domainStewardGroups?.length && q.groups.some((g) => deps.domainStewardGroups!.includes(g))
+  const dominios = q.isAdmin || stewardAll ? todos : manageableDomains(todos, q.email, q.isAdmin, q.groups)
+  const ids = new Set(dominios.map((d) => d.id))
+  return { dominios, tipos: (deps.intakeSlots ?? []).filter((s) => ids.has(s.domain ?? '')) }
+}
 
 // ─── La decisión del destino (la puerta) ────────────────────────────────────────────────────────
 
@@ -69,16 +99,17 @@ export function dupLabel(row: Pick<IntakeUploadRow, 'filename' | 'uploadedAt' | 
  * historial, issue #62). Solo un evento `type:'intake'` de un slot conocido y con sha. El evento trae
  * `origen` desde que existe la carga por correo; uno anterior no lo trae y era de la pantalla, así que
  * se lee como `upload`. Un `retro` nunca se escribe al audit como `intake`: tampoco se acepta de ahí.
- * (`acto_ref`, si el evento lo trae, no tiene todavía columna donde ir.) `null` = la línea no es una carga.
+ * `acto_ref` (el acto de un canal, P1) vuelve a su columna si el evento lo trae. `null` = la línea no es una carga.
  */
 export function filaDeEventoDeCarga(linea: string, slotsConocidos: ReadonlySet<string>): Omit<IntakeUploadRow, 'id'> | null {
-  let e: { type?: string; slot?: string; filename?: string; bytes?: number; by?: string; ok?: boolean; triggered?: boolean; ts?: string; sha256?: string; origen?: string }
+  let e: { type?: string; slot?: string; filename?: string; bytes?: number; by?: string; ok?: boolean; triggered?: boolean; ts?: string; sha256?: string; origen?: string; acto_ref?: string }
   try { e = JSON.parse(linea) as typeof e } catch { return null }
   if (!e || e.type !== 'intake' || !e.slot || !slotsConocidos.has(e.slot) || !e.sha256) return null
   return {
     slotId: e.slot, filename: e.filename ?? '', sha256: e.sha256, bytes: e.bytes ?? 0,
     uploadedBy: e.by ?? '', uploadedAt: e.ts ?? '', ok: e.ok !== false, triggered: e.triggered === true,
     origen: e.origen === 'correo' ? 'correo' : 'upload',
+    ...(typeof e.acto_ref === 'string' && e.acto_ref ? { actoRef: e.acto_ref } : {}),
   }
 }
 
@@ -151,7 +182,7 @@ export function decidirDestino(tipos: IntakeSlot[], filename: string, pagina?: I
 export const nombreEsperado = (s: IntakeSlot): string => s.ficha?.nombre ?? describirPatron(s.accept)
 
 /** «Este nombre no corresponde…» con la regla corta de cada tipo (§4.2, #358), o el caso de la carga 27. */
-async function textoNinguno(deps: AdminDeps, tipos: IntakeSlot[], filename: string): Promise<string> {
+export async function textoNinguno(deps: AdminDeps, tipos: IntakeSlot[], filename: string): Promise<string> {
   const previo = deps.intakeUploads?.findAcceptedUploadByFilename ? await deps.intakeUploads.findAcceptedUploadByFilename(filename).catch(() => null) : null
   const tipoPrevio = previo ? tipos.find((s) => s.id === previo.slotId) ?? (deps.intakeSlots ?? []).find((s) => s.id === previo.slotId) : undefined
   if (tipoPrevio)
@@ -268,19 +299,28 @@ export function metaDelFormulario(fields: Record<string, string>, slot: IntakeSl
  * ninguno), registra cada archivo con su contenido, aterriza, dispara UNA corrida por tipo y acelera
  * el vigilante de cada tipo tocado. Es el mismo cuerpo que `handleIntake` tenía para un solo tipo.
  */
-export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entrante[], fields: Record<string, string>, by: string, origen: Exclude<IntakeOrigen, 'retro'> = 'upload'): Promise<ResultadoRecepcion> {
+export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entrante[], fields: Record<string, string>, by: string, origen: Exclude<IntakeOrigen, 'retro'> = 'upload', actoRef?: string): Promise<ResultadoRecepcion> {
   const intake = deps.intake!
   const shas = lote.map((u) => createHash('sha256').update(u.bytes).digest('hex'))
+  // El acto de un canal (P1): viaja a cada fila y a cada evento de audit, que es de donde se reconstruye.
+  const acto = actoRef ? { acto_ref: actoRef } : {}
   const uploadRow = (i: number, ok: boolean, extra: Partial<Omit<IntakeUploadRow, 'id'>> = {}): Omit<IntakeUploadRow, 'id'> => ({
     slotId: lote[i]!.slot.id, filename: lote[i]!.filename, sha256: shas[i]!, bytes: lote[i]!.bytes.length,
-    uploadedBy: by, uploadedAt: new Date().toISOString(), ok, triggered: false, origen, ...extra,
+    uploadedBy: by, uploadedAt: new Date().toISOString(), ok, triggered: false, origen, ...(actoRef ? { actoRef } : {}), ...extra,
   })
+  // Con acto (un canal), el registro ES la llave de idempotencia: su falla no se traga, sube al llamador,
+  // que deja el acto a medias y responde para que se reintente. La pantalla sigue como siempre.
   const registrar = async (row: Omit<IntakeUploadRow, 'id'>): Promise<number | undefined> =>
-    deps.intakeUploads ? await deps.intakeUploads.recordUpload(row).catch(() => undefined) : undefined
+    deps.intakeUploads
+      ? await deps.intakeUploads.recordUpload(row).catch((e: unknown) => {
+          if (actoRef) throw new RegistroNoDisponible(e instanceof Error ? e.message : String(e))
+          return undefined
+        })
+      : undefined
   const rechazar = async (i: number, error: string, reason?: 'accept'): Promise<ResultadoRecepcion> => {
     const u = lote[i]!
     await registrar(uploadRow(i, false, { error }))
-    deps.audit({ type: 'intake', slot: u.slot.id, domain: u.slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: false, error, origen })
+    deps.audit({ type: 'intake', slot: u.slot.id, domain: u.slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: false, error, origen, ...acto })
     return { ok: false, error, filename: u.filename, slot: u.slot, ...(reason ? { reason } : {}) }
   }
   for (const s of new Set(lote.map((u) => u.slot))) deps.intakeBackfill?.(s)
@@ -312,6 +352,7 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
   const insumos = new Map<string, InsumosDuplicado>()
   const conDisparo: IntakeSlot[] = []
   const sinDisparo: IntakeSlot[] = []
+  const idsPorTipo = new Map<string, number[]>()
   for (const [i, u] of lote.entries()) {
     const slot = u.slot
     const willTrigger = !!(slot.trigger && intake.runNow)
@@ -327,13 +368,20 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
     const m = metaPorArchivo[i]!
     const sidecar = (slot.meta?.length ?? 0) > 0 ? buildSidecar(slot.id, m.values, by, uploadedAt, m.verify) : undefined
     await intake.put(slot.target, u.filename, u.bytes, sidecar)
-    await registrar(uploadRow(i, true, { uploadedAt, triggered: willTrigger, ...(previa ? { dupOfId: previa.id } : {}) }))
-    deps.audit({ type: 'intake', slot: slot.id, domain: slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: true, triggered: willTrigger, sha256, origen, ...(dupOf ? { dupOf } : {}), ...(tambienCalza[u.filename] ? { tambienCalza: tambienCalza[u.filename] } : {}) })
+    // Con acto, la fila nace sin disparo y se marca DESPUÉS de pedir la corrida: un acto que se corta
+    // entre el aterrizaje y el disparo sabe, al reintentarse, qué tipos le falta disparar.
+    const id = await registrar(uploadRow(i, true, { uploadedAt, triggered: actoRef ? false : willTrigger, ...(previa ? { dupOfId: previa.id } : {}) }))
+    if (actoRef && willTrigger && id != null) (idsPorTipo.get(slot.id) ?? idsPorTipo.set(slot.id, []).get(slot.id)!).push(id)
+    deps.audit({ type: 'intake', slot: slot.id, domain: slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: true, triggered: willTrigger, sha256, origen, ...acto, ...(dupOf ? { dupOf } : {}), ...(tambienCalza[u.filename] ? { tambienCalza: tambienCalza[u.filename] } : {}) })
     const lista = willTrigger ? conDisparo : sinDisparo
     if (!lista.includes(slot)) lista.push(slot)
   }
   // UN SOLO disparo por tipo y por lote (N disparos = N corridas = throttling de capacidad).
-  for (const s of conDisparo) await intake.runNow!(s.trigger!, s.target)
+  for (const s of conDisparo) {
+    await intake.runNow!(s.trigger!, s.target)
+    const ids = idsPorTipo.get(s.id)
+    if (ids?.length && deps.intakeUploads?.marcarDisparadas) await deps.intakeUploads.marcarDisparadas(ids).catch((e: unknown) => { throw new RegistroNoDisponible(e instanceof Error ? e.message : String(e)) })
+  }
   for (const s of new Set([...conDisparo, ...sinDisparo])) deps.acelerarCarga?.(s.id)
   return { ok: true, n: lote.length, conDisparo, sinDisparo, duplicados }
 }

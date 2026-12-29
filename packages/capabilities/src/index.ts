@@ -212,7 +212,7 @@ export { createDwhPublisher, replicaTable, replicaStagingTable, masterDataPublis
 export type { Publisher, PublisherTarget, PublishTargetResult, ReplicaCountResult } from './master-data-publish'
 export { parseDomainsConfig, canManageDomain, manageableDomains, domainOfConnection, stewardGroupId, STEWARD_GROUP_PREFIX } from './domain'
 export type { DomainDecl } from './domain'
-export { parseIntakeConfig, matchSlot, slotsQueAceptan, validateUpload, validateMeta, validateRut, buildSidecar, sidecarName, isSidecarName, globToRegExp, slotMaxBytes, slotLogPath, DEFAULT_INGEST_LOG, deriveMetaFromFilename, tokenFromFilename, filenamePatternToRegExp, metaEsDerivada, slotRunLogsDir } from './intake'
+export { parseIntakeConfig, matchSlot, slotsQueAceptan, validateUpload, validateMeta, validateRut, buildSidecar, sidecarName, isSidecarName, globToRegExp, slotMaxBytes, slotLogPath, DEFAULT_INGEST_LOG, deriveMetaFromFilename, tokenFromFilename, filenamePatternToRegExp, metaEsDerivada, slotRunLogsDir, parseMail } from './intake'
 export { RUN_LOG_DIR_DEFAULT, RUN_LOG_RETENTION, runLogFileName, parseRunLogTimestamp, resolveRunLog, contarCorridasSinLog, redactSecrets, parseRunFileOutcomes, extraerSufijoDesenlace, DESENLACE_CODIGO_RE } from './run-logs'
 export type { RunLogResolution, FileOutcome } from './run-logs'
 export {
@@ -232,7 +232,7 @@ export {
 export type { GuiaActor, GuiaParams, GuiaTexto, FamiliaDesenlace, GuiaDecl, GuiaNivel, GuiaResuelta } from './intake-guias'
 export { expectedInLanding, classifySlot, intakeAlerts, parseIntakeWatchState, INTAKE_WATCH_STATE_KEY, DEFAULT_MAX_AGE_MINUTES, DEFAULT_MAX_RUN_MINUTES, DEFAULT_INTAKE_WATCH_MS, SIN_MEDIDA_TICKS } from './intake-observability'
 export type { SlotObservation, MedidaCalidad, SlotAlertReason, SlotWatchState, SlotAlert, SlotClassification, SlotWatchConfig, SlotProjection, SlotWatchInput, ArchivoVarado, CargaRegistrada, RetiroRegistrado } from './intake-observability'
-export type { IntakeSlot, IntakeMetaField, IntakeMetaOption, IntakeCatalog, IntakeMetaType, IntakeFromFilename, IntakeTarget, IntakeTrigger, ValidateResult, ValidateMetaResult, DeriveResult } from './intake'
+export type { IntakeSlot, IntakeMail, IntakeMetaField, IntakeMetaOption, IntakeCatalog, IntakeMetaType, IntakeFromFilename, IntakeTarget, IntakeTrigger, ValidateResult, ValidateMetaResult, DeriveResult } from './intake'
 export { credentialProviderFor, resolveAuthMode, SCOPE_ONELAKE, SCOPE_FABRIC } from './aad-token'
 export type { CredentialProvider, TokenSource, AccessToken, AuthMode, CredentialSource, SqlAuth, CredentialProviderOpts } from './aad-token'
 export { createOneLakeIntake, createOneLakeReader, createFabricJobs, createFabricJobStatus, asUtcIso } from './intake-onelake'
@@ -305,14 +305,19 @@ export {
   SUPERFICIES_FIJAS,
   INSTANCIA_RE,
   MAX_VIGENCIA_DIAS,
+  MAX_VIGENCIA_ESCRITURA_HORAS,
+  SERVICE_MODES,
+  SUPERFICIE_CARGAR,
   ServiceIdentityError,
   esServicio,
   esBearerDeServicio,
+  esSuperficieDeEscritura,
   parseServiceBearer,
+  parseRenewalBearer,
   hashSecreto,
   normalizarSuperficie,
 } from './service-identity'
-export type { ServiceIdentity, ServiceIdentityInput, ServiceToken, IssuedToken, TokenPartes, ServiceMode } from './service-identity'
+export type { ServiceIdentity, ServiceIdentityInput, ServiceToken, IssuedToken, IssuedRenewal, ServiceRenewal, RenewalResult, RenovacionPartes, TokenPartes, ServiceMode } from './service-identity'
 export { parseGroupsConfig, parsePiOwnersConfig, parseSourcesConfig } from './governance-config'
 export type { SourcesConfig } from './governance-config'
 export { requireRootKey } from './config-root'

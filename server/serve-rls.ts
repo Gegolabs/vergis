@@ -181,7 +181,7 @@ import { createDiscovery, type Report } from './discovery'
 import { avisoEnvDeFamilia, catalogoSinDatosGobernados, createProtoRegistry } from './proto-registry'
 import { createDaftarProto, crearInstrumentos, type Instrumentos } from '@vergis/daftar'
 import { createIdentity, clavesNoNormalizadas, IdentityProjection, type IdentityMap } from './identity'
-import { ServiceProjection, createServiceAccessLog, createAgentHeaderWatch, type ServiceAccessLog, type AgentHeaderWatch } from './service-identity'
+import { ServiceProjection, createServiceAccessLog, createAgentHeaderWatch, createRenovador, type ServiceAccessLog, type AgentHeaderWatch } from './service-identity'
 import type { ServicioContract } from './contract'
 import { configFromEnv, configEnvKeys, decideDevIdentity, decideFreshStore, deprecatedEnvWarnings, parsePreviewIdentities, type PreviewIdentity } from './config'
 import { createContractRegistry, createContractHandler, type ControlContract } from './contract'
@@ -1471,7 +1471,25 @@ const server = createServer(
     // Identidades de servicio (diseño 022 §3.2). Sin la capacidad, la dep no se inyecta y el router
     // responde 401 a todo `Bearer vgs_…` igual.
     ...(SERVICE_INSTANCIA && serviceLog
-      ? { service: { verify: (a: string) => serviceProjection.verify(a), record: (e: Parameters<ServiceAccessLog['record']>[0]) => serviceLog.record(e) } }
+      ? {
+          service: {
+            verify: (a: string) => serviceProjection.verify(a),
+            record: (e: Parameters<ServiceAccessLog['record']>[0]) => serviceLog.record(e),
+            // Carga por correo (P1 · J-6): la renovación con credencial. El store se lee en call-time
+            // (nace en el bootstrap async); sin store todavía, la renovación no puede verificar nada.
+            renovar: async (a: string) => {
+              const g = governance
+              if (!g) return { ok: false as const, motivo: 'desconocida' as const }
+              return createRenovador({
+                store: g,
+                instancia: String(SERVICE_INSTANCIA),
+                refrescar: (reason) => refreshServicio(reason),
+                avisarOperador: (title, lines, data) =>
+                  void fanout(operadorSinks, { severity: 'warning', title, lines, links: [], data }, (l) => console.error(`[vergis-rls] ${l}`)),
+              })(a)
+            },
+          },
+        }
       : {}),
     ...(agentWatch ? { agentHeaderWatch: (req: IncomingMessage) => void agentWatch.observe(req) } : {}),
     renderReport,

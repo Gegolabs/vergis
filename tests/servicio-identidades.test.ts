@@ -51,9 +51,10 @@ describe('store · los invariantes de §3.1 los hace cumplir el store', () => {
     await expect(s.upsertServiceIdentity({ id: 'servicio:a', patrocinador: ADMIN, vence: enDias(5) }, OTRO)).rejects.toThrow(/no es admin/)
   })
 
-  it('el modo escritura no está habilitado, ni la superficie cargar:<slot>', async () => {
+  it('la escritura es un modo aparte: una identidad de lectura no admite cargar:<slot>, ni una de escritura sin él', async () => {
     await expect(s.upsertServiceIdentity({ id: 'servicio:a', patrocinador: ADMIN, modo: 'escritura', vence: enDias(1) }, ADMIN)).rejects.toThrow(/escritura/)
     await expect(s.upsertServiceIdentity({ id: 'servicio:a', patrocinador: ADMIN, superficies: ['cargar:ventas'], vence: enDias(1) }, ADMIN)).rejects.toThrow(/escritura/)
+    await expect(s.upsertServiceIdentity({ id: 'servicio:a', patrocinador: ADMIN, modo: 'borrado', vence: enDias(1) }, ADMIN)).rejects.toThrow(/Modo desconocido/)
   })
 
   it('vence: obligatorio, futuro y a lo más 90 días', async () => {

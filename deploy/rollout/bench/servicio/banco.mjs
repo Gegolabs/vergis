@@ -277,10 +277,35 @@ for (const [nombre, valores] of [
   caso('IP', 'el registro anota la IP del cliente (127.0.0.2), no la forjada ni la de Caddy', '127.0.0.2', `${r.status} · ${fila?.ip}`, r.status === 200 && fila?.ip === '127.0.0.2')
 }
 
+// W · carga por correo (P1): el canal de escritura POR EL BORDE.
+// W1 · la credencial de renovación (`vgs_<inst>_r<id>_…`) la desvía el matcher de hoy y el nodo renueva.
+let renovado = null
+{
+  const antes = nodoVio()
+  const r = await pedir('/servicio/renovar', { method: 'POST', headers: B(tokens.escritor.renovacion.credencial) })
+  try { renovado = JSON.parse(r.body) } catch { renovado = null }
+  const ok = nodoVio() > antes && r.status === 200 && typeof renovado?.token === 'string' && renovado.token.startsWith('vgs_banco_')
+  caso('W1', 'credencial de renovación por el borde: desviada, 200 y token nuevo', 'desviada · 200 · token', `${nodoVio() > antes ? 'desviada' : 'no desviada'} · ${r.status} · ${renovado?.token ? 'token' : 'sin token'}`, ok)
+}
+// W2 · el token de escritura (el renovado) solo pasa por POST /cargar/servicio.
+{
+  const t = renovado?.token ?? tokens.escritor.token
+  const carga = await pedir('/cargar/servicio', { method: 'POST', headers: B(t) })
+  const otras = []
+  for (const [m, ruta] of [['GET', '/qw-04'], ['POST', '/admin'], ['POST', '/cargar'], ['GET', '/healthz']]) otras.push((await pedir(ruta, { method: m, headers: B(t) })).status)
+  caso('W2', 'token de escritura: POST /cargar/servicio 200; GET un PI, /admin, /cargar y /healthz 403', '200 · 403,403,403,403', `${carga.status} · ${otras.join(',')}`, carga.status === 200 && carga.body.includes('servicio:escritor') && otras.every((x) => x === 403))
+}
+// W3 · reusar la credencial ya usada revoca la cadena: 401, y el token renovado deja de cargar.
+{
+  const r = await pedir('/servicio/renovar', { method: 'POST', headers: B(tokens.escritor.renovacion.credencial) })
+  const despues = await pedir('/cargar/servicio', { method: 'POST', headers: B(renovado?.token ?? 'vgs_x') })
+  caso('W3', 'credencial reusada por el borde → 401 y el token renovado queda revocado', '401 · 401', `${r.status} · ${despues.status}`, r.status === 401 && despues.status === 401)
+}
+
 // ─── Veredicto ────────────────────────────────────────────────────────────────────────────────────
 const rojos = casos.filter((c) => !c.ok).map((c) => c.id)
 for (const c of casos) console.log(`${c.ok ? 'VERDE' : 'ROJO '}  ${c.id.padEnd(4)} ${c.desc}\n        esperado: ${c.esperado}\n        obtenido: ${c.obtenido}`)
-const delata = { 'sin-borrado': ['C2', 'C13'], 'sin-desvio': ['P1', 'C3', 'C9', 'C11'], 'sin-confianza': ['IP'] }[control] ?? []
+const delata = { 'sin-borrado': ['C2', 'C13'], 'sin-desvio': ['P1', 'C3', 'C9', 'C11', 'W1'], 'sin-confianza': ['IP'] }[control] ?? []
 const veredicto = control
   ? { control, delata, rojos, ok: delata.every((id) => rojos.includes(id)) }
   : { control: null, rojos, ok: rojos.length === 0 }
