@@ -261,7 +261,7 @@ export function esMessageIdSinPlegar(s: string): boolean {
 
 export interface MimeOpts {
   /** `References` plegada en una línea por id (default, el relay SMTP). `false` = todo en una línea:
-   *  lo exige Graph, que con el id plegado hace que el cliente de correo pierda el hilo. Sin plegar,
+   *  Graph lo usa así por prudencia, como el lector de buzón (que plegar rompa el hilo no está medido). Sin plegar,
    *  `References` se acota descartando ids ENTEROS desde el más viejo, nunca cortando uno. */
   plegarHilo?: boolean
   /** `Auto-Submitted: auto-generated` y `X-Auto-Response-Suppress: All` (RFC 3834): el aviso es de una

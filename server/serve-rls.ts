@@ -3398,7 +3398,8 @@ function reloadInstanceSlices(reason: string): void {
         throw new Error('declara destinos pero falta VERGIS_PUBLIC_URL (los avisos llevan enlaces absolutos); es una env: exige restart.')
       if (next.report && !HAS_GOV_BLOCK)
         throw new Error('declara report: pero la instancia no tiene bloque de gobierno (VERGIS_MASTER_DATA o VERGIS_ADMIN_SEED).')
-      // `createSinks` LANZA ante `passEnv` ausente o `caFile` ilegible (#100/#102) — construir ANTES
+      // `createSinks` LANZA ante `passEnv` ausente, `caFile` ilegible o `clientSecretFile` ausente,
+      // vacío o legible por otros (#100/#102, email-graph) — construir ANTES
       // de tocar los arreglos vivos es lo que convierte ese throw en «se conserva lo vigente».
       const nextAlerts = createSinks(forEvent(next, 'alerts'))
       const nextReports = createSinks(forEvent(next, 'reports'))

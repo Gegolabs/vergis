@@ -278,12 +278,15 @@ function parseEmailGraph(o: Record<string, unknown>, id: string): { graph: Email
   if (g['clientSecret'] != null || o['clientSecret'] != null)
     throw new Error(`notify: destino '${id}' declara clientSecret con el valor; el secreto vive en un archivo montado: usa graph.clientSecretFile con su ruta.`)
   const tenantId = String(g['tenantId'] ?? '').trim()
-  if (!TENANT.test(tenantId)) throw new Error(`notify: destino '${id}' con graph.tenantId inválido '${tenantId}' (un GUID o un dominio del tenant).`)
+  if (!TENANT.test(tenantId)) throw new Error(`notify: destino '${id}' con graph.tenantId inválido (un GUID o un dominio del tenant).`)
   const clientId = String(g['clientId'] ?? '').trim()
-  if (!GUID.test(clientId)) throw new Error(`notify: destino '${id}' con graph.clientId inválido '${clientId}' (el GUID de la aplicación).`)
+  if (!GUID.test(clientId)) throw new Error(`notify: destino '${id}' con graph.clientId inválido (el GUID de la aplicación).`)
   const clientSecretFile = String(g['clientSecretFile'] ?? '').trim()
   if (!clientSecretFile.startsWith('/')) throw new Error(`notify: destino '${id}' sin graph.clientSecretFile con una ruta absoluta (el archivo montado con el secreto).`)
   const comun = parseEmailComun(o, id)
+  // Cada literal del `to` es UNA dirección (el token `$uploader` se resuelve y valida por aviso).
+  const malo = comun.to.find((t) => t !== UPLOADER_TOKEN && !esDireccionUnica(t))
+  if (malo != null) throw new Error(`notify: destino '${id}' con to inválido '${malo}' (cada entrada, una sola dirección).`)
   // La casilla que envía va en la ruta de Graph: tiene que ser UNA dirección.
   if (!esDireccionUnica(comun.from)) throw new Error(`notify: destino '${id}' con from inválido '${comun.from}' (la casilla que envía: a@b o Nombre <a@b>).`)
   return { graph: { tenantId, clientId, clientSecretFile }, ...comun }

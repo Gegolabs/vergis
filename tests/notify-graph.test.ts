@@ -137,7 +137,13 @@ describe('email-graph · la declaración en VERGIS_NOTIFY', () => {
     expect(p(destino({ from: `${CASILLA}, otro@cliente.example` }))).toThrow(/aviso-graph' con from inválido/)
     expect(p(destino({ replyTo: 'a@cliente.example\r\nBcc: b@x' }))).toThrow(/replyTo inválido/)
     expect(p(destino({ uploaderMaxPerHour: 0 }))).toThrow(/uploaderMaxPerHour inválido/)
-    // Control positivo: un tenant por dominio también vale.
+    expect(p(destino({ to: ['$uploader', `${OPS}, otro@cliente.example`] }))).toThrow(/aviso-graph' con to inválido/)
+    expect(p(destino({ to: ['$uploader', `${OPS}\nBcc: otro@cliente.example`] }))).toThrow(/to inválido/)
+    // Los ids de la credencial no se citan en el error.
+    expect(p(destino({}, { tenantId: 'raro tenant-valor' }))).toThrow(/^(?![\s\S]*raro tenant-valor)/)
+    expect(p(destino({}, { clientId: 'cliente-valor-raro' }))).toThrow(/^(?![\s\S]*cliente-valor-raro)/)
+    // Control positivo: un tenant por dominio también vale, y un to literal de una dirección.
+    expect(() => parseNotifyConfig({ destinations: [destino({ to: ['$uploader', OPS] })] })).not.toThrow()
     expect(() => parseNotifyConfig({ destinations: [destino({}, { tenantId: 'cliente.example' })] })).not.toThrow()
   })
 
@@ -212,6 +218,82 @@ describe('email-graph · token y transporte contra un Graph simulado', () => {
     expect(h['x-auto-response-suppress']).toBe('All')
     // Ninguna petición sigue una redirección.
     expect(sim.llamadas.every((l) => l.init.redirect === 'manual')).toBe(true)
+  })
+
+  it('solo un 202 es éxito: un 200 de sendMail es un error reportado', async () => {
+    const s200 = graphSimulado({ send: [{ status: 200 }] })
+    await expect(sinkCon(s200).send(aviso('warning'))).rejects.toMatchObject({ phase: 'envio', status: 200 })
+    // Control: el 202 del simulador por omisión resuelve.
+    await expect(sinkCon(sim).send(aviso('warning'))).resolves.toBeUndefined()
+  })
+
+  it('un destinatario que no es una dirección desnuda se rechaza en fase mime, sin tocar Graph', async () => {
+    const cliente = createGraphMailClient({ tenantId: TENANT, clientId: CLIENT, clientSecretFile: secreto(), from: CASILLA }, { fetch: sim.fetch, now: () => T0 })
+    for (const malo of [`Ops <${OPS}>`, `${OPS},otro@x.example`, `${OPS} `, 'sin-arroba', `${OPS}\r\nBcc: x@x.example`])
+      await expect(cliente.send({ from: CASILLA, to: [UPLOADER, malo], subject: 's', text: 't' })).rejects.toMatchObject({ phase: 'mime' })
+    await expect(cliente.send({ from: CASILLA, to: [], subject: 's', text: 't' })).rejects.toMatchObject({ phase: 'mime' })
+    expect(sim.llamadas).toEqual([])
+    // Control positivo: direcciones desnudas pasan.
+    await cliente.send({ from: CASILLA, to: [UPLOADER, OPS], subject: 's', text: 't' })
+    expect(sim.aSend()).toHaveLength(1)
+  })
+
+  it('el diagnóstico del token lleva los error_codes numéricos de AAD, no el cuerpo', async () => {
+    const eco = JSON.stringify({ error: 'invalid_client', error_description: `AADSTS7000215: ${SECRETO}`, error_codes: [7000215] })
+    const s = graphSimulado({ token: [{ status: 401, body: eco }] })
+    const e = await sinkCon(s).send(aviso('warning')).catch((x: Error) => x)
+    expect(String(e)).toContain('token de Graph rechazado (401) (invalid_client · AADSTS 7000215)')
+    expect(String(e)).not.toContain(SECRETO)
+  })
+
+  it('la lectura del cuerpo del token que se corta es un error con fase token', async () => {
+    const roto: GraphFetchLike = async (url) =>
+      url === TOKEN_URL
+        ? {
+            status: 200,
+            text: async () => {
+              throw new TypeError('terminated')
+            },
+          }
+        : { status: 202, text: async () => '' }
+    const s = createSinks(parseNotifyConfig({ destinations: [destino()] }), undefined, undefined, { graphFetch: roto })[0]!
+    await expect(s.send(aviso('warning'))).rejects.toMatchObject({ phase: 'token' })
+    await expect(s.send(aviso('warning'))).rejects.toThrow(/al leer la respuesta \(TypeError\)/)
+  })
+
+  it('un 401 tardío no anula un token más nuevo que otro envío ya renovó', async () => {
+    // A y B salen en paralelo con tok-1. A recibe 401, renueva (tok-2) y reintenta; B recibe su 401
+    // DESPUÉS de esa renovación: debe reintentar con tok-2 de la caché, sin pedir un tercer token.
+    let tokens = 0
+    let conTok1 = 0
+    const auths: string[] = []
+    let liberar: () => void = () => {}
+    const barrera = new Promise<void>((res) => (liberar = res))
+    const f: GraphFetchLike = async (url, init) => {
+      if (url === TOKEN_URL) return { status: 200, text: async () => JSON.stringify({ access_token: `tok-${++tokens}`, expires_in: 3600 }) }
+      const auth = init.headers['authorization']!
+      auths.push(auth)
+      if (auth === 'Bearer tok-1') {
+        const k = ++conTok1
+        if (k === 2) return { status: 401, text: async () => '' } // A
+        if (k === 3) {
+          await barrera // B: su 401 llega cuando A ya renovó
+          return { status: 401, text: async () => '' }
+        }
+      }
+      return { status: 202, text: async () => '' }
+    }
+    const cliente = createGraphMailClient({ tenantId: TENANT, clientId: CLIENT, clientSecretFile: secreto(), from: CASILLA }, { fetch: f, now: () => T0 })
+    const m = { from: CASILLA, to: [UPLOADER], subject: 's', text: 't' }
+    await cliente.send(m) // calienta la caché con tok-1
+    const a = cliente.send(m)
+    const b = cliente.send(m)
+    await a
+    liberar()
+    await b
+    // Con la anulación incondicional, el 401 tardío de B tiraría tok-2 y pediría tok-3.
+    expect(tokens).toBe(2)
+    expect(auths).toEqual(['Bearer tok-1', 'Bearer tok-1', 'Bearer tok-1', 'Bearer tok-2', 'Bearer tok-2'])
   })
 
   it('el token se reusa hasta su vencimiento (menos el margen) y después se renueva', async () => {

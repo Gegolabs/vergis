@@ -7,14 +7,16 @@
  * Lo que hace y por qué:
  *  - El mensaje va como MIME en base64, no como JSON: es la única forma de Graph de escribir
  *    `In-Reply-To`, `References` y `Auto-Submitted` (el JSON solo admite cabeceras `x-…`). Esas
- *    cabeceras van SIN plegar: un id largo plegado hace que el cliente de correo pierda el hilo.
+ *    cabeceras van SIN plegar por prudencia, como en el lector de buzón; que plegarlas rompa el hilo
+ *    no está medido.
  *  - Token por client credentials, en memoria y con caché hasta dos minutos antes de su vencimiento.
  *    El secreto se lee del ARCHIVO en cada pedido de token (rotarlo no exige reiniciar); ni el
  *    secreto ni el token aparecen jamás en un error.
  *  - Ninguna petición sigue una redirección: un 3xx es un error, porque seguirlo reenviaría
  *    `Authorization` (o el secreto) a otro destino.
- *  - Un 401 del envío descarta el token y reintenta UNA vez con uno nuevo; un segundo 401 es error.
- *  - 429, 5xx, cualquier otro status o una red caída son un `GraphMailError` reportado, nunca un
+ *  - Un 401 del envío descarta el token (si sigue siendo el que se usó) y reintenta UNA vez con uno
+ *    nuevo; un segundo 401 es error.
+ *  - Solo un 202 es éxito. 429, 5xx, cualquier otro status o una red caída son un `GraphMailError` reportado, nunca un
  *    éxito silencioso. Sin reintento: el puerto de avisos es at-most-once, igual que por SMTP.
  */
 import { readFileSync, statSync, type Stats } from 'node:fs'
@@ -27,6 +29,8 @@ const SCOPE = 'https://graph.microsoft.com/.default'
 /** Margen antes del vencimiento declarado en que el token ya no se reusa. */
 const MARGEN_TOKEN_MS = 120_000
 const DEFAULT_TIMEOUT_MS = 30_000
+/** Lo que se le exige a cada destinatario en Graph: una dirección desnuda, sin nombre ni espacios. */
+const DESTINATARIO_GRAPH = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+$/
 
 export class GraphMailError extends Error {
   constructor(
@@ -101,14 +105,21 @@ export function leerSecretoDeArchivo(ruta: string): string {
 
 const fetchGlobal: GraphFetchLike = async (url, init) => await fetch(url, init)
 
-/** El código de error de Graph (`error.code`, p. ej. `ErrorAccessDenied`) si el cuerpo lo trae con forma
+/** El código de error de Graph (`error.code`, p. ej. `ErrorAccessDenied`) o de AAD (`error` y sus
+ *  `error_codes` numéricos, p. ej. `invalid_client · AADSTS 7000215`) si el cuerpo los trae con forma
  *  segura; nada más del cuerpo entra al mensaje (puede traer eco de la solicitud). */
 async function codigoDeError(r: GraphResponseLike): Promise<string> {
   try {
-    const o = JSON.parse(await r.text()) as { error?: unknown }
+    const o = JSON.parse(await r.text()) as { error?: unknown; error_codes?: unknown }
     const e = o.error
     const c = typeof e === 'string' ? e : e != null && typeof e === 'object' ? (e as { code?: unknown }).code : undefined
-    return typeof c === 'string' && /^[A-Za-z_.]{1,80}$/.test(c) ? ` (${c})` : ''
+    const partes: string[] = []
+    if (typeof c === 'string' && /^[A-Za-z_.]{1,80}$/.test(c)) partes.push(c)
+    if (Array.isArray(o.error_codes)) {
+      const nums = o.error_codes.filter((n): n is number => Number.isInteger(n) && n >= 0 && n < 1e9).slice(0, 5)
+      if (nums.length) partes.push(`AADSTS ${nums.join(', ')}`)
+    }
+    return partes.length ? ` (${partes.join(' · ')})` : ''
   } catch {
     return ''
   }
@@ -140,9 +151,15 @@ export function createGraphMailClient(cfg: GraphMailConfig, opts: GraphMailOpts 
     const r = await llamar(urlToken, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body }, 'token')
     if (r.status >= 300 && r.status < 400) throw new GraphMailError(`el pedido de token respondió una redirección (${r.status}); no se sigue.`, 'token', r.status)
     if (r.status !== 200) throw new GraphMailError(`token de Graph rechazado (${r.status})${await codigoDeError(r)}.`, 'token', r.status)
+    let cuerpo: string
+    try {
+      cuerpo = await r.text()
+    } catch (e) {
+      throw new GraphMailError(`Graph inalcanzable en la fase token al leer la respuesta (${e instanceof Error ? e.name : 'error'}).`, 'token', r.status)
+    }
     let datos: { access_token?: unknown; expires_in?: unknown }
     try {
-      datos = JSON.parse(await r.text()) as typeof datos
+      datos = JSON.parse(cuerpo) as typeof datos
     } catch {
       throw new GraphMailError('token de Graph con respuesta ilegible.', 'token', r.status)
     }
@@ -154,14 +171,21 @@ export function createGraphMailClient(cfg: GraphMailConfig, opts: GraphMailOpts 
     return t
   }
 
-  const enviarUnaVez = async (b64: string): Promise<GraphResponseLike> => {
+  /** Envía con el token vigente; devuelve la respuesta y el token con que se envió. */
+  const enviarUnaVez = async (b64: string): Promise<{ r: GraphResponseLike; t: string }> => {
     const t = await obtenerToken()
-    return await llamar(urlEnvio, { method: 'POST', headers: { authorization: `Bearer ${t}`, 'content-type': 'text/plain' }, body: b64 }, 'envio')
+    return { r: await llamar(urlEnvio, { method: 'POST', headers: { authorization: `Bearer ${t}`, 'content-type': 'text/plain' }, body: b64 }, 'envio'), t }
+  }
+  /** Un 401 anula el token en caché solo si es el que se usó: otro envío pudo renovarlo entretanto. */
+  const anular = (t: string): void => {
+    if (token === t) token = null
   }
 
   return {
     send: async (mail) => {
       // El MIME se arma ANTES de pedir token: un mensaje mal formado no toca Graph.
+      if (!mail.to.length || mail.to.some((d) => !DESTINATARIO_GRAPH.test(d)))
+        throw new GraphMailError('graph[mime]: un destinatario no es una dirección desnuda (a@b).', 'mime')
       let mime: string
       try {
         mime = buildMime(mail, now(), { plegarHilo: false, autoGenerado: true })
@@ -169,14 +193,15 @@ export function createGraphMailClient(cfg: GraphMailConfig, opts: GraphMailOpts 
         throw new GraphMailError(`graph[mime]: ${e instanceof Error ? e.message : String(e)}`, 'mime')
       }
       const b64 = Buffer.from(mime, 'utf8').toString('base64')
-      let r = await enviarUnaVez(b64)
+      let { r, t } = await enviarUnaVez(b64)
       if (r.status === 401) {
         // El token pudo revocarse o rotar antes de su vencimiento: se pide uno nuevo UNA vez.
-        token = null
-        r = await enviarUnaVez(b64)
+        anular(t)
+        ;({ r, t } = await enviarUnaVez(b64))
       }
-      if (r.status >= 200 && r.status < 300) return
-      if (r.status === 401) token = null
+      // `sendMail` acepta con 202; cualquier otro 2xx no es la respuesta documentada y no se da por enviado.
+      if (r.status === 202) return
+      if (r.status === 401) anular(t)
       if (r.status >= 300 && r.status < 400) throw new GraphMailError(`Graph sendMail respondió una redirección (${r.status}); no se sigue.`, 'envio', r.status)
       throw new GraphMailError(`Graph sendMail → ${r.status}${await codigoDeError(r)}.`, 'envio', r.status)
     },
