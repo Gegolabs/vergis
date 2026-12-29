@@ -367,7 +367,15 @@ export function revokeServiceToken(db: SqlDb, tokenId: string, by: string, ahora
   const t = selectAll(db, `SELECT * FROM service_token WHERE token_id = ${q(tokenId.trim().toLowerCase())}`)[0]
   if (!t) throw new ServiceIdentityError(`No existe el token '${tokenId}'.`)
   if (t['revocado_en']) return false
-  db.run(`UPDATE service_token SET revocado_en = ?, revocado_por = ? WHERE token_id = ?`, [new Date(ahora).toISOString(), normEmail(by), String(t['token_id'])])
+  const en = new Date(ahora).toISOString()
+  const por = normEmail(by)
+  db.run(`UPDATE service_token SET revocado_en = ?, revocado_por = ? WHERE token_id = ?`, [en, por, String(t['token_id'])])
+  // Revocar el token de un canal corta también su cadena de renovación: si no, la credencial que salió
+  // junto con él (o una sucesora) emitiría un token nuevo y la revocación no cortaría nada.
+  db.run(
+    `UPDATE service_renewal SET revocada_en = ?, revocada_por = ? WHERE cadena IN (SELECT cadena FROM service_renewal WHERE token_id = ?) AND revocada_en IS NULL`,
+    [en, por, String(t['token_id'])],
+  )
   return true
 }
 
@@ -477,6 +485,9 @@ export function renewServiceToken(db: SqlDb, opts: { credencial: string; instanc
     return { ok: false, motivo: 'reusada', renovacionId: r.renovacionId, identityId: r.identityId, cadena: r.cadena, tokensRevocados, renovacionesRevocadas }
   }
   if (r.revocadaEn) return { ok: false, motivo: 'revocada', renovacionId: r.renovacionId, identityId: r.identityId }
+  // El token que salió con esta credencial está revocado: la credencial no lo resucita.
+  if (selectAll(db, `SELECT token_id FROM service_token WHERE token_id = ${q(r.tokenId)} AND revocado_en IS NOT NULL`).length)
+    return { ok: false, motivo: 'revocada', renovacionId: r.renovacionId, identityId: r.identityId }
   const ident = getServiceIdentity(db, r.identityId)
   if (!ident) return { ok: false, motivo: 'desconocida', renovacionId: r.renovacionId }
   if (ident.revocadaEn) return { ok: false, motivo: 'revocada', renovacionId: r.renovacionId, identityId: ident.id }

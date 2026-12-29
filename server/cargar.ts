@@ -278,8 +278,10 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
     slotId: lote[i]!.slot.id, filename: lote[i]!.filename, sha256: shas[i]!, bytes: lote[i]!.bytes.length,
     uploadedBy: by, uploadedAt: new Date().toISOString(), ok, triggered: false, origen, ...(actoRef ? { actoRef } : {}), ...extra,
   })
+  // Con acto (un canal), el registro ES la llave de idempotencia: su falla no se traga, sube al llamador,
+  // que deja el acto a medias y responde para que se reintente. La pantalla sigue como siempre.
   const registrar = async (row: Omit<IntakeUploadRow, 'id'>): Promise<number | undefined> =>
-    deps.intakeUploads ? await deps.intakeUploads.recordUpload(row).catch(() => undefined) : undefined
+    deps.intakeUploads ? await deps.intakeUploads.recordUpload(row).catch((e: unknown) => { if (actoRef) throw e; return undefined }) : undefined
   const rechazar = async (i: number, error: string, reason?: 'accept'): Promise<ResultadoRecepcion> => {
     const u = lote[i]!
     await registrar(uploadRow(i, false, { error }))

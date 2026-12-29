@@ -12,7 +12,7 @@ import { fail, constantTimeEqual, headerValue } from './http-util'
 import { contentDisposition, PdfUnavailableError } from './pdf'
 import type { Report } from './discovery'
 import type { AdminHandler } from './admin'
-import type { RenewalResult } from '@vergis/capabilities'
+import { parseRenewalBearer, type RenewalResult } from '@vergis/capabilities'
 import type { PiConfigHandler } from './pi-config'
 import type { MirandaHandler } from './miranda'
 import type { ConsolaHandler } from './consola'
@@ -293,8 +293,11 @@ export function createRequestHandler(deps: RouteDeps): RequestListener {
         req.resume()
         if (method !== 'POST') return json(res, 405, { error: 'metodo', detalle: `${RUTA_RENOVAR} solo admite POST.` }, { allow: 'POST' })
         if (!deps.service?.renovar) return rechazo('apagada')
+        // La forma se mira ANTES del standby: un 409 a cualquier `Bearer vgs_basura` diría a quien prueba
+        // que el nodo está en espera. Y el 409 no nombra al activo: quien lo recibe todavía no probó nada.
+        if (!parseRenewalBearer(auth)) return rechazo('malformada')
         // Renovar ESCRIBE el store: un nodo en espera no lo hace (el canal reintenta contra el activo).
-        if (!hasControl()) return json(res, 409, { error: 'standby', detalle: `Este nodo está en espera. El nodo activo es ${deps.control?.activeHolder() ?? 'otro nodo'}.` })
+        if (!hasControl()) return json(res, 409, { error: 'standby', detalle: 'Este nodo está en espera: no renueva. Reintenta.' })
         const renovar = deps.service.renovar
         renovar(auth)
           .then((r) => {

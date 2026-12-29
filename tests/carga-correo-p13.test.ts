@@ -70,7 +70,7 @@ interface Mundo {
 }
 
 /** Un nodo. `compartido` = el store y la proyección de OTRO anillo (la prueba de anillos). */
-async function mundo(opts: { store?: SqliteGovernanceStore; escritor?: IssuedToken; lector?: IssuedToken; activo?: boolean } = {}): Promise<Mundo> {
+async function mundo(opts: { store?: SqliteGovernanceStore; escritor?: IssuedToken; lector?: IssuedToken; activo?: boolean; fallaPut?: (n: number, filename: string) => boolean } = {}): Promise<Mundo> {
   const slots: IntakeSlot[] = parseIntakeConfig(SLOTS)
   const store = opts.store ?? (await SqliteGovernanceStore.open(null, { admins: [ADMIN] }))
   let escritor = opts.escritor
@@ -94,7 +94,10 @@ async function mundo(opts: { store?: SqliteGovernanceStore; escritor?: IssuedTok
   const control = { activo: opts.activo ?? true }
   const slotDe = (t: { path: string }): IntakeSlot => slots.find((s) => s.target.path === t.path)!
   const intake: IntakeRunner = {
-    put: async (target, filename) => void puts.push({ slot: slotDe(target).id, filename }),
+    put: async (target, filename) => {
+      if (opts.fallaPut?.(puts.length + 1, filename)) throw new Error(`almacenamiento caído al escribir ${filename}`)
+      puts.push({ slot: slotDe(target).id, filename })
+    },
     runNow: async (trigger) => void disparos.push(trigger.processRef),
   }
   const ENT = parseMasterDataConfig({ entities: [] })
@@ -196,6 +199,9 @@ async function renovar(m: Mundo, credencial: string): Promise<{ status: number; 
   const r = await fetch(m.base + '/servicio/renovar', { method: 'POST', headers: { authorization: `Bearer ${credencial}` } })
   return { status: r.status, body: (await r.json()) as Record<string, string> }
 }
+/** El detalle que la auditoría guardó de un archivo (la compuerta que falló); a la persona no se le dice. */
+const detalleAuditado = (m: Mundo, nombre: string): unknown =>
+  [...m.audit].reverse().filter((e) => e['type'] === 'intake-servicio').flatMap((e) => e['archivos'] as Record<string, unknown>[]).find((a) => a['nombre'] === nombre)?.['detalle']
 const pedir = async (m: Mundo, path: string, token: string, method = 'GET'): Promise<number> => (await fetch(m.base + path, { method, headers: { authorization: `Bearer ${token}` } })).status
 
 describe('P3 · el bloque `mail:` del slot', () => {
@@ -390,7 +396,10 @@ describe('P1 · POST /cargar/servicio', () => {
   it('un admin sin `steward` en senders ⇒ 403; con `steward`, el admin abre (la regla de /cargar)', async () => {
     const r = await cargar(m, ADMIN, [{ nombre: 'Precios 2027.xlsx' }])
     expect(r.status).toBe(403)
-    expect(r.body.archivos?.[0]).toMatchObject({ estado: 'no-autorizado', motivo: 'remitente-no-autorizado', tipo: 'precios' })
+    // a la persona, un solo motivo y un solo texto; la compuerta que falló, en la auditoría
+    expect(r.body.archivos?.[0]).toMatchObject({ estado: 'no-autorizado', motivo: 'no-autorizado', texto: 'No puedes enviar «Precios 2027.xlsx» por correo.' })
+    expect(r.body.archivos?.[0]?.['tipo']).toBeUndefined()
+    expect(detalleAuditado(m, 'Precios 2027.xlsx')).toBe('remitente-no-autorizado:precios')
     expect(m.puts).toEqual([])
     // control: la casilla declarada sí carga ese tipo, y el admin sí carga uno con `steward`
     expect((await cargar(m, CASILLA, [{ nombre: 'Precios 2027.xlsx' }])).status).toBe(200)
@@ -411,7 +420,8 @@ describe('P1 · POST /cargar/servicio', () => {
   it('un slot sin `mail:` aunque el token tenga su superficie ⇒ 403 slot-sin-correo', async () => {
     const r = await cargar(m, STEWARD, [{ nombre: 'Interno q1.xlsx' }])
     expect(r.status).toBe(403)
-    expect(r.body.archivos?.[0]).toMatchObject({ estado: 'no-autorizado', motivo: 'slot-sin-correo', tipo: 'interno' })
+    expect(r.body.archivos?.[0]).toMatchObject({ estado: 'no-autorizado', motivo: 'no-autorizado' })
+    expect(detalleAuditado(m, 'Interno q1.xlsx')).toBe('slot-sin-correo:interno')
     // el texto para la persona, listo para la respuesta del canal (contrato de P5)
     expect(r.body).toMatchObject({ remitente_declarado: true })
     expect(String(r.body['mensaje'])).toContain('«Interno q1.xlsx»')
@@ -422,14 +432,16 @@ describe('P1 · POST /cargar/servicio', () => {
   it('un slot con `mail:` que el token no nombra ⇒ 403 fuera-del-canal', async () => {
     const r = await cargar(m, STEWARD, [{ nombre: 'Stock lunes.xlsx' }])
     expect(r.status).toBe(403)
-    expect(r.body.archivos?.[0]).toMatchObject({ motivo: 'fuera-del-canal', tipo: 'stock' })
+    expect(r.body.archivos?.[0]).toMatchObject({ motivo: 'no-autorizado' })
+    expect(detalleAuditado(m, 'Stock lunes.xlsx')).toBe('fuera-del-canal:stock')
+    expect(JSON.stringify(r.body)).not.toContain('fuera-del-canal')
   })
 
   it('el lote es el correo: un archivo no autorizado ⇒ no se carga ninguno', async () => {
     const r = await cargar(m, STEWARD, [{ nombre: 'Ventas marzo.xlsx' }, { nombre: 'Interno q1.xlsx' }])
     expect(r.status).toBe(403)
     expect(r.body.archivos).toEqual(
-      expect.arrayContaining([expect.objectContaining({ nombre: 'Interno q1.xlsx', motivo: 'slot-sin-correo' }), expect.objectContaining({ nombre: 'Ventas marzo.xlsx', estado: 'rechazado', motivo: 'lote' })]),
+      expect.arrayContaining([expect.objectContaining({ nombre: 'Interno q1.xlsx', motivo: 'no-autorizado' }), expect.objectContaining({ nombre: 'Ventas marzo.xlsx', estado: 'rechazado', motivo: 'lote' })]),
     )
     expect(m.puts).toEqual([])
     expect(m.disparos).toEqual([])
@@ -491,6 +503,58 @@ describe('P1 · POST /cargar/servicio', () => {
     m.control.activo = true
     expect((await cargar(m, STEWARD, [{ nombre: 'Ventas mayo.xlsx' }])).status).toBe(200)
   })
+
+  it('M1 · el acto es de una persona: el mismo Message-ID presentado a nombre de otra ⇒ 403 remitente-no-declarado, sin mostrar lo cargado', async () => {
+    const id = nuevoMsgId()
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas ajeno.xlsx' }], { messageId: id })).status).toBe(200)
+    const r = await cargar(m, ADMIN, [{ nombre: 'Ventas ajeno.xlsx' }], { messageId: id })
+    expect(r.status).toBe(403)
+    expect(r.body).toMatchObject({ motivo: 'remitente-no-declarado', remitente_declarado: false, archivos: [] })
+    expect(r.texto).not.toContain('Ventas ajeno.xlsx')
+    expect(m.audit.some((e) => e['type'] === 'intake-servicio' && e['resultado'] === 'acto-de-otra-persona')).toBe(true)
+    // control: la misma persona con el mismo acto recibe «ya procesado»
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas ajeno.xlsx' }], { messageId: id })).body.estado).toBe('ya-procesado')
+  })
+
+  it('m3 · si el registro no responde, 503 y nada cargado; con el registro de vuelta, carga', async () => {
+    const espia = vi.spyOn(m.store, 'findUploadBySha').mockRejectedValueOnce(new Error('disco lleno'))
+    const id = nuevoMsgId()
+    const r = await cargar(m, STEWARD, [{ nombre: 'Ventas caída.xlsx' }], { messageId: id })
+    expect(r.status).toBe(503)
+    expect(r.body.error).toBe('registro-no-disponible')
+    expect(m.puts).toEqual([])
+    espia.mockRestore()
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas caída.xlsx' }], { messageId: id })).body.estado).toBe('cargado')
+    expect(m.puts.length).toBe(1)
+  })
+})
+
+describe('M3 · un acto a medias se completa', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('el almacenamiento cae en el segundo adjunto ⇒ 503; el reintento del MISMO acto carga solo el que faltó y dispara una vez', async () => {
+    let caer = true
+    const m = await mundo({ fallaPut: (_n, filename) => caer && filename === 'Ventas B.xlsx' })
+    try {
+      const id = nuevoMsgId()
+      const r1 = await cargar(m, STEWARD, [{ nombre: 'Ventas A.xlsx' }, { nombre: 'Ventas B.xlsx' }], { messageId: id })
+      expect(r1.status).toBe(503)
+      expect(m.puts).toEqual([{ slot: 'ventas', filename: 'Ventas A.xlsx' }])
+      expect(m.disparos).toEqual([])
+      caer = false
+      const r2 = await cargar(m, STEWARD, [{ nombre: 'Ventas A.xlsx' }, { nombre: 'Ventas B.xlsx' }], { messageId: id })
+      expect(r2.status).toBe(200)
+      expect(r2.body.estado).toBe('cargado')
+      expect(m.puts).toEqual([{ slot: 'ventas', filename: 'Ventas A.xlsx' }, { slot: 'ventas', filename: 'Ventas B.xlsx' }])
+      expect(m.disparos).toEqual(['P_VENTAS'])
+      expect((await m.store.findUploadsByActo(id)).map((x) => x.filename).sort()).toEqual(['Ventas A.xlsx', 'Ventas B.xlsx'])
+      // y ahora sí está completo: un tercer intento es «ya procesado», sin otra corrida
+      expect((await cargar(m, STEWARD, [{ nombre: 'Ventas A.xlsx' }, { nombre: 'Ventas B.xlsx' }], { messageId: id })).body.estado).toBe('ya-procesado')
+      expect(m.disparos).toEqual(['P_VENTAS'])
+    } finally {
+      await m.cerrar()
+    }
+  })
 })
 
 describe('P1 · la renovación (J-6)', () => {
@@ -548,6 +612,32 @@ describe('P1 · la renovación (J-6)', () => {
     expect(r.body.motivo).toBe('desconocida')
     expect((await renovar(m, c)).status).toBe(200)
     expect(m.avisos).toEqual([])
+  })
+
+  it('M2 · revocar el token desde la Administración corta su cadena: su credencial da 401 revocada', async () => {
+    await m.store.revokeServiceToken(m.escritor.tokenId, ADMIN)
+    await m.proj.refresh(m.store)
+    const r = await renovar(m, m.escritor.renovacion!.credencial)
+    expect(r.status).toBe(401)
+    expect(r.body.motivo).toBe('revocada')
+    // control: el token y la credencial de otra emisión de la misma identidad siguen vivos
+    const otro = await m.store.issueServiceToken({ identityId: 'servicio:buzon', by: ADMIN, instancia: 'banco' })
+    expect((await renovar(m, otro.renovacion!.credencial)).status).toBe(200)
+  })
+
+  it('M2 · la credencial ya rotada de un token revocado tampoco revive', async () => {
+    const r1 = await renovar(m, m.escritor.renovacion!.credencial)
+    await m.store.revokeServiceToken(r1.body['token_id']!, ADMIN)
+    expect((await renovar(m, r1.body['renovacion']!)).body.motivo).toBe('revocada')
+  })
+
+  it('m1 · una credencial con forma inválida da 401 aun en standby (el 409 no se le da a cualquiera)', async () => {
+    m.control.activo = false
+    const r = await fetch(m.base + '/servicio/renovar', { method: 'POST', headers: { authorization: 'Bearer vgs_basura' } })
+    expect(r.status).toBe(401)
+    const ok = await renovar(m, m.escritor.renovacion!.credencial)
+    expect(ok.status).toBe(409)
+    expect(JSON.stringify(ok.body)).not.toContain('vergis-anillo-a')
   })
 
   it('en standby ⇒ 409 y la credencial no se gasta', async () => {

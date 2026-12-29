@@ -80,7 +80,7 @@ export interface ArchivoRespuesta {
 export interface RespuestaCargaServicio {
   estado: 'cargado' | 'ya-estaba' | 'ya-procesado' | 'rechazado'
   /** Código estable cuando `estado` es `rechazado`. */
-  error?: 'carga-deshabilitada' | 'cabecera-invalida' | 'cuerpo-invalido' | 'sin-adjuntos' | 'nombres-repetidos' | 'acto-en-curso' | 'remitente-no-declarado' | 'no-enruta' | 'no-autorizado' | 'rechazado'
+  error?: 'carga-deshabilitada' | 'cabecera-invalida' | 'cuerpo-invalido' | 'sin-adjuntos' | 'nombres-repetidos' | 'acto-en-curso' | 'remitente-no-declarado' | 'no-enruta' | 'no-autorizado' | 'rechazado' | 'registro-no-disponible'
   /** Texto legible del error (para el operador; el de la persona va por archivo y en `mensaje`). */
   detalle?: string
   /** El mismo código de `error` cuando es `remitente-no-declarado`: el canal calla con él (contrato de P5). */
@@ -203,6 +203,14 @@ const puedeCargarElCanal = (principal: ServicePrincipal, slot: IntakeSlot): bool
 /** Actos en curso en ESTE nodo: un reintento que llega mientras el primero sigue adentro recibe 409. */
 const enCurso = new Set<string>()
 
+/** Lo que la persona lee cuando un archivo no le está permitido: UN solo motivo y UN solo texto. Por qué
+ *  (sin `mail:`, fuera del canal, fuera de `senders`) queda en la auditoría, no en su correo. */
+const TEXTO_NO_AUTORIZADO = (nombre: string): string => `No puedes enviar «${nombre}» por correo.`
+const TEXTO_LOTE = 'No se cargó: otro archivo del mismo correo no se pudo cargar.'
+
+/** Una falla del registro de cargas en esta ruta: sin él no hay idempotencia, así que no se carga. */
+class RegistroNoDisponible extends Error {}
+
 /**
  * Atiende `POST /cargar/servicio` para un principal en modo `escritura` que el router ya verificó.
  * Responde siempre JSON (`RespuestaCargaServicio`).
@@ -220,7 +228,10 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
   }
   const { persona, acto } = cab
   const actoRef = acto.messageId
-  const auditar = (resultado: string, status: number, archivos: ArchivoRespuesta[]): void =>
+  const uploads = deps.intakeUploads
+  const findUploadsByActo = uploads.findUploadsByActo!.bind(uploads)
+  /** La auditoría lleva el DETALLE (`detalle` por archivo), que a la persona no se le dice. */
+  const auditar = (resultado: string, status: number, archivos: ArchivoRespuesta[], detalle: Record<string, string> = {}): void =>
     deps.audit({
       type: 'intake-servicio',
       servicio: principal.id,
@@ -231,28 +242,20 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
       auth: { authentication_results: acto.authenticationResults, auth_as: acto.authAs },
       resultado,
       status,
-      archivos: archivos.map((a) => ({ nombre: a.nombre, estado: a.estado, ...(a.tipo ? { tipo: a.tipo } : {}), ...(a.motivo ? { motivo: a.motivo } : {}) })),
+      archivos: archivos.map((a) => ({ nombre: a.nombre, estado: a.estado, ...(a.tipo ? { tipo: a.tipo } : {}), ...(a.motivo ? { motivo: a.motivo } : {}), ...(detalle[a.nombre] ? { detalle: detalle[a.nombre] } : {}) })),
     })
-
-  // 2 · el mismo acto otra vez: lo que dejó entonces, sin una corrida nueva.
-  const previas = await deps.intakeUploads.findUploadsByActo(actoRef)
-  if (previas.length) {
+  const noDeclarado = (resultado: string): void => {
     drenar()
-    const slots = deps.intakeSlots ?? []
-    const archivos: ArchivoRespuesta[] = previas.map((r): ArchivoRespuesta => {
-      const s = slots.find((x) => x.id === r.slotId)
-      return {
-        nombre: r.filename,
-        estado: r.ok ? 'recibido' : 'rechazado',
-        tipo: r.slotId,
-        ...(s ? { tipo_label: s.label } : {}),
-        ...(!r.ok && r.error ? { motivo: 'rechazado', texto: r.error } : {}),
-        cargado_el: r.uploadedAt,
-      }
-    })
-    auditar('ya-procesado', 200, archivos)
-    return responder(res, 200, { estado: 'ya-procesado', acto_ref: actoRef, remitente_declarado: true, archivos })
+    auditar(resultado, 403, [])
+    responder(res, 403, { estado: 'rechazado', error: 'remitente-no-declarado', motivo: 'remitente-no-declarado', detalle: 'La persona no es remitente declarado de ningún tipo de archivo de este canal.', acto_ref: actoRef, remitente_declarado: false, archivos: [] })
   }
+  const registroCaido = (e: unknown): void => {
+    drenar()
+    console.error(`[vergis-rls] /cargar/servicio: el registro de cargas falló (acto ${actoRef}): ${e instanceof Error ? e.message : String(e)}`)
+    auditar('registro-no-disponible', 503, [])
+    responder(res, 503, { estado: 'rechazado', error: 'registro-no-disponible', detalle: 'El registro de cargas no respondió: no se cargó nada. Reintenta.', acto_ref: actoRef, archivos: [] })
+  }
+
   if (enCurso.has(actoRef)) {
     drenar()
     return responder(res, 409, { estado: 'rechazado', error: 'acto-en-curso', detalle: 'Ese acto se está procesando en este momento: reintenta en unos segundos.', acto_ref: actoRef, archivos: [] })
@@ -261,13 +264,21 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
   try {
     const p = await resolverPersona(deps, persona)
     const todos = deps.intakeSlots ?? []
-    // 3 · ¿la persona es remitente declarado de algún tipo que ESTE canal puede cargar?
+    // Los tipos donde la persona es remitente declarado por ESTE canal. Se enruta solo sobre ellos,
+    // como la pantalla enruta sobre los tipos de quien sube.
     const suyos = todos.filter((s) => s.mail && puedeCargarElCanal(principal, s) && remitentePermitido(deps, s, p))
-    if (!suyos.length) {
-      drenar()
-      auditar('remitente-no-declarado', 403, [])
-      return responder(res, 403, { estado: 'rechazado', error: 'remitente-no-declarado', motivo: 'remitente-no-declarado', detalle: 'La persona no es remitente declarado de ningún tipo de archivo de este canal.', acto_ref: actoRef, remitente_declarado: false, archivos: [] })
+    if (!suyos.length) return noDeclarado('remitente-no-declarado')
+
+    let previas: Awaited<ReturnType<typeof findUploadsByActo>>
+    try {
+      previas = await findUploadsByActo(actoRef)
+    } catch (e) {
+      return registroCaido(e)
     }
+    // El acto es de UNA persona: un Message-ID ya registrado a nombre de otra no se le muestra ni se le
+    // completa a quien lo presenta ahora.
+    if (previas.some((r) => (r.uploadedBy ?? '') !== persona)) return noDeclarado('acto-de-otra-persona')
+
     let multipart: Awaited<ReturnType<typeof readMultipart>>
     try {
       multipart = await readMultipart(req, LIMITE_BYTES)
@@ -297,72 +308,120 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
       return responder(res, 400, { estado: 'rechazado', error: 'nombres-repetidos', acto_ref: actoRef, remitente_declarado: true, archivos })
     }
 
-    // 4 · enrutar por nombre, sobre TODOS los tipos (igual que la pantalla, sin página ni elección).
+    // 2 · el acto ya procesado. Lo es si TODOS sus adjuntos tienen fila de ese acto, o si alguna fila
+    // es un rechazo (el lote se decidió entero). Un acto a medias —se cayó el almacenamiento entre dos
+    // adjuntos— sigue con los que faltan.
+    const filaPrevia = (n: string) => previas.find((r) => r.filename === n)
+    const comoArchivo = (r: (typeof previas)[number]): ArchivoRespuesta => {
+      const s = todos.find((x) => x.id === r.slotId)
+      return {
+        nombre: r.filename,
+        estado: r.ok ? 'recibido' : 'rechazado',
+        tipo: r.slotId,
+        ...(s ? { tipo_label: s.label } : {}),
+        ...(!r.ok && r.error ? { motivo: 'rechazado', texto: r.error } : {}),
+        cargado_el: r.uploadedAt,
+      }
+    }
+    if (previas.length && (previas.some((r) => !r.ok) || adjuntos.every((a) => filaPrevia(a.filename)))) {
+      const archivos = previas.map(comoArchivo)
+      auditar('ya-procesado', 200, archivos)
+      return responder(res, 200, { estado: 'ya-procesado', acto_ref: actoRef, remitente_declarado: true, archivos })
+    }
+    const yaDelActo = previas.map(comoArchivo)
+    const pendientes = adjuntos.filter((a) => !filaPrevia(a.filename))
+
+    // 4 · enrutar por nombre SOBRE LOS SUYOS. Lo que no enruta ahí pero sí sobre todos los tipos es un
+    // archivo que no le está permitido (403); lo que no enruta en ningún lado, un nombre que no sirve (400).
     const enrutados: Entrante[] = []
     const sinRuta: ArchivoRespuesta[] = []
-    for (const a of adjuntos) {
-      const d = decidirDestino(todos, a.filename)
-      if (d.kind === 'aqui' || d.kind === 'va') enrutados.push({ ...a, slot: d.slot })
-      else if (d.kind === 'ninguno') sinRuta.push({ nombre: a.filename, estado: 'no-enruta', motivo: 'ninguno', texto: await textoNinguno(deps, suyos, a.filename) })
-      else
+    const fuera: ArchivoRespuesta[] = []
+    const detalle: Record<string, string> = {}
+    for (const a of pendientes) {
+      const d = decidirDestino(suyos, a.filename)
+      if (d.kind === 'aqui' || d.kind === 'va') {
+        enrutados.push({ ...a, slot: d.slot })
+        continue
+      }
+      if (d.kind === 'elegir') {
         sinRuta.push({
           nombre: a.filename,
           estado: 'no-enruta',
           motivo: 'ambiguo',
           texto: `El nombre «${a.filename}» corresponde a más de un tipo de archivo (${d.candidatos.map((s) => `«${s.label}»`).join(', ')}): cámbiale el nombre para que calce con uno solo.`,
         })
+        continue
+      }
+      const enTodos = decidirDestino(todos, a.filename)
+      if (enTodos.kind === 'aqui' || enTodos.kind === 'va' || enTodos.kind === 'elegir') {
+        // Calza con un tipo que no es suyo: la compuerta que falla (J-5) va a la auditoría.
+        const s = enTodos.kind === 'elegir' ? enTodos.candidatos[0]! : enTodos.slot
+        detalle[a.filename] = !s.mail ? `slot-sin-correo:${s.id}` : !puedeCargarElCanal(principal, s) ? `fuera-del-canal:${s.id}` : `remitente-no-autorizado:${s.id}`
+        fuera.push({ nombre: a.filename, estado: 'no-autorizado', motivo: 'no-autorizado', texto: TEXTO_NO_AUTORIZADO(a.filename) })
+      } else sinRuta.push({ nombre: a.filename, estado: 'no-enruta', motivo: 'ninguno', texto: await textoNinguno(deps, suyos, a.filename) })
+    }
+    const restoDelLote = (excluir: ArchivoRespuesta[]): ArchivoRespuesta[] =>
+      enrutados.filter((u) => !excluir.some((f) => f.nombre === u.filename)).map((u): ArchivoRespuesta => ({ nombre: u.filename, estado: 'rechazado', tipo: u.slot.id, tipo_label: u.slot.label, motivo: 'lote', texto: TEXTO_LOTE }))
+    if (fuera.length) {
+      const archivos = [...fuera, ...sinRuta, ...restoDelLote([])]
+      auditar('no-autorizado', 403, archivos, detalle)
+      return responder(res, 403, { estado: 'rechazado', error: 'no-autorizado', acto_ref: actoRef, remitente_declarado: true, archivos })
     }
     if (sinRuta.length) {
-      const archivos = [...sinRuta, ...enrutados.map((u): ArchivoRespuesta => ({ nombre: u.filename, estado: 'rechazado', tipo: u.slot.id, tipo_label: u.slot.label, motivo: 'lote', texto: 'No se cargó: otro archivo del mismo correo no se pudo cargar.' }))]
+      const archivos = [...sinRuta, ...restoDelLote([])]
       auditar('no-enruta', 400, archivos)
       return responder(res, 400, { estado: 'rechazado', error: 'no-enruta', acto_ref: actoRef, remitente_declarado: true, archivos })
     }
 
-    // 5 · las tres compuertas por archivo (J-5).
-    const fuera: ArchivoRespuesta[] = []
-    for (const u of enrutados) {
-      const base = { nombre: u.filename, estado: 'no-autorizado' as const, tipo: u.slot.id, tipo_label: u.slot.label }
-      if (!u.slot.mail) fuera.push({ ...base, motivo: 'slot-sin-correo', texto: `«${u.slot.label}» no se recibe por correo.` })
-      else if (!puedeCargarElCanal(principal, u.slot)) fuera.push({ ...base, motivo: 'fuera-del-canal', texto: `«${u.slot.label}» no se recibe por este canal.` })
-      else if (!remitentePermitido(deps, u.slot, p)) fuera.push({ ...base, motivo: 'remitente-no-autorizado', texto: `No estás autorizado para enviar «${u.slot.label}» por correo.` })
-    }
-    if (fuera.length) {
-      const archivos = [...fuera, ...enrutados.filter((u) => !fuera.some((f) => f.nombre === u.filename)).map((u): ArchivoRespuesta => ({ nombre: u.filename, estado: 'rechazado', tipo: u.slot.id, tipo_label: u.slot.label, motivo: 'lote', texto: 'No se cargó: otro archivo del mismo correo no se pudo cargar.' }))]
-      auditar('no-autorizado', 403, archivos)
-      return responder(res, 403, { estado: 'rechazado', error: 'no-autorizado', acto_ref: actoRef, remitente_declarado: true, archivos })
-    }
-
-    // 6 · el contenido ya aceptado en su tipo NO se vuelve a cargar.
+    // 5 · el contenido ya aceptado en su tipo NO se vuelve a cargar. Si el registro no responde, no se
+    // carga nada (503): sin él, «ya estaba» no se puede afirmar ni negar.
     const lote: Entrante[] = []
     const yaEstaban: ArchivoRespuesta[] = []
-    for (const u of enrutados) {
-      const sha = createHash('sha256').update(u.bytes).digest('hex')
-      const previa = await deps.intakeUploads.findUploadBySha(u.slot.id, sha).catch(() => null)
-      if (!previa) {
-        lote.push(u)
-        continue
+    try {
+      for (const u of enrutados) {
+        const sha = createHash('sha256').update(u.bytes).digest('hex')
+        const previa = await uploads.findUploadBySha(u.slot.id, sha)
+        if (!previa) {
+          lote.push(u)
+          continue
+        }
+        const ultima = (await ultimaConContenido(uploads, u.slot.id, sha)) ?? previa
+        const aviso = avisoDeDuplicado(ultima, await insumosDeDuplicado(deps, u.slot), Date.now()).texto
+        yaEstaban.push({ nombre: u.filename, estado: 'ya-estaba', tipo: u.slot.id, tipo_label: u.slot.label, motivo: 'ya-estaba', texto: aviso, cargado_el: previa.uploadedAt })
       }
-      const ultima = (await ultimaConContenido(deps.intakeUploads, u.slot.id, sha)) ?? previa
-      const aviso = avisoDeDuplicado(ultima, await insumosDeDuplicado(deps, u.slot), Date.now()).texto
-      yaEstaban.push({ nombre: u.filename, estado: 'ya-estaba', tipo: u.slot.id, tipo_label: u.slot.label, motivo: 'ya-estaba', texto: aviso, cargado_el: previa.uploadedAt })
+    } catch (e) {
+      return registroCaido(e)
     }
+    // Un acto a medias: los tipos de sus adjuntos ya aterrizados no alcanzaron a dispararse (la corrida
+    // va después del lote). Se disparan ahora, una vez por tipo, si el lote nuevo no lo hace ya.
+    const tiposPrevios = [...new Set(previas.filter((r) => r.ok).map((r) => r.slotId))].map((id) => todos.find((s) => s.id === id)).filter((s): s is IntakeSlot => !!s)
     if (!lote.length) {
-      auditar('ya-estaba', 200, yaEstaban)
-      return responder(res, 200, { estado: 'ya-estaba', acto_ref: actoRef, remitente_declarado: true, archivos: yaEstaban })
+      for (const s of tiposPrevios) if (s.trigger && deps.intake.runNow) await deps.intake.runNow(s.trigger, s.target)
+      const archivos = [...yaDelActo, ...yaEstaban]
+      auditar('ya-estaba', 200, archivos)
+      return responder(res, 200, { estado: yaDelActo.length ? 'cargado' : 'ya-estaba', acto_ref: actoRef, remitente_declarado: true, archivos })
     }
 
-    // 7 · el cuerpo común de toda subida, a nombre de la persona y con origen `correo`.
-    const r = await recibir(deps, [...new Set(lote.map((u) => u.slot))], lote, multipart.fields, persona, 'correo', actoRef)
+    // 6 · el cuerpo común de toda subida, a nombre de la persona y con origen `correo`. Con acto, el
+    // registro no se traga sus fallas: una que ocurra deja el acto a medias y se responde 503.
+    let r: Awaited<ReturnType<typeof recibir>>
+    try {
+      r = await recibir(deps, [...new Set(lote.map((u) => u.slot))], lote, multipart.fields, persona, 'correo', actoRef)
+    } catch (e) {
+      return registroCaido(new RegistroNoDisponible(e instanceof Error ? e.message : String(e)))
+    }
     if (!r.ok) {
       const archivos: ArchivoRespuesta[] = [
         { nombre: r.filename, estado: 'rechazado', ...(r.slot ? { tipo: r.slot.id, tipo_label: r.slot.label } : {}), motivo: r.reason === 'accept' ? 'nombre' : 'validacion', texto: r.error },
-        ...lote.filter((u) => u.filename !== r.filename).map((u): ArchivoRespuesta => ({ nombre: u.filename, estado: 'rechazado', tipo: u.slot.id, tipo_label: u.slot.label, motivo: 'lote', texto: 'No se cargó: otro archivo del mismo correo no se pudo cargar.' })),
+        ...lote.filter((u) => u.filename !== r.filename).map((u): ArchivoRespuesta => ({ nombre: u.filename, estado: 'rechazado', tipo: u.slot.id, tipo_label: u.slot.label, motivo: 'lote', texto: TEXTO_LOTE })),
       ]
       auditar('rechazado', 400, archivos)
       return responder(res, 400, { estado: 'rechazado', error: 'rechazado', acto_ref: actoRef, remitente_declarado: true, archivos })
     }
+    const disparados = new Set(r.conDisparo.map((s) => s.id))
+    for (const s of tiposPrevios) if (!disparados.has(s.id) && s.trigger && deps.intake.runNow) await deps.intake.runNow(s.trigger, s.target)
     const recibidos = lote.map((u): ArchivoRespuesta => ({ nombre: u.filename, estado: 'recibido', tipo: u.slot.id, tipo_label: u.slot.label }))
-    const archivos = [...recibidos, ...yaEstaban]
+    const archivos = [...yaDelActo, ...recibidos, ...yaEstaban]
     auditar('cargado', 200, archivos)
     return responder(res, 200, { estado: 'cargado', acto_ref: actoRef, remitente_declarado: true, archivos })
   } finally {
