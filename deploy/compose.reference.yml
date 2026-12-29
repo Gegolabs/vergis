@@ -218,6 +218,41 @@ services:
     # environment:
     #   PDF_MAX_HTML_BYTES: "20971520"          # tope del HTML aceptado (default 20 MiB)
 
+  # Lector de buzón de la carga por correo (OPCIONAL; `deploy/buzon-cargas/`). Lee UNA casilla por
+  # Microsoft Graph, autentica cada correo (fail-closed) y entrega sus planillas al nodo por
+  # `POST /cargar/servicio`, con una identidad de servicio en modo escritura. Las credenciales de la
+  # casilla viven SOLO aquí: jamás en el nodo `vergis`. El rollout por anillos no lo recrea.
+  #
+  # Apunta al CONMUTADOR (`caddy:8079`, el anillo activo), nunca a un anillo fijo. Sin `ports`: no
+  # escucha nada. Corre como root SOLO para que el subproceso que revisa cada adjunto baje a `nobody`
+  # y no pueda leer los secretos; por eso se le quitan todas las capacidades salvo SETUID/SETGID.
+  buzon-cargas:
+    image: ghcr.io/gegolabs/vergis-buzon-cargas:<misma versión que vergis>
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      BUZON_TENANT_ID: <tenant-id>
+      BUZON_CLIENT_ID: <client-id de la app con Mail.ReadWrite + Mail.Send, restringida a la casilla>
+      BUZON_CASILLA: cargas@tu-dominio
+      BUZON_OPERADOR: operador@tu-dominio       # recibe cuarentenas, remitentes no declarados y detenciones
+      BUZON_NODO_URL: http://caddy:8079
+      # BUZON_URL_CARGAR: https://tu-instancia/cargar   # enlace en el acuse
+      # BUZON_INTERNO_HABILITADO: "0"           # correo entre casillas del tenant: APAGADO hasta medirlo
+      # BUZON_DOMINIOS_INTERNOS: tu-dominio     # obligatorio si se habilita lo interno
+      # BUZON_INTERVALO_S: "120"
+      # BUZON_TOPE_RESPUESTAS_HORA: "10"        # por remitente
+      # BUZON_TOPE_AVISOS_HORA: "20"            # al operador
+    volumes:
+      # Secreto de la app de Graph: archivo 600, dueño root (uid 0), de solo lectura.
+      - ./buzon-cargas/graph.secret:/run/secrets/buzon-graph:ro
+      # Directorio 700, dueño root: `renovacion` (credencial de renovación vgs_…, 600; el lector la
+      # ROTA en cada uso y la reescribe atómicamente aquí) y `estado.json`.
+      - ./buzon-cargas/estado:/var/lib/buzon-cargas
+
   # SSO delante del motor: reenvía el email del usuario autenticado como X-Forwarded-Email. Genérico
   # (aquí oauth2-proxy con un IdP OIDC); reemplaza issuer/client por los de tu tenant. Secretos en env_file.
   oauth2-proxy:

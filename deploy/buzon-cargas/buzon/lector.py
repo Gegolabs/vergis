@@ -1,0 +1,231 @@
+"""El ciclo del lector: compuertas en orden, entrega al nodo y disposición del correo.
+
+Orden de compuertas (plan work/462, P5):
+  1. bucles y respuestas automáticas  ⇒ `procesados`, sin respuesta
+  2. autenticación fail-closed        ⇒ `cuarentena` + operador, sin respuesta
+  3. remitente no declarado (lo dice el nodo) ⇒ `cuarentena` + operador, sin respuesta (J-4)
+  4. adjuntos .xlsx, revisados en un subproceso aislado ⇒ el lote es el correo
+  5. entrega al nodo por `POST /cargar/servicio`
+
+Regla de disposición: el correo se MUEVE (nunca se borra) a su carpeta ANTES de responder. Si el
+movimiento falla, se registra en el estado «respondido» antes de responder, y el ciclo siguiente solo
+reintenta el movimiento: un `move` que falla no produce una respuesta cada dos minutos.
+
+El lector responde solo el acuse y los rechazos de entrada. El desenlace de la carga lo manda el nodo.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+
+from . import compuertas
+from .graph import GraphError
+from .nodo import NodoDetenido, NodoTransitorio, cabecera_acto
+from .xlsx import revisar_aislado
+
+log = logging.getLogger("buzon")
+
+FIRMA = "\n\n— Carga de archivos por correo (mensaje automático)"
+_IMAGEN = re.compile(r"\.(png|jpe?g|gif|bmp|tiff?|webp|emz|wmz|svg)$", re.I)
+
+
+def _corto(s, n=200) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]", " ", str(s or ""))[:n]
+
+
+class Lector:
+    def __init__(self, cfg, graph, nodo, estado, revisar=revisar_aislado):
+        self.cfg = cfg
+        self.graph = graph
+        self.nodo = nodo
+        self.estado = estado
+        self.revisar = revisar
+
+    # --- avisos y respuestas ---------------------------------------------------------------
+    def avisar_operador(self, asunto: str, texto: str) -> None:
+        if not self.estado.consumir_tope("operador", self.cfg.tope_avisos_hora):
+            log.warning("aviso al operador omitido por tope: %s", asunto)
+            return
+        try:
+            self.graph.enviar(self.cfg.operador, "[buzón de cargas] " + asunto, texto + FIRMA)
+        except GraphError as e:
+            log.error("no se pudo avisar al operador: %s", e)
+
+    def _responder(self, mid: str, para: str, texto: str) -> None:
+        if not self.estado.consumir_tope("resp:" + para, self.cfg.tope_respuestas_hora):
+            log.warning("respuesta a %s omitida por tope", para)
+            return
+        try:
+            self.graph.responder(mid, para, texto + FIRMA)
+        except GraphError as e:
+            log.error("no se pudo responder: %s", e)
+
+    def disponer(self, gid: str, carpeta: str, para=None, texto=None) -> None:
+        """Mueve el correo a `carpeta` y, solo después, responde (si corresponde)."""
+        responde = para is not None and texto is not None
+        try:
+            nuevo = self.graph.mover(gid, self.graph.carpeta(carpeta))
+            self.estado.olvidar(gid)
+        except GraphError as e:
+            log.error("no se pudo mover %s a %s: %s", gid[:16], carpeta, e)
+            # Se registra ANTES de responder: el ciclo siguiente solo reintenta el movimiento.
+            self.estado.registrar_disposicion(gid, carpeta, responde)
+            nuevo = gid
+        if responde:
+            self._responder(nuevo, para, texto)
+
+    # --- ciclo -----------------------------------------------------------------------------
+    def ciclo(self) -> None:
+        if self.estado.detenido:
+            return
+        try:
+            ids = self.graph.pendientes()
+        except GraphError as e:
+            log.error("no se pudo listar la bandeja: %s", e)
+            return
+        for gid in ids:
+            try:
+                self.procesar(gid)
+            except NodoDetenido as e:
+                self.detener(str(e))
+                return
+            except GraphError as e:
+                log.error("Graph falló procesando %s: %s", gid[:16], e)
+                if e.status in (None, 401, 429) or (e.status or 0) >= 500:
+                    return
+            except Exception:  # noqa: BLE001 — un correo raro no tumba el ciclo ni genera respuesta
+                log.exception("error inesperado procesando %s", gid[:16])
+
+    def detener(self, motivo: str) -> None:
+        log.error("lector DETENIDO: %s", motivo)
+        self.estado.detener(motivo)
+        self.avisar_operador(
+            "lector detenido",
+            f"El lector de buzón se detuvo y no procesará correos hasta que se reanude.\nMotivo: {motivo}\n"
+            "La carga por pantalla sigue disponible. Para reanudar: `python -m buzon reanudar` dentro del contenedor.",
+        )
+
+    def procesar(self, gid: str) -> None:
+        previo = self.estado.disposicion(gid)
+        if previo:
+            # Ya se decidió (y quizá se respondió): solo se reintenta el movimiento.
+            nuevo = self.graph.mover(gid, self.graph.carpeta(previo["destino"]))
+            self.estado.olvidar(gid)
+            log.info("movido en reintento: %s → %s (%s)", gid[:16], previo["destino"], nuevo[:16])
+            return
+        if not self.estado.puede_intentar(gid):
+            return
+
+        m = self.graph.mensaje(gid)
+        cab = m.get("internetMessageHeaders") or []
+        resumen = f"Message-ID: {_corto(m.get('internetMessageId'))}\nAsunto: {_corto(m.get('subject'))}"
+
+        # 1 · bucles y respuestas automáticas
+        motivo = compuertas.es_bucle(cab, self.cfg.casilla)
+        if motivo:
+            log.info("archivado sin respuesta (%s): %s", motivo, gid[:16])
+            self.disponer(gid, self.cfg.carpeta_procesados)
+            return
+
+        # 2 · autenticación fail-closed
+        auth = compuertas.autenticar(cab, self.cfg.interno_habilitado, self.cfg.dominios_internos)
+        if isinstance(auth, compuertas.Rechazo):
+            log.warning("cuarentena (autenticación): %s", auth.motivo)
+            self.disponer(gid, self.cfg.carpeta_cuarentena)
+            self.avisar_operador("correo en cuarentena", f"Motivo: {auth.motivo}\n{resumen}")
+            return
+        mid = str(m.get("internetMessageId") or "").strip()
+        if not mid or len(mid) > 998 or re.search(r"[\x00-\x1f\x7f]", mid):
+            self.disponer(gid, self.cfg.carpeta_cuarentena)
+            self.avisar_operador("correo en cuarentena", f"Motivo: Message-ID ausente o inválido\n{resumen}")
+            return
+        de = auth.direccion
+
+        # 4 · adjuntos: el lote es el correo
+        planillas, rechazos = self._adjuntos(gid)
+        if not rechazos and not planillas:
+            rechazos = [("", "el correo no trae planillas .xlsx")]
+        if rechazos:
+            texto = "No cargamos ningún archivo de tu correo:\n" + "\n".join(
+                f"- {_corto(n, 120)}: {mot}" if n else f"- {mot}" for n, mot in rechazos
+            )
+            # J-4: solo se le contesta a quien el nodo ya reconoció como remitente declarado.
+            if self.estado.es_declarado_conocido(de):
+                self.disponer(gid, self.cfg.carpeta_cuarentena, de, texto)
+            else:
+                self.disponer(gid, self.cfg.carpeta_cuarentena)
+                self.avisar_operador("adjuntos rechazados (sin respuesta)", f"De: {de}\n{resumen}\n{texto}")
+            return
+
+        # 5 · entrega al nodo
+        acto = cabecera_acto(mid, de, auth.authentication_results, auth.authas)
+        try:
+            res = self.nodo.cargar(de, acto, planillas)
+        except NodoTransitorio as e:
+            n = self.estado.programar_reintento(gid, self.cfg.reintento_base_s, self.cfg.reintento_max_s)
+            log.warning("nodo no disponible (%s); reintento %d del mismo acto más tarde", e, n)
+            if n == 10:
+                self.avisar_operador("carga reintentada 10 veces", f"De: {de}\n{resumen}\nÚltimo error: {e}")
+            return
+
+        if res.declarado:
+            self.estado.conocer_declarado(de)
+        nombres = "\n".join(f"- {_corto(n, 120)}" for n, _ in planillas)
+        if res.tipo == "cargado":
+            texto = f"Recibimos {len(planillas)} planilla(s):\n{nombres}\nSe están cargando; el resultado te llegará en otro correo."
+            if self.cfg.url_cargar:
+                texto += f"\nPuedes seguirla en {self.cfg.url_cargar}"
+            self.disponer(gid, self.cfg.carpeta_procesados, de, texto)
+        elif res.tipo == "ya-procesado":
+            self.disponer(gid, self.cfg.carpeta_procesados)
+        elif res.tipo == "ya-estaba":
+            self.disponer(gid, self.cfg.carpeta_procesados, de,
+                          "No volvimos a cargar tu correo: " + (res.mensaje or "ese archivo ya estaba cargado."))
+        elif res.tipo == "rechazo" and res.declarado:
+            self.disponer(gid, self.cfg.carpeta_procesados, de, "No cargamos ningún archivo de tu correo:\n" + res.mensaje)
+        elif res.tipo in ("rechazo", "no-declarado"):
+            # J-4: remitente no declarado ⇒ silencio y aviso al operador.
+            self.disponer(gid, self.cfg.carpeta_cuarentena)
+            self.avisar_operador("remitente no declarado (sin respuesta)", f"De: {de}\n{resumen}\nNodo: {_corto(res.mensaje)}")
+        else:
+            self.disponer(gid, self.cfg.carpeta_cuarentena)
+            self.avisar_operador("respuesta inesperada del nodo", f"De: {de}\n{resumen}\n{_corto(res.mensaje)}")
+
+    def _adjuntos(self, gid: str):
+        planillas, rechazos = [], []
+        for a in self.graph.adjuntos(gid):
+            nombre = str(a.get("name") or "")
+            tipo = str(a.get("contentType") or "").lower()
+            if a.get("@odata.type") not in (None, "#microsoft.graph.fileAttachment"):
+                rechazos.append((nombre, "adjunto que no es un archivo"))
+                continue
+            # Las imágenes (firmas) se ignoran: solo cuentan las planillas.
+            if tipo.startswith("image/") or _IMAGEN.search(nombre):
+                continue
+            bajo = nombre.lower()
+            if bajo.endswith(".xlsm"):
+                rechazos.append((nombre, "contiene macros (.xlsm)"))
+                continue
+            if not bajo.endswith(".xlsx"):
+                rechazos.append((nombre, "solo se aceptan planillas .xlsx"))
+                continue
+            if int(a.get("size") or 0) > self.cfg.max_adjunto_bytes:
+                rechazos.append((nombre, "supera el tamaño máximo"))
+                continue
+            if len(planillas) >= self.cfg.max_adjuntos:
+                rechazos.append((nombre, f"más de {self.cfg.max_adjuntos} planillas en un correo"))
+                continue
+            try:
+                datos = self.graph.adjunto_bytes(gid, a["id"], self.cfg.max_adjunto_bytes)
+            except GraphError as e:
+                if e.status == 413:
+                    rechazos.append((nombre, "supera el tamaño máximo"))
+                    continue
+                raise
+            motivo = self.revisar(datos, self.cfg)
+            if motivo:
+                rechazos.append((nombre, motivo))
+            else:
+                planillas.append((nombre, datos))
+        return planillas, rechazos
