@@ -63,6 +63,52 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### Avisos por Microsoft Graph: el destino `email-graph` (CAP-245)
+
+- **Tipo de destino nuevo en `VERGIS_NOTIFY`: `email-graph`**, hermano de `email-smtp`. El aviso sale por `POST /users/{from}/sendMail` de Microsoft Graph desde una casilla de Microsoft 365, con la llave de una aplicación (client credentials). Sirve para que el desenlace de una carga por correo salga desde la misma casilla que la recibe, con la aplicación que ya usa el lector de buzón y sin una cuenta SMTP.
+- **El secreto se declara por referencia a un archivo** (`graph.clientSecretFile`, ruta absoluta), nunca por valor: un `clientSecret` en el YAML rompe el arranque. Al crear el destino (arranque y recarga) el archivo tiene que existir, ser un archivo regular, tener contenido de una línea y no ser legible por el grupo ni por otros (modo 600 o 400); si no, el arranque se cae nombrando la ruta, y una recarga conserva lo vigente. El archivo se vuelve a leer en cada pedido de token, así que rotarlo no exige reiniciar. Ni el secreto ni el token aparecen en un error ni en el log; de la respuesta de Graph solo entra al mensaje su código (`ErrorAccessDenied`, `invalid_client`).
+- **Token por client credentials con caché** hasta dos minutos antes de su vencimiento. **Un 401 del envío descarta el token y reintenta una sola vez**; un segundo 401 es error. **Ninguna petición sigue una redirección**: un 3xx es error. **429, 5xx, cualquier otro status y la red caída son errores reportados** (el fan-out los loguea con el destino), sin reintento, igual que el envío por SMTP. Un envío rechazado no gasta cupo del tope.
+- **El mensaje va como MIME en base64**, con `Auto-Submitted: auto-generated` y `X-Auto-Response-Suppress: All`, y con `In-Reply-To`/`References` **sin plegar** (con el id plegado, el cliente de correo pierde el hilo). Un Message-ID de más de 900 caracteres no cabe sin plegar y el aviso sale suelto. `buildMime` gana las opciones `plegarHilo` y `autoGenerado`; por omisión arma el mismo MIME de antes, así que el envío por SMTP no cambia.
+- **Todo lo demás es lo de `email-smtp`, con el mismo código**: `to` con `$uploader`, `replyTo`, `uploaderMaxPerHour` y las validaciones cruzadas del arranque; el hilo por el Message-ID del `acto_ref`; el éxito solo a quien cargó; el tope por persona con cupos separados para éxito y falla; `esDestinatarioValido`. `from` tiene que ser una sola dirección (es la casilla de la ruta de Graph); `tenantId` es un GUID o un dominio del tenant, y `clientId` un GUID.
+
+**Qué exige al operador:**
+
+1. **Nada para seguir como estaba.** Sin un destino `email-graph`, el nodo envía igual que antes.
+2. **Para que el aviso salga por Graph**, en el YAML de `VERGIS_NOTIFY`, en lugar del destino `email-smtp` de `cargas-usuario`:
+
+   ```yaml
+   destinations:
+     - id: aviso-usuario
+       type: email-graph
+       events: [cargas-usuario]
+       graph:
+         tenantId: 00000000-0000-0000-0000-000000000000   # el tenant de Microsoft 365
+         clientId: 00000000-0000-0000-0000-000000000000   # la aplicación (la misma del lector de buzón)
+         clientSecretFile: /run/secrets/notify-graph      # ruta DENTRO del contenedor vergis
+       from: cargas@cliente.example                       # la casilla que envía (la misma que recibe)
+       to: ['$uploader']
+       replyTo: cargas@cliente.example
+       uploaderMaxPerHour: 20
+   ```
+
+   La aplicación necesita el permiso de aplicación `Mail.Send` sobre esa casilla. Si es la misma aplicación y la misma casilla del lector de buzón, ya lo tiene.
+3. **Montar el archivo del secreto en el contenedor `vergis`**, de solo lectura, con dueño el usuario del contenedor (`node`, uid 1000) y modo 600. El archivo del lector de buzón no sirve tal cual si su dueño es otro usuario: hay que copiarlo.
+
+   ```sh
+   install -m 600 -o 1000 -g 1000 /ruta/del/secreto-del-lector /srv/vergis/secrets/notify-graph
+   ```
+
+   ```yaml
+   services:
+     vergis:
+       volumes:
+         - /srv/vergis/secrets/notify-graph:/run/secrets/notify-graph:ro
+   ```
+4. **El montaje es configuración de arranque del contenedor**: entra con un anillo nuevo de esta versión (`install` + `promote`, sin corte), no con la recarga en caliente. Una vez montado, el bloque de `VERGIS_NOTIFY` se recarga en caliente como siempre.
+5. **Volver a una versión anterior**: antes de hacerlo, el destino tiene que volver a `email-smtp` (o quitarse). Una versión anterior no conoce `email-graph` y no arranca con él declarado.
+
+**Medido.** `tests/notify-graph.test.ts`, contra un Graph simulado: la declaración y sus rechazos (el secreto por valor, la ruta relativa, ids inválidos, un `from` con dos direcciones, las reglas cruzadas de `$uploader`); el archivo del secreto ausente, vacío, de dos líneas, legible por otros (644, 640) o un directorio tumba la creación del destino, y con 600 o 400 no; ningún error lleva el secreto; el secreto rotado se usa en el siguiente token; el token se reusa y se renueva al entrar al margen; un 401 renueva una vez y dos 401 son error sin tercer intento; un 302 no se sigue ni en el token ni en el envío; 429, 500 y 503 son errores sin reintento y el fan-out los loguea; la red caída es error con su fase; ni el token ni el secreto que Graph devuelva en el cuerpo entran al error; un envío rechazado no gasta cupo; el éxito va solo a quien cargó y la falla suelta también a las copias; en el hilo, `In-Reply-To` y `References` en una sola línea con un id de más de 700 caracteres (y, como control, el MIME del relay SMTP sigue plegando); un id de más de 900 sale suelto; `References` se acota descartando ids enteros; un `uploadedBy` con coma o salto de línea no toca Graph. **Sin corroborar contra Microsoft Graph real.**
+
 ## 0.56.0 — 2026-12-29
 
 **La carga de archivos por correo.** Quien puede cargar un tipo de archivo por la pantalla puede mandarlo como adjunto a un buzón de la instalación: un contenedor nuevo y opcional, el lector de buzón, autentica el correo y lo entrega al nodo por una identidad de servicio en modo escritura. La carga queda en la misma historia de `/cargar`, con el canal a la vista, y quien la mandó recibe el acuse y el desenlace en el hilo de su correo. Además, toda carga que termina bien avisa «cargado» a quien la subió, también por la pantalla.

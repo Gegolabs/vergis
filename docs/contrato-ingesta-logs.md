@@ -257,8 +257,15 @@ destinations:
     uploaderMaxPerHour: 20              # opcional: tope de avisos por hora a una misma persona (default 20)
 ```
 
+El mismo destino puede salir por **Microsoft Graph** desde una casilla de Microsoft 365, con la llave
+de una aplicación (client credentials) en vez de un relay SMTP: `type: email-graph` y, en lugar de
+`smtp:`, un bloque `graph:` con `tenantId`, `clientId` y `clientSecretFile` (la ruta absoluta de un
+archivo montado, modo 600 o 400, con el secreto; nunca el valor). `from` es la casilla que envía. Todo
+lo demás —`to` con `$uploader`, `replyTo`, `uploaderMaxPerHour`, el hilo y el éxito solo a quien
+cargó— es igual.
+
 Reglas, todas verificadas en el arranque (config mala = boot roto con el nombre del destino, nunca un
-correo que no sale en silencio): un `email-smtp` suscrito **debe** traer `$uploader` en su `to`; el
+correo que no sale en silencio): un `email-smtp` o `email-graph` suscrito **debe** traer `$uploader` en su `to`; el
 token sin la suscripción también rompe; un `slack-webhook` suscrito se **rechaza** (un canal
 compartido no es una persona); un `webhook` genérico sí puede suscribirse y recibe `uploadedBy` en el
 JSON para que el puente externo decida. Se avisa al **entrar** a `procesada` («quedó cargado»),

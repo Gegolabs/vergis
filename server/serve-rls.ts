@@ -36,7 +36,8 @@
  * Avisos salientes (issue #100) y reporte periódico (issue #102) — el destino es declarativo, el
  * producto no conoce el canal:
  *  - VERGIS_NOTIFY      ruta al YAML de destinos (`slack-webhook` | `webhook` | `email-smtp` —el
- *                       relay de la instancia—, N simultáneos). Cada destino declara `events`
+ *                       relay de la instancia— | `email-graph` —una casilla de Microsoft 365 por
+ *                       Graph, secreto en un archivo montado—, N simultáneos). Cada destino declara `events`
  *                       (`alerts` | `reports`; default `[alerts]`), y el bloque `report:` (hora,
  *                       timezone, cadencia) enciende el reporte periódico INCONDICIONAL: se envía
  *                       siempre, con novedades o sin ellas. Sin el env, avisos apagados y sin

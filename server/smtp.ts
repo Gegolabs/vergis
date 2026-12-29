@@ -248,14 +248,37 @@ export function esDireccionUnica(s: string): boolean {
 }
 
 /**
+ * Largo máximo de un Message-ID que viaja SIN plegar (`plegarHilo: false`): con la cabecera delante,
+ * la línea queda bajo el tope de 998 de RFC 5322. Un id más largo no entra al hilo: el aviso sale suelto.
+ */
+export const MAX_MESSAGE_ID_SIN_PLEGAR = 900
+const MAX_LINEA = 998
+
+/** ¿Cabe `s` como Message-ID en una cabecera sin plegar? (`esMessageId` y el largo de arriba). */
+export function esMessageIdSinPlegar(s: string): boolean {
+  return esMessageId(s) && s.length <= MAX_MESSAGE_ID_SIN_PLEGAR
+}
+
+export interface MimeOpts {
+  /** `References` plegada en una línea por id (default, el relay SMTP). `false` = todo en una línea:
+   *  lo exige Graph, que con el id plegado hace que el cliente de correo pierda el hilo. Sin plegar,
+   *  `References` se acota descartando ids ENTEROS desde el más viejo, nunca cortando uno. */
+  plegarHilo?: boolean
+  /** `Auto-Submitted: auto-generated` y `X-Auto-Response-Suppress: All` (RFC 3834): el aviso es de una
+   *  máquina, y un respondedor automático no debe contestarle. */
+  autoGenerado?: boolean
+}
+
+/**
  * MIME sellado (CRLF): From/To/Subject(RFC2047)/Date(RFC5322)/Message-ID/[Reply-To]/[In-Reply-To/
- * References]/MIME-Version/Content-Type text/plain charset=utf-8/Content-Transfer-Encoding base64 +
- * cuerpo base64 en 76 cols.
+ * References]/[Auto-Submitted]/MIME-Version/Content-Type text/plain charset=utf-8/
+ * Content-Transfer-Encoding base64 + cuerpo base64 en 76 cols.
  *
  * LANZA (`SmtpError` de fase `mime`) si `replyTo`, `inReplyTo` o `references` no tienen su forma: un
  * valor mal formado no se «limpia», se rechaza con nombre — y antes de abrir la conexión.
  */
-export function buildMime(mail: MailMessage, nowMs: number): string {
+export function buildMime(mail: MailMessage, nowMs: number, opts: MimeOpts = {}): string {
+  const plegar = opts.plegarHilo ?? true
   const b64 = Buffer.from(mail.text, 'utf8').toString('base64')
   const cuerpo = (b64.match(/.{1,76}/g) ?? ['']).join(CRLF)
   const dominio = envelopeAddr(mail.from).split('@')[1] ?? 'vergis'
@@ -274,12 +297,22 @@ export function buildMime(mail: MailMessage, nowMs: number): string {
     if (!esMessageId(mail.inReplyTo)) throw new SmtpError('smtp[mime]: In-Reply-To no es un Message-ID', 'mime')
     const refs = mail.references?.length ? mail.references : [mail.inReplyTo]
     if (refs.some((r) => !esMessageId(r))) throw new SmtpError('smtp[mime]: References trae un valor que no es un Message-ID', 'mime')
-    headers.push(`In-Reply-To: ${mail.inReplyTo}`)
-    // Una línea por Message-ID (pliegue RFC 5322): el hilo puede ser largo y la línea tiene tope.
-    headers.push(`References: ${refs.join(`${CRLF} `)}`)
+    if (plegar) {
+      headers.push(`In-Reply-To: ${mail.inReplyTo}`)
+      // Una línea por Message-ID (pliegue RFC 5322): el hilo puede ser largo y la línea tiene tope.
+      headers.push(`References: ${refs.join(`${CRLF} `)}`)
+    } else {
+      if (mail.inReplyTo.length > MAX_MESSAGE_ID_SIN_PLEGAR) throw new SmtpError('smtp[mime]: In-Reply-To demasiado largo para ir sin plegar', 'mime')
+      // El id respondido va siempre al final; los más viejos se descartan enteros hasta que la línea cabe.
+      const ids = [...refs.filter((r) => r !== mail.inReplyTo), mail.inReplyTo]
+      while (ids.length > 1 && `References: ${ids.join(' ')}`.length > MAX_LINEA) ids.shift()
+      headers.push(`In-Reply-To: ${mail.inReplyTo}`)
+      headers.push(`References: ${ids.join(' ')}`)
+    }
   } else if (mail.references?.length) {
     throw new SmtpError('smtp[mime]: References sin In-Reply-To', 'mime')
   }
+  if (opts.autoGenerado) headers.push('Auto-Submitted: auto-generated', 'X-Auto-Response-Suppress: All')
   headers.push('MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64')
   return headers.join(CRLF) + CRLF + CRLF + cuerpo + CRLF
 }

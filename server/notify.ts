@@ -25,7 +25,8 @@ import {
   type GuiaResuelta,
 } from '@vergis/capabilities'
 import { erroresHref, lineaDeAviso } from './admin-cargas'
-import { esDireccionUnica, esMessageId, sendSmtp, type MailMessage, type SmtpConnectConfig } from './smtp'
+import { esDireccionUnica, esMessageId, esMessageIdSinPlegar, sendSmtp, type MailMessage, type SmtpConnectConfig } from './smtp'
+import { createGraphMailClient, leerSecretoDeArchivo, type GraphFetchLike, type GraphMailOpts } from './graph-mail'
 
 export type NotificationSeverity = 'warning' | 'ok' | 'info'
 export interface NotificationLink {
@@ -54,7 +55,7 @@ export interface NotificationSink {
 }
 
 // ── Config declarativa (VERGIS_NOTIFY → YAML) ────────────────────────────────────────────────────
-export type NotifyDestinationType = 'slack-webhook' | 'webhook' | 'email-smtp'
+export type NotifyDestinationType = 'slack-webhook' | 'webhook' | 'email-smtp' | 'email-graph'
 
 /**
  * A qué FLUJO se suscribe un destino (issue #102). El routing por tipo de mensaje vive en la CONFIG
@@ -117,11 +118,8 @@ export interface EmailSmtpDecl {
   /** default 'plain' */
   authMethod?: 'plain' | 'login'
 }
-export interface EmailDestination {
-  id: string
-  type: 'email-smtp'
-  events: NotifyEvent[]
-  smtp: EmailSmtpDecl
+/** Lo común a todo destino de correo (`email-smtp` y `email-graph`): a quién, desde quién y el tope. */
+export interface EmailComun {
   /** Remitente (configurable por instancia). Acepta `Nombre <a@b>`. */
   from: string
   /** Destinatarios (lista configurable por instancia). */
@@ -133,7 +131,32 @@ export interface EmailDestination {
    *  el `to`; ausente = `DEFAULT_UPLOADER_MAX_PER_HOUR`. */
   uploaderMaxPerHour?: number
 }
-export type NotifyDestination = WebhookDestination | EmailDestination
+export interface EmailDestination extends EmailComun {
+  id: string
+  type: 'email-smtp'
+  events: NotifyEvent[]
+  smtp: EmailSmtpDecl
+}
+/**
+ * Microsoft Graph con la llave de una aplicación (client credentials): el aviso sale por
+ * `POST /users/{from}/sendMail` desde la casilla de Microsoft 365 que declara `from`. El secreto vive
+ * en un ARCHIVO montado (modo 600 o 400); el YAML solo dice su ruta.
+ */
+export interface EmailGraphDecl {
+  tenantId: string
+  clientId: string
+  /** Ruta absoluta del archivo con el client secret. */
+  clientSecretFile: string
+}
+export interface EmailGraphDestination extends EmailComun {
+  id: string
+  type: 'email-graph'
+  events: NotifyEvent[]
+  graph: EmailGraphDecl
+}
+export type NotifyDestination = WebhookDestination | EmailDestination | EmailGraphDestination
+export type EmailLikeDestination = EmailDestination | EmailGraphDestination
+const esCorreo = (d: NotifyDestination): d is EmailLikeDestination => d.type === 'email-smtp' || d.type === 'email-graph'
 
 export type ReportWeekday = 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday' | 'sunday'
 /** Cadencia del reporte periódico (issue #102). Su presencia ENCIENDE el latido. */
@@ -151,7 +174,7 @@ export interface NotifyConfig {
   report?: ReportSchedule
 }
 
-const TIPOS: NotifyDestinationType[] = ['slack-webhook', 'webhook', 'email-smtp']
+const TIPOS: NotifyDestinationType[] = ['slack-webhook', 'webhook', 'email-smtp', 'email-graph']
 const EVENTOS: NotifyEvent[] = ['alerts', 'reports', 'cargas-usuario', 'cargas-operador']
 const TLS_MODOS = ['starttls', 'implicit', 'none'] as const
 const WEEKDAYS: ReportWeekday[] = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
@@ -177,6 +200,7 @@ export function parseNotifyConfig(doc: unknown): NotifyConfig {
     seen.add(id)
     const events = parseEvents(o['events'], i)
     if (type === 'email-smtp') return { id, type, events, ...parseEmail(o, id) }
+    if (type === 'email-graph') return { id, type, events, ...parseEmailGraph(o, id) }
     const url = String(o['url'] ?? '').trim()
     if (!/^https?:\/\//.test(url)) throw new Error(`notify: destino #${i} sin url válida (esperado http:// o https://).`)
     return { id, type: type as 'slack-webhook' | 'webhook', url, events }
@@ -197,8 +221,8 @@ export function parseNotifyConfig(doc: unknown): NotifyConfig {
     const suscrito = d.events.includes('cargas-usuario')
     // Un canal COMPARTIDO no es «el usuario»: mandar ahí el aviso personal lo publica al equipo entero.
     if (suscrito && d.type === 'slack-webhook')
-      throw new Error(`notify: el destino '${d.id}' se suscribe a 'cargas-usuario', que va dirigido a UNA persona; un canal Slack compartido no es un destinatario individual (usa email-smtp con ${UPLOADER_TOKEN}, o webhook).`)
-    if (d.type !== 'email-smtp') continue
+      throw new Error(`notify: el destino '${d.id}' se suscribe a 'cargas-usuario', que va dirigido a UNA persona; un canal Slack compartido no es un destinatario individual (usa email-smtp o email-graph con ${UPLOADER_TOKEN}, o webhook).`)
+    if (!esCorreo(d)) continue
     const conToken = d.to.includes(UPLOADER_TOKEN)
     if (suscrito && !conToken)
       throw new Error(`notify: el destino '${d.id}' se suscribe a 'cargas-usuario' pero su to no incluye ${UPLOADER_TOKEN} (el aviso es para quien subió el archivo, y su dirección no se declara en la config).`)
@@ -219,7 +243,7 @@ function parseEvents(raw: unknown, i: number): NotifyEvent[] {
   return lista as NotifyEvent[]
 }
 
-function parseEmail(o: Record<string, unknown>, id: string): { smtp: EmailSmtpDecl; from: string; to: string[]; replyTo?: string; uploaderMaxPerHour?: number } {
+function parseEmail(o: Record<string, unknown>, id: string): { smtp: EmailSmtpDecl } & EmailComun {
   const s = (o['smtp'] ?? {}) as Record<string, unknown>
   const host = String(s['host'] ?? '').trim()
   if (!host) throw new Error(`notify: destino '${id}' sin smtp.host.`)
@@ -234,6 +258,38 @@ function parseEmail(o: Record<string, unknown>, id: string): { smtp: EmailSmtpDe
   const authMethod = s['authMethod'] == null ? 'plain' : String(s['authMethod'])
   if (authMethod !== 'plain' && authMethod !== 'login') throw new Error(`notify: destino '${id}' con smtp.authMethod inválido '${authMethod}' (esperado plain | login).`)
   const caFile = s['caFile'] != null ? String(s['caFile']).trim() : undefined
+  const smtp: EmailSmtpDecl = { host, port, tls: tls as EmailSmtpDecl['tls'], authMethod: authMethod as 'plain' | 'login' }
+  if (caFile) smtp.caFile = caFile
+  if (user) smtp.user = user
+  if (passEnv) smtp.passEnv = passEnv
+  return { smtp, ...parseEmailComun(o, id) }
+}
+
+const GUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+const TENANT = /^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)$/
+
+/**
+ * El destino `email-graph`. Mismas reglas que `email-smtp` para `from`/`to`/`replyTo`/
+ * `uploaderMaxPerHour`, más las de la credencial: el secreto se declara SOLO como `clientSecretFile`
+ * (ruta absoluta); un `clientSecret` con el valor en el YAML rompe el arranque.
+ */
+function parseEmailGraph(o: Record<string, unknown>, id: string): { graph: EmailGraphDecl } & EmailComun {
+  const g = (o['graph'] ?? {}) as Record<string, unknown>
+  if (g['clientSecret'] != null || o['clientSecret'] != null)
+    throw new Error(`notify: destino '${id}' declara clientSecret con el valor; el secreto vive en un archivo montado: usa graph.clientSecretFile con su ruta.`)
+  const tenantId = String(g['tenantId'] ?? '').trim()
+  if (!TENANT.test(tenantId)) throw new Error(`notify: destino '${id}' con graph.tenantId inválido '${tenantId}' (un GUID o un dominio del tenant).`)
+  const clientId = String(g['clientId'] ?? '').trim()
+  if (!GUID.test(clientId)) throw new Error(`notify: destino '${id}' con graph.clientId inválido '${clientId}' (el GUID de la aplicación).`)
+  const clientSecretFile = String(g['clientSecretFile'] ?? '').trim()
+  if (!clientSecretFile.startsWith('/')) throw new Error(`notify: destino '${id}' sin graph.clientSecretFile con una ruta absoluta (el archivo montado con el secreto).`)
+  const comun = parseEmailComun(o, id)
+  // La casilla que envía va en la ruta de Graph: tiene que ser UNA dirección.
+  if (!esDireccionUnica(comun.from)) throw new Error(`notify: destino '${id}' con from inválido '${comun.from}' (la casilla que envía: a@b o Nombre <a@b>).`)
+  return { graph: { tenantId, clientId, clientSecretFile }, ...comun }
+}
+
+function parseEmailComun(o: Record<string, unknown>, id: string): EmailComun {
   const from = String(o['from'] ?? '').trim()
   if (!from) throw new Error(`notify: destino '${id}' sin from.`)
   const to = Array.isArray(o['to']) ? o['to'].map((t) => String(t).trim()).filter(Boolean) : []
@@ -242,11 +298,7 @@ function parseEmail(o: Record<string, unknown>, id: string): { smtp: EmailSmtpDe
   // cruzado en `parseNotifyConfig` — acá solo se admite la forma.
   if (!to.length || to.some((t) => t !== UPLOADER_TOKEN && !t.includes('@')))
     throw new Error(`notify: destino '${id}' con to inválido (lista no vacía de direcciones con '@', o el token ${UPLOADER_TOKEN}).`)
-  const smtp: EmailSmtpDecl = { host, port, tls: tls as EmailSmtpDecl['tls'], authMethod: authMethod as 'plain' | 'login' }
-  if (caFile) smtp.caFile = caFile
-  if (user) smtp.user = user
-  if (passEnv) smtp.passEnv = passEnv
-  const out: { smtp: EmailSmtpDecl; from: string; to: string[]; replyTo?: string; uploaderMaxPerHour?: number } = { smtp, from, to }
+  const out: EmailComun = { from, to }
   if (o['replyTo'] != null) {
     const replyTo = String(o['replyTo']).trim()
     if (!esDireccionUnica(replyTo)) throw new Error(`notify: destino '${id}' con replyTo inválido '${replyTo}' (una sola dirección: a@b o Nombre <a@b>).`)
@@ -344,6 +396,10 @@ const TOPE_AVISOS_USUARIO = crearTopePorHora()
 export interface CreateSinksOpts {
   /** Tope por persona del flujo `$uploader` (tests). Default: el del proceso. */
   tope?: TopePorHora
+  /** Fetch hacia Microsoft Graph del destino `email-graph` (tests). Default: el global, sin redirecciones. */
+  graphFetch?: GraphFetchLike
+  /** Reloj del destino `email-graph` (vencimiento del token, `Date` del MIME). Default: `Date.now`. */
+  now?: () => number
 }
 
 /**
@@ -374,43 +430,22 @@ export function createSinks(cfg: NotifyConfig, fetchImpl?: FetchLike, sendMail?:
         if (!pass) throw new Error(`notify: destino '${d.id}': la variable ${nombre} no está definida.`)
         smtpCfg.auth = { user: d.smtp.user, pass, method: d.smtp.authMethod ?? 'plain' }
       }
-      const conUploader = d.to.includes(UPLOADER_TOKEN)
-      const maxPorHora = d.uploaderMaxPerHour ?? DEFAULT_UPLOADER_MAX_PER_HOUR
-      return {
-        id: d.id,
-        send: async (n) => {
-          let to = resolveTo(d.to, n, d.id)
-          const mail: MailMessage = { from: d.from, to, subject: renderEmailSubject(n), text: renderEmailText(n) }
-          if (d.replyTo) mail.replyTo = d.replyTo
-          let clave: string | null = null
-          if (conUploader) {
-            const quien = (n.data['uploadedBy'] as string).trim()
-            const exito = n.severity === 'ok'
-            // Un éxito es asunto de quien cargó: las copias operativas siguen recibiendo solo las
-            // fallas. Y en el hilo de SU correo el aviso es una respuesta a esa persona: las copias no
-            // entran a un hilo ajeno. Un Message-ID sin forma no se usa: el aviso sale suelto, nunca
-            // con una cabecera fabricada.
-            const enHilo = n.inReplyTo != null && esMessageId(n.inReplyTo)
-            if (exito || enHilo) {
-              to = [quien]
-              mail.to = to
-            }
-            if (enHilo) mail.inReplyTo = n.inReplyTo!
-            // Cupos separados: los éxitos no gastan el de las fallas.
-            const max = exito ? maxPorHora : uploaderFailureMaxPerHour(maxPorHora)
-            clave = `${d.id}\u0000${exito ? 'ok' : 'falla'}\u0000${quien.toLowerCase()}`
-            if (!tope.tomar(clave, max))
-              throw new Error(`destino '${d.id}': tope de ${max} avisos ${exito ? 'de éxito' : 'de falla'} por hora a ${quien} alcanzado; este aviso no se envía.`)
-          }
-          try {
-            await enviar(smtpCfg, mail)
-          } catch (e) {
-            // Lo que no salió no cuenta contra el cupo.
-            if (clave != null) tope.devolver(clave)
-            throw e
-          }
-        },
+      return sinkDeCorreo(d, tope, esMessageId, (mail) => enviar(smtpCfg, mail))
+    }
+    if (d.type === 'email-graph') {
+      // El archivo del secreto se comprueba al CREAR el destino (arranque y recarga): ausente, vacío o
+      // legible por otros tumba el arranque nombrando la ruta — no la madrugada del primer envío.
+      try {
+        leerSecretoDeArchivo(d.graph.clientSecretFile)
+      } catch (e) {
+        throw new Error(`notify: destino '${d.id}': ${e instanceof Error ? e.message : String(e)}`)
       }
+      const graphOpts: GraphMailOpts = {}
+      if (opts.graphFetch) graphOpts.fetch = opts.graphFetch
+      if (opts.now) graphOpts.now = opts.now
+      const cliente = createGraphMailClient({ ...d.graph, from: d.from }, graphOpts)
+      // Sin plegar, un id que no cabe en la línea no entra al hilo: el aviso sale suelto.
+      return sinkDeCorreo(d, tope, esMessageIdSinPlegar, (mail) => cliente.send(mail))
     }
     const body = d.type === 'slack-webhook' ? (n: Notification): string => JSON.stringify({ text: renderSlackText(n) }) : (n: Notification): string => JSON.stringify(n)
     return {
@@ -420,6 +455,52 @@ export function createSinks(cfg: NotifyConfig, fetchImpl?: FetchLike, sendMail?:
       },
     }
   })
+}
+
+/**
+ * El sink de correo, común a `email-smtp` y `email-graph`: arma el `MailMessage` y aplica las reglas
+ * del flujo `$uploader` (el éxito solo a quien cargó, el hilo de SU correo, el tope por persona con
+ * cupos separados de éxito y falla). Solo el transporte (`transportar`) y la compuerta del hilo
+ * (`idEnHilo`: lo que el transporte puede escribir en `In-Reply-To`) cambian por tipo.
+ */
+function sinkDeCorreo(d: EmailLikeDestination, tope: TopePorHora, idEnHilo: (s: string) => boolean, transportar: (mail: MailMessage) => Promise<void>): NotificationSink {
+  const conUploader = d.to.includes(UPLOADER_TOKEN)
+  const maxPorHora = d.uploaderMaxPerHour ?? DEFAULT_UPLOADER_MAX_PER_HOUR
+  return {
+    id: d.id,
+    send: async (n) => {
+      let to = resolveTo(d.to, n, d.id)
+      const mail: MailMessage = { from: d.from, to, subject: renderEmailSubject(n), text: renderEmailText(n) }
+      if (d.replyTo) mail.replyTo = d.replyTo
+      let clave: string | null = null
+      if (conUploader) {
+        const quien = (n.data['uploadedBy'] as string).trim()
+        const exito = n.severity === 'ok'
+        // Un éxito es asunto de quien cargó: las copias operativas siguen recibiendo solo las
+        // fallas. Y en el hilo de SU correo el aviso es una respuesta a esa persona: las copias no
+        // entran a un hilo ajeno. Un Message-ID sin forma no se usa: el aviso sale suelto, nunca
+        // con una cabecera fabricada.
+        const enHilo = n.inReplyTo != null && idEnHilo(n.inReplyTo)
+        if (exito || enHilo) {
+          to = [quien]
+          mail.to = to
+        }
+        if (enHilo) mail.inReplyTo = n.inReplyTo!
+        // Cupos separados: los éxitos no gastan el de las fallas.
+        const max = exito ? maxPorHora : uploaderFailureMaxPerHour(maxPorHora)
+        clave = `${d.id}\u0000${exito ? 'ok' : 'falla'}\u0000${quien.toLowerCase()}`
+        if (!tope.tomar(clave, max))
+          throw new Error(`destino '${d.id}': tope de ${max} avisos ${exito ? 'de éxito' : 'de falla'} por hora a ${quien} alcanzado; este aviso no se envía.`)
+      }
+      try {
+        await transportar(mail)
+      } catch (e) {
+        // Lo que no salió no cuenta contra el cupo.
+        if (clave != null) tope.devolver(clave)
+        throw e
+      }
+    },
+  }
 }
 
 /**
