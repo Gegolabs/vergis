@@ -31,6 +31,8 @@ const MARGEN_TOKEN_MS = 120_000
 const DEFAULT_TIMEOUT_MS = 30_000
 /** Lo que se le exige a cada destinatario en Graph: una dirección desnuda, sin nombre ni espacios. */
 const DESTINATARIO_GRAPH = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+$/
+/** ¿`s` es un destinatario que Graph acepta? La misma regla al arrancar (literales del `to`) y al enviar. */
+export const esDestinatarioGraph = (s: string): boolean => DESTINATARIO_GRAPH.test(s)
 
 export class GraphMailError extends Error {
   constructor(
@@ -184,7 +186,7 @@ export function createGraphMailClient(cfg: GraphMailConfig, opts: GraphMailOpts 
   return {
     send: async (mail) => {
       // El MIME se arma ANTES de pedir token: un mensaje mal formado no toca Graph.
-      if (!mail.to.length || mail.to.some((d) => !DESTINATARIO_GRAPH.test(d)))
+      if (!mail.to.length || mail.to.some((d) => !esDestinatarioGraph(d)))
         throw new GraphMailError('graph[mime]: un destinatario no es una dirección desnuda (a@b).', 'mime')
       let mime: string
       try {

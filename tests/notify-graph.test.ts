@@ -139,6 +139,8 @@ describe('email-graph · la declaración en VERGIS_NOTIFY', () => {
     expect(p(destino({ uploaderMaxPerHour: 0 }))).toThrow(/uploaderMaxPerHour inválido/)
     expect(p(destino({ to: ['$uploader', `${OPS}, otro@cliente.example`] }))).toThrow(/aviso-graph' con to inválido/)
     expect(p(destino({ to: ['$uploader', `${OPS}\nBcc: otro@cliente.example`] }))).toThrow(/to inválido/)
+    // Un literal con nombre falla al ARRANCAR, con la misma regla que el envío (y no en cada aviso).
+    expect(p(destino({ to: ['$uploader', `Ops <${OPS}>`] }))).toThrow(/aviso-graph' con to inválido 'Ops <ops@cliente\.example>' \(cada entrada, una dirección desnuda/)
     // Los ids de la credencial no se citan en el error.
     expect(p(destino({}, { tenantId: 'raro tenant-valor' }))).toThrow(/^(?![\s\S]*raro tenant-valor)/)
     expect(p(destino({}, { clientId: 'cliente-valor-raro' }))).toThrow(/^(?![\s\S]*cliente-valor-raro)/)

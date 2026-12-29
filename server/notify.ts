@@ -26,7 +26,7 @@ import {
 } from '@vergis/capabilities'
 import { erroresHref, lineaDeAviso } from './admin-cargas'
 import { esDireccionUnica, esMessageId, esMessageIdSinPlegar, sendSmtp, type MailMessage, type SmtpConnectConfig } from './smtp'
-import { createGraphMailClient, leerSecretoDeArchivo, type GraphFetchLike, type GraphMailOpts } from './graph-mail'
+import { createGraphMailClient, esDestinatarioGraph, leerSecretoDeArchivo, type GraphFetchLike, type GraphMailOpts } from './graph-mail'
 
 export type NotificationSeverity = 'warning' | 'ok' | 'info'
 export interface NotificationLink {
@@ -284,9 +284,10 @@ function parseEmailGraph(o: Record<string, unknown>, id: string): { graph: Email
   const clientSecretFile = String(g['clientSecretFile'] ?? '').trim()
   if (!clientSecretFile.startsWith('/')) throw new Error(`notify: destino '${id}' sin graph.clientSecretFile con una ruta absoluta (el archivo montado con el secreto).`)
   const comun = parseEmailComun(o, id)
-  // Cada literal del `to` es UNA dirección (el token `$uploader` se resuelve y valida por aviso).
-  const malo = comun.to.find((t) => t !== UPLOADER_TOKEN && !esDireccionUnica(t))
-  if (malo != null) throw new Error(`notify: destino '${id}' con to inválido '${malo}' (cada entrada, una sola dirección).`)
+  // Cada literal del `to` es una dirección DESNUDA, con la misma regla que se aplica al enviar: un
+  // `Nombre <a@b>` falla aquí y no en cada envío (el token `$uploader` se resuelve y valida por aviso).
+  const malo = comun.to.find((t) => t !== UPLOADER_TOKEN && !esDestinatarioGraph(t))
+  if (malo != null) throw new Error(`notify: destino '${id}' con to inválido '${malo}' (cada entrada, una dirección desnuda a@b, sin nombre).`)
   // La casilla que envía va en la ruta de Graph: tiene que ser UNA dirección.
   if (!esDireccionUnica(comun.from)) throw new Error(`notify: destino '${id}' con from inválido '${comun.from}' (la casilla que envía: a@b o Nombre <a@b>).`)
   return { graph: { tenantId, clientId, clientSecretFile }, ...comun }
