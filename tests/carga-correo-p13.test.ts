@@ -618,7 +618,6 @@ describe('m-2 · los responsables por grupo cargan por correo, igual que en pant
     }
   })
 })
-})
 
 describe('M3 · un acto a medias se completa', () => {
   afterEach(() => vi.restoreAllMocks())
