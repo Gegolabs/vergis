@@ -79,6 +79,8 @@ import { shellNav, avatarMenu, THEME_TOGGLE_JS, send, redirect, readForm, requir
 import type { MenuSection } from './menu-config'
 import { NOTAS_SETTINGS, leerNotasSettings, validarRetencion, validarMaxSchedules } from './notas-settings'
 import { cargasBody, revertPlanBody, cargasHref, destinoAviso, type CargasOps, type SlotCargas } from './admin-cargas'
+import { atenderCargaServicio } from './cargar-servicio'
+import type { ServicePrincipal } from './service-identity'
 import { atenderCargar, subir as subirALaPuerta, insumosDeDuplicado, ultimaConContenido, avisoDeDuplicado, type CargarContexto, type ProyeccionTipo } from './cargar'
 // #269·P2 · la puerta vive en `./cargar`; estas funciones se re-exportan desde acá porque son la
 // superficie que ya consumían los tests y el wiring.
@@ -437,6 +439,12 @@ export interface ServiceIdentitiesAdmin {
 export interface AdminHandler {
   /** Atiende la ruta si es /admin*. Devuelve true si la manejó (ya respondió), false si no aplica. */
   tryHandle(req: IncomingMessage, res: ServerResponse): Promise<boolean>
+  /**
+   * `POST /cargar/servicio` (carga por correo, P1): la carga de un canal de escritura a nombre de una
+   * persona. El router la llama solo con un principal en modo `escritura` ya verificado y con el plano
+   * de control; acá se autoriza por `mail.senders` y se recibe. Ausente ⇒ el router responde 503.
+   */
+  cargarServicio?(req: IncomingMessage, res: ServerResponse, principal: ServicePrincipal): Promise<void>
 }
 
 export function createAdmin(deps: AdminDeps): AdminHandler {
@@ -964,7 +972,7 @@ export function createAdmin(deps: AdminDeps): AdminHandler {
     }
   }
 
-  return { tryHandle }
+  return { tryHandle, cargarServicio: (req, res, principal) => atenderCargaServicio(deps, req, res, principal) }
 }
 
 // ─── Ingesta de archivos (gestión de dominio) ────────────────────────────────
@@ -2906,7 +2914,7 @@ async function handleServicioWrite(
         {
           id: f['id'] ?? '',
           patrocinador: (f['patrocinador'] ?? '').trim() || by,
-          modo: f['modo'] || 'lectura',
+          modo: (f['modo'] ?? '').trim() || 'lectura',
           pis: lista(f['pis']),
           superficies: lista(f['superficies']),
           claims: parseClaimLines(f['claims'] ?? ''),
@@ -2926,7 +2934,7 @@ async function handleServicioWrite(
     case 'emitir': {
       const identityId = (f['id'] ?? '').trim()
       const t = await svc.store.issueServiceToken({ identityId, by, instancia: svc.instancia, tarea: f['tarea'], vence: f['vence'] })
-      audit('token-emitir', identityId, { tokenId: t.tokenId, vence: t.vence, ...(f['tarea']?.trim() ? { tarea: f['tarea'].trim() } : {}) })
+      audit('token-emitir', identityId, { tokenId: t.tokenId, vence: t.vence, ...(t.renovacion ? { renovacionId: t.renovacion.renovacionId } : {}), ...(f['tarea']?.trim() ? { tarea: f['tarea'].trim() } : {}) })
       return { msg: `Token ${t.tokenId} emitido para ${identityId}.`, emitido: { ...t, identityId } }
     }
     case 'revocar-token': {
@@ -2969,7 +2977,7 @@ async function servicioPage(
         : '<span class="sub">sin tokens</span>'
       const vigente = !i.revocadaEn && Date.parse(i.vence) > ahora
       return `<tr>
-        <td><code>${escapeHtml(i.id)}</code><div class="sub">${escapeHtml(i.patrocinador)}</div></td>
+        <td><code>${escapeHtml(i.id)}</code>${i.modo === 'escritura' ? ' <span class="tag">escritura</span>' : ''}<div class="sub">${escapeHtml(i.patrocinador)}</div></td>
         <td>${estado(i.vence, i.revocadaEn)}<div class="sub">vence ${escapeHtml(fmtWhen(i.vence))}</div></td>
         <td>${i.pis.length ? i.pis.map((p) => `<code>${escapeHtml(p)}</code>`).join(' ') : '<span class="sub">ninguno</span>'}</td>
         <td>${i.superficies.length ? i.superficies.map((p) => `<code>${escapeHtml(p)}</code>`).join(' ') : '<span class="sub">ninguna</span>'}</td>
@@ -2988,7 +2996,12 @@ async function servicioPage(
   const feedback = o.msg ? `<p class="msg ${o.msg.startsWith('Error') ? 'err' : 'ok'}">${escapeHtml(o.msg)}</p>` : ''
   const emitido = o.emitido
     ? `<div class="msg ok"><p><b>Token de <code>${escapeHtml(o.emitido.identityId)}</code></b> (vence ${escapeHtml(fmtWhen(o.emitido.vence))}). Se muestra <b>esta única vez</b>: cópialo ahora a la bóveda de secretos. El Producto guarda solo su hash; para revocarlo basta su id, <code>${escapeHtml(o.emitido.tokenId)}</code>.</p>
-       <p><input readonly value="${escapeHtml(o.emitido.token)}" style="width:100%;font-family:monospace" onclick="this.select()"></p></div>`
+       <p><input readonly value="${escapeHtml(o.emitido.token)}" style="width:100%;font-family:monospace" onclick="this.select()"></p>${
+         o.emitido.renovacion
+           ? `<p><b>Credencial de renovación</b> (identidad en escritura: el token vence en 24 h como máximo). El canal la presenta en <code>POST /servicio/renovar</code> y recibe un token y una credencial nuevos; cada credencial vale <b>una vez</b>, y repetir una ya usada revoca la cadena entera. Va al archivo del lector, nunca a una consola. Id <code>${escapeHtml(o.emitido.renovacion.renovacionId)}</code>.</p>
+              <p><input readonly value="${escapeHtml(o.emitido.renovacion.credencial)}" style="width:100%;font-family:monospace" onclick="this.select()"></p>`
+           : ''
+       }</div>`
     : ''
   let registro = ''
   if (o.registro) {
@@ -3017,9 +3030,10 @@ async function servicioPage(
      <h2>${eE ? `Redefinir <code>${escapeHtml(eE.id)}</code>` : 'Declarar una identidad'}</h2>
      <form method="post" action="/admin/servicio/identidad" class="grid">${csrfIn}
        <label class="fld"><span>Id * (<code>servicio:&lt;nombre&gt;</code>)</span><input name="id" value="${escapeHtml(eE?.id ?? '')}" placeholder="servicio:agente-a" required ${eE ? 'readonly' : ''}></label>
+       <label class="fld"><span>Modo (no cambia después de declararla)</span><select name="modo" ${eE ? 'disabled' : ''}><option value="lectura"${eE?.modo === 'escritura' ? '' : ' selected'}>lectura · lee PIs y superficies</option><option value="escritura"${eE?.modo === 'escritura' ? ' selected' : ''}>escritura · canal de carga (solo cargar:&lt;slot&gt;)</option></select>${eE ? `<input type="hidden" name="modo" value="${escapeHtml(eE.modo)}">` : ''}</label>
        <label class="fld"><span>Patrocinador (admin que responde por ella; vacío = tú)</span><input type="email" name="patrocinador" value="${escapeHtml(eE?.patrocinador ?? '')}"></label>
        <label class="fld"><span>PIs que abre (códigos separados por coma, o <code>*</code>)</span><input name="pis" value="${escapeHtml(eE?.pis.join(', ') ?? '')}"></label>
-       <label class="fld"><span>Superficies (<code>healthz</code>, <code>novedades</code>, <code>contrato</code>, <code>estatico:&lt;prefijo&gt;</code>)</span><input name="superficies" value="${escapeHtml(eE?.superficies.join(', ') ?? '')}"></label>
+       <label class="fld"><span>Superficies (lectura: <code>healthz</code>, <code>novedades</code>, <code>contrato</code>, <code>estatico:&lt;prefijo&gt;</code> · escritura: <code>cargar:&lt;slot&gt;</code>)</span><input name="superficies" value="${escapeHtml(eE?.superficies.join(', ') ?? '')}"></label>
        <label class="fld"><span>Claims (una línea por claim: <code>clave: valor1, valor2</code>)</span><textarea name="claims" rows="3">${escapeHtml(eE ? claimLines(eE.claims) : '')}</textarea></label>
        <label class="fld"><span>Vence * (máximo 90 días)</span><input type="date" name="vence" value="${escapeHtml(eE ? eE.vence.slice(0, 10) : venceDefault)}" required></label>
        <div class="actions"><button class="add">${eE ? 'Guardar' : 'Declarar'}</button>${eE ? '<a class="cancel" href="/admin/servicio">Cancelar</a>' : ''}</div>

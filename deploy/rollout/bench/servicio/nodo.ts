@@ -18,7 +18,7 @@ import type { GateHeaders } from '@vergis/botler'
 import { SqliteGovernanceStore } from '@vergis/capabilities'
 import { createRequestHandler } from '../../../../server/routes'
 import { createIdentity } from '../../../../server/identity'
-import { ServiceProjection, createServiceAccessLog, createAgentHeaderWatch, cabecerasDeIdentidad } from '../../../../server/service-identity'
+import { ServiceProjection, createServiceAccessLog, createAgentHeaderWatch, cabecerasDeIdentidad, createRenovador } from '../../../../server/service-identity'
 import type { Report } from '../../../../server/discovery'
 
 const RUN = process.argv[2]
@@ -42,6 +42,9 @@ for (const [nombre, extra] of [
   await store.upsertServiceIdentity({ id, patrocinador: ADMIN, vence: enDias(30), ...extra }, ADMIN)
   tokens[nombre] = await store.issueServiceToken({ identityId: id, by: ADMIN, instancia: 'banco', tarea: `banco:${nombre}` })
 }
+// Carga por correo (P1): un canal de escritura con su credencial de renovación.
+await store.upsertServiceIdentity({ id: 'servicio:escritor', patrocinador: ADMIN, modo: 'escritura', superficies: ['cargar:ventas'], vence: enDias(30) }, ADMIN)
+tokens['escritor'] = await store.issueServiceToken({ identityId: 'servicio:escritor', by: ADMIN, instancia: 'banco', tarea: 'banco:escritor' })
 writeFileSync(join(RUN, 'tokens.json'), JSON.stringify(tokens), { mode: 0o600 })
 
 const proj = new ServiceProjection('banco')
@@ -62,6 +65,12 @@ const handler = createRequestHandler({
       res.end('admin')
       return true
     },
+    // Doble de la carga del canal: dice QUIÉN llegó, que es lo que el banco necesita leer.
+    cargarServicio: async (req, res, p) => {
+      req.resume()
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ estado: 'cargado', servicio: p.id, archivos: [] }))
+    },
   }),
   getPiConfig: () => null,
   discover: () => [QW04, QW05],
@@ -70,7 +79,11 @@ const handler = createRequestHandler({
   indexReports: async (all) => all,
   renderIndexPage: async (v) => `<html>INDICE ${v.map((r) => r.code).join(',')}</html>`,
   canOpenPi: async () => true,
-  service: { verify: (a) => proj.verify(a), record: (e) => log.record(e) },
+  service: {
+    verify: (a) => proj.verify(a),
+    record: (e) => log.record(e),
+    renovar: createRenovador({ store, instancia: 'banco', refrescar: async () => void (await proj.refresh(store)), avisarOperador: () => {} }),
+  },
   agentHeaderWatch: (req) => void watch.observe(req),
 })
 

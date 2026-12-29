@@ -69,16 +69,17 @@ export function dupLabel(row: Pick<IntakeUploadRow, 'filename' | 'uploadedAt' | 
  * historial, issue #62). Solo un evento `type:'intake'` de un slot conocido y con sha. El evento trae
  * `origen` desde que existe la carga por correo; uno anterior no lo trae y era de la pantalla, así que
  * se lee como `upload`. Un `retro` nunca se escribe al audit como `intake`: tampoco se acepta de ahí.
- * (`acto_ref`, si el evento lo trae, no tiene todavía columna donde ir.) `null` = la línea no es una carga.
+ * `acto_ref` (el acto de un canal, P1) vuelve a su columna si el evento lo trae. `null` = la línea no es una carga.
  */
 export function filaDeEventoDeCarga(linea: string, slotsConocidos: ReadonlySet<string>): Omit<IntakeUploadRow, 'id'> | null {
-  let e: { type?: string; slot?: string; filename?: string; bytes?: number; by?: string; ok?: boolean; triggered?: boolean; ts?: string; sha256?: string; origen?: string }
+  let e: { type?: string; slot?: string; filename?: string; bytes?: number; by?: string; ok?: boolean; triggered?: boolean; ts?: string; sha256?: string; origen?: string; acto_ref?: string }
   try { e = JSON.parse(linea) as typeof e } catch { return null }
   if (!e || e.type !== 'intake' || !e.slot || !slotsConocidos.has(e.slot) || !e.sha256) return null
   return {
     slotId: e.slot, filename: e.filename ?? '', sha256: e.sha256, bytes: e.bytes ?? 0,
     uploadedBy: e.by ?? '', uploadedAt: e.ts ?? '', ok: e.ok !== false, triggered: e.triggered === true,
     origen: e.origen === 'correo' ? 'correo' : 'upload',
+    ...(typeof e.acto_ref === 'string' && e.acto_ref ? { actoRef: e.acto_ref } : {}),
   }
 }
 
@@ -151,7 +152,7 @@ export function decidirDestino(tipos: IntakeSlot[], filename: string, pagina?: I
 export const nombreEsperado = (s: IntakeSlot): string => s.ficha?.nombre ?? describirPatron(s.accept)
 
 /** «Este nombre no corresponde…» con la regla corta de cada tipo (§4.2, #358), o el caso de la carga 27. */
-async function textoNinguno(deps: AdminDeps, tipos: IntakeSlot[], filename: string): Promise<string> {
+export async function textoNinguno(deps: AdminDeps, tipos: IntakeSlot[], filename: string): Promise<string> {
   const previo = deps.intakeUploads?.findAcceptedUploadByFilename ? await deps.intakeUploads.findAcceptedUploadByFilename(filename).catch(() => null) : null
   const tipoPrevio = previo ? tipos.find((s) => s.id === previo.slotId) ?? (deps.intakeSlots ?? []).find((s) => s.id === previo.slotId) : undefined
   if (tipoPrevio)
@@ -268,19 +269,21 @@ export function metaDelFormulario(fields: Record<string, string>, slot: IntakeSl
  * ninguno), registra cada archivo con su contenido, aterriza, dispara UNA corrida por tipo y acelera
  * el vigilante de cada tipo tocado. Es el mismo cuerpo que `handleIntake` tenía para un solo tipo.
  */
-export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entrante[], fields: Record<string, string>, by: string, origen: Exclude<IntakeOrigen, 'retro'> = 'upload'): Promise<ResultadoRecepcion> {
+export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entrante[], fields: Record<string, string>, by: string, origen: Exclude<IntakeOrigen, 'retro'> = 'upload', actoRef?: string): Promise<ResultadoRecepcion> {
   const intake = deps.intake!
   const shas = lote.map((u) => createHash('sha256').update(u.bytes).digest('hex'))
+  // El acto de un canal (P1): viaja a cada fila y a cada evento de audit, que es de donde se reconstruye.
+  const acto = actoRef ? { acto_ref: actoRef } : {}
   const uploadRow = (i: number, ok: boolean, extra: Partial<Omit<IntakeUploadRow, 'id'>> = {}): Omit<IntakeUploadRow, 'id'> => ({
     slotId: lote[i]!.slot.id, filename: lote[i]!.filename, sha256: shas[i]!, bytes: lote[i]!.bytes.length,
-    uploadedBy: by, uploadedAt: new Date().toISOString(), ok, triggered: false, origen, ...extra,
+    uploadedBy: by, uploadedAt: new Date().toISOString(), ok, triggered: false, origen, ...(actoRef ? { actoRef } : {}), ...extra,
   })
   const registrar = async (row: Omit<IntakeUploadRow, 'id'>): Promise<number | undefined> =>
     deps.intakeUploads ? await deps.intakeUploads.recordUpload(row).catch(() => undefined) : undefined
   const rechazar = async (i: number, error: string, reason?: 'accept'): Promise<ResultadoRecepcion> => {
     const u = lote[i]!
     await registrar(uploadRow(i, false, { error }))
-    deps.audit({ type: 'intake', slot: u.slot.id, domain: u.slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: false, error, origen })
+    deps.audit({ type: 'intake', slot: u.slot.id, domain: u.slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: false, error, origen, ...acto })
     return { ok: false, error, filename: u.filename, slot: u.slot, ...(reason ? { reason } : {}) }
   }
   for (const s of new Set(lote.map((u) => u.slot))) deps.intakeBackfill?.(s)
@@ -328,7 +331,7 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
     const sidecar = (slot.meta?.length ?? 0) > 0 ? buildSidecar(slot.id, m.values, by, uploadedAt, m.verify) : undefined
     await intake.put(slot.target, u.filename, u.bytes, sidecar)
     await registrar(uploadRow(i, true, { uploadedAt, triggered: willTrigger, ...(previa ? { dupOfId: previa.id } : {}) }))
-    deps.audit({ type: 'intake', slot: slot.id, domain: slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: true, triggered: willTrigger, sha256, origen, ...(dupOf ? { dupOf } : {}), ...(tambienCalza[u.filename] ? { tambienCalza: tambienCalza[u.filename] } : {}) })
+    deps.audit({ type: 'intake', slot: slot.id, domain: slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: true, triggered: willTrigger, sha256, origen, ...acto, ...(dupOf ? { dupOf } : {}), ...(tambienCalza[u.filename] ? { tambienCalza: tambienCalza[u.filename] } : {}) })
     const lista = willTrigger ? conDisparo : sinDisparo
     if (!lista.includes(slot)) lista.push(slot)
   }

@@ -21,7 +21,7 @@ import { dirname } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { canonical } from '@vergis/botler'
-import { esBearerDeServicio, parseServiceBearer, hashSecreto, type ServiceIdentity, type ServiceToken } from '@vergis/capabilities'
+import { esBearerDeServicio, parseServiceBearer, hashSecreto, type RenewalResult, type ServiceIdentity, type ServiceMode, type ServiceToken } from '@vergis/capabilities'
 import { constantTimeEqual } from './http-util'
 
 /** El sujeto que resulta de un token válido. Es lo que el router usa para autorizar. */
@@ -30,7 +30,8 @@ export interface ServicePrincipal {
   id: string
   tokenId: string
   tarea?: string
-  modo: 'lectura'
+  /** `lectura` lee (GET/HEAD); `escritura` es un canal de carga: solo `POST /cargar/servicio`. */
+  modo: ServiceMode
   pis: string[]
   superficies: string[]
   claims: Record<string, string[]>
@@ -142,7 +143,7 @@ export class ServiceProjection {
         id: ident.id,
         tokenId: t.tokenId,
         ...(t.tarea ? { tarea: t.tarea } : {}),
-        modo: 'lectura',
+        modo: ident.modo,
         pis: [...ident.pis],
         superficies: [...ident.superficies],
         claims: Object.fromEntries(Object.entries(ident.claims).map(([k, v]) => [k, [...v]])),
@@ -226,6 +227,8 @@ export type ServiceAccessEvent =
       completa: boolean
     }
   | { type: 'rechazo-servicio'; motivo: string; tokenId?: string; id?: string; method: string; path: string; ip: string; cabeceras: string[] }
+  /** Una renovación con credencial (`POST /servicio/renovar`): nunca lleva el secreto, solo los ids. */
+  | { type: 'renovacion-servicio'; id: string; tokenId: string; renovacionUsada: string; renovacionNueva: string; method: string; path: string; ip: string; status: number }
   | { type: 'cabecera-de-agente'; email: string; method: string; path: string; ip: string }
 
 export interface ServiceAccessLog {
@@ -369,6 +372,51 @@ export function ipDe(req: IncomingMessage): string {
   const v = (Array.isArray(xff) ? xff[0] : xff) ?? ''
   const primera = v.split(',')[0]?.trim()
   return primera || req.socket?.remoteAddress || ''
+}
+
+// ─── La renovación con credencial (carga por correo, P1 · J-6) ──────────────────────────────────
+
+/** La única ruta donde vale una credencial de renovación. */
+export const RUTA_RENOVAR = '/servicio/renovar'
+/** La única ruta (con la de arriba) donde pasa un principal en modo `escritura`. Su segmento `servicio`
+ *  está reservado como id de slot (`IDS_RESERVADOS_DE_LA_PUERTA`). La atiende `./cargar-servicio`. */
+export const RUTA_CARGA_SERVICIO = '/cargar/servicio'
+
+/** Lo que el renovador necesita: el store (que hace cumplir la rotación) y dos ganchos del nodo. */
+export interface RenovadorDeps {
+  store: { renewServiceToken(opts: { credencial: string; instancia: string }): Promise<RenewalResult> }
+  instancia: string
+  /** Reproyecta tras emitir: el token nuevo verifica en el request siguiente de este nodo. */
+  refrescar: (reason: string) => Promise<void> | void
+  /** Avisa al operador (reuso de una credencial). Nunca lanza hacia acá. */
+  avisarOperador: (titulo: string, lineas: string[], data: Record<string, unknown>) => void
+}
+
+/**
+ * La renovación del nodo: verifica y rota en el STORE (`renewServiceToken`), reproyecta si emitió, y
+ * ante un reuso avisa al operador — la cadena ya quedó revocada en el store, así que el aviso informa,
+ * no pide. El HTTP lo pone el router.
+ */
+export function createRenovador(deps: RenovadorDeps): (authorization: string) => Promise<RenewalResult> {
+  return async (authorization) => {
+    const r = await deps.store.renewServiceToken({ credencial: authorization, instancia: deps.instancia })
+    if (r.ok) await deps.refrescar(`renovacion:${r.identityId}`)
+    else if (r.motivo === 'reusada') {
+      await deps.refrescar(`reuso:${r.identityId}`)
+      const lineas = [
+        `Se presentó otra vez una credencial de renovación ya usada (${r.renovacionId}) de ${r.identityId}.`,
+        `Se revocaron ${r.tokensRevocados.length} token(s) y ${r.renovacionesRevocadas.length} credencial(es) de su cadena: el canal queda cortado.`,
+        'Dos copias de la credencial andaban sueltas. Para reabrir el canal, emite un token nuevo desde Administración › Identidades de servicio y deja su credencial en el archivo del lector.',
+      ]
+      console.error(`[vergis-rls] identidades de servicio · REUSO de credencial de renovación: ${r.identityId} · ${r.renovacionId} · cadena ${r.cadena} revocada`)
+      try {
+        deps.avisarOperador(`Credencial de renovación reusada: ${r.identityId} revocado`, lineas, { type: 'servicio-renovacion-reusada', identidad: r.identityId, renovacionId: r.renovacionId, cadena: r.cadena, tokensRevocados: r.tokensRevocados, renovacionesRevocadas: r.renovacionesRevocadas })
+      } catch (e) {
+        console.error(`[vergis-rls] aviso de reuso al operador falló: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    return r
+  }
 }
 
 /** Re-exportado para que el router no importe del paquete de capacidades. */

@@ -241,6 +241,24 @@ export interface IntakeSlot {
   contacto?: string
   /** #269·§4.4 · la ficha del tipo de archivo (opcional; parser estricto dentro del bloque). */
   ficha?: IntakeFicha
+  /**
+   * Carga por correo (P3, `work/417`) · quién puede cargar a este tipo POR CORREO. Ausente = el tipo
+   * no se abre al correo, aunque una identidad de servicio tenga su `cargar:<slot>`. Bloque estricto.
+   */
+  mail?: IntakeMail
+}
+
+/**
+ * El bloque `mail:` de un slot, normalizado. En el YAML: `mail: { senders: steward }` o
+ * `mail: { senders: [steward, "casilla@dominio"] }`.
+ *
+ * - `steward` — quien gestiona el dominio del slot, con la MISMA regla de la pantalla `/cargar`
+ *   (admin, steward de todos los dominios o `canManageDomain`), resuelta en el nodo al recibir.
+ * - `casillas` — direcciones declaradas, en minúsculas, que calzan EXACTAS con el remitente.
+ */
+export interface IntakeMail {
+  steward: boolean
+  casillas: string[]
 }
 
 const SLUG_RE = /^[a-z][a-z0-9_]*$/
@@ -250,7 +268,7 @@ const SLUG_RE = /^[a-z][a-z0-9_]*$/
  * tipo de archivo. Un slot con uno de estos ids perdería su página o su subida en silencio; se acusa al
  * parsear, como las rutas reservadas del nodo.
  */
-export const IDS_RESERVADOS_DE_LA_PUERTA: readonly string[] = ['revisar', 'tarjetas']
+export const IDS_RESERVADOS_DE_LA_PUERTA: readonly string[] = ['revisar', 'tarjetas', 'servicio']
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 
 /**
@@ -386,6 +404,44 @@ function parseSlot(s: unknown, i: number, seen: Set<string>, catalogs: Map<strin
   if (o['contrato_desde'] != null) out.contratoDesde = parseContratoDesde(o['contrato_desde'], id)
   if (o['contacto'] != null) out.contacto = parseContacto(o['contacto'], `intake: '${id}'.contacto`)
   if (o['ficha'] !== undefined) out.ficha = parseFicha(o['ficha'], id)
+  if (o['mail'] !== undefined) out.mail = parseMail(o['mail'], id)
+  return out
+}
+
+/** Claves admitidas dentro del bloque `mail` (P3). Nace ESTRICTO, con el patrón de `watch`. */
+const MAIL_KEYS = new Set(['senders'])
+/** La forma de una casilla declarada: una sola dirección, sin espacios ni separadores. */
+const CASILLA_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/
+
+/**
+ * Valida el bloque `mail:` de un slot (carga por correo, P3). Fail-closed en todas sus formas, como
+ * `watch`: una clave desconocida, `senders` vacío o ausente, un valor que no es `steward` ni una casilla
+ * en minúsculas con forma de dirección, o una casilla repetida **lanzan** — el chequeo de arranque lo
+ * acusa y el hot-reload conserva los slots vigentes. Abrir un tipo al correo con una lista mal escrita
+ * sería abrirlo a nadie (o a otro) en silencio.
+ */
+export function parseMail(raw: unknown, slotId: string): IntakeMail {
+  const where = `intake: '${slotId}'.mail`
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${where} debe ser un mapa con 'senders' (steward o una lista de steward y casillas).`)
+  const o = raw as Record<string, unknown>
+  for (const k of Object.keys(o)) if (!MAIL_KEYS.has(k)) throw new Error(`${where}: clave desconocida '${k}' (esperadas: ${[...MAIL_KEYS].join(', ')}).`)
+  const sendersRaw = o['senders']
+  if (sendersRaw == null) throw new Error(`${where}.senders es obligatorio (steward, o una lista de steward y casillas).`)
+  const lista = Array.isArray(sendersRaw) ? sendersRaw : [sendersRaw]
+  if (!lista.length) throw new Error(`${where}.senders está vacío: un tipo abierto al correo para nadie es un error de declaración.`)
+  const out: IntakeMail = { steward: false, casillas: [] }
+  for (const [i, x] of lista.entries()) {
+    if (typeof x !== 'string') throw new Error(`${where}.senders #${i}: se esperaba 'steward' o una casilla (recibido: ${JSON.stringify(x)}).`)
+    if (x === 'steward') {
+      if (out.steward) throw new Error(`${where}.senders: 'steward' está repetido.`)
+      out.steward = true
+      continue
+    }
+    if (x !== x.trim() || x !== x.toLowerCase() || !CASILLA_RE.test(x))
+      throw new Error(`${where}.senders #${i}: '${x}' no es 'steward' ni una casilla en minúsculas con forma de dirección.`)
+    if (out.casillas.includes(x)) throw new Error(`${where}.senders: la casilla '${x}' está repetida.`)
+    out.casillas.push(x)
+  }
   return out
 }
 

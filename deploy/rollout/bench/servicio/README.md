@@ -36,6 +36,9 @@ Un **control** sale 0 si el banco **ve** el defecto que se le inyectó (los caso
 | C12 | Dos `Authorization` (`Basic` + `Bearer vgs_…`, los dos órdenes, token válido o no) a `/healthz`, un PI y `/` | el borde la desvía y el nodo da 401 |
 | C13 | Token válido + `X-Forwarded-Area` / `X-Forwarded-Groups` del cliente | 200, y el nodo **no vio** esas cabeceras |
 | IP | Cliente en `127.0.0.2` que manda `X-Forwarded-For: 6.6.6.6` | el registro anota `127.0.0.2` |
+| W1 | Credencial de renovación (`vgs_<inst>_r<id>_…`) a `POST /servicio/renovar` | el borde la desvía; 200 con token nuevo |
+| W2 | Token de escritura: `POST /cargar/servicio` y otras rutas | 200 en la del canal; 403 en un PI, `/admin`, `/cargar` y `/healthz` |
+| W3 | La credencial ya usada, otra vez | 401, y el token renovado deja de valer |
 
 Lo que el banco del **nodo** mide con más detalle (todas las superficies, C5, C7, C10, el gate A10 con y sin secreto, la capacidad apagada) vive en `tests/servicio-banco.test.ts`, que corre en `npm test`.
 

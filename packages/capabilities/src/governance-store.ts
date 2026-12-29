@@ -41,13 +41,17 @@ import {
   ensureServiceIdentityTables,
   issueServiceToken,
   listServiceIdentities,
+  listServiceRenewals,
   listServiceTokens,
+  renewServiceToken,
   revokeServiceIdentity,
   revokeServiceToken,
   upsertServiceIdentity,
   type IssuedToken,
+  type RenewalResult,
   type ServiceIdentity,
   type ServiceIdentityInput,
+  type ServiceRenewal,
   type ServiceToken,
 } from './service-identity'
 import type { RunRecord, RunStatus } from './ingestion-observability'
@@ -365,6 +369,9 @@ export interface IntakeUploadRow {
   operadorAvisadoAt?: string
   /** #269·§4.2 · instante del ACTO que cerró la carga (el retiro, la re-subida, el deshacer). */
   actoAt?: string
+  /** Carga por correo (P1) · el acto que la trajo: el Message-ID del correo. Las filas de un mismo
+   *  correo lo comparten; `(acto_ref, filename)` es único. Ausente = no vino por un canal con acto. */
+  actoRef?: string
 }
 
 /** Datos del caso de un desenlace con código (#346): escalar, o lista si el job la declaró así. */
@@ -456,6 +463,9 @@ export interface IntakeUploadStore {
   /** #269·§4.1 · la carga aceptada más reciente con ESE nombre exacto, en cualquier slot: el mensaje
    *  de un nombre que ya se recibió y hoy no calza con ningún tipo (la carga 27). */
   findAcceptedUploadByFilename?(filename: string): Promise<IntakeUploadRow | null>
+  /** Carga por correo (P1) · las filas que dejó un acto (aceptadas y rechazadas), en orden de id.
+   *  Vacío = el acto no se procesó. Es la llave de idempotencia del canal. */
+  findUploadsByActo?(actoRef: string): Promise<IntakeUploadRow[]>
   /** Cargas del slot, recientes primero. */
   listUploads(slotId: string, limit: number): Promise<IntakeUploadRow[]>
   /** ¿El indexado retroactivo de `_processed/` del slot ya corrió? */
@@ -963,6 +973,12 @@ const INTAKE_UPLOAD_CODIGO_COLS = ['desenlace_codigo TEXT', 'desenlace_params TE
 // escribiendo sus columnas de siempre; NULL en `desenlace_final` = «no final», que es exactamente lo
 // que hay que decir de todo valor escrito por ella.
 const INTAKE_UPLOAD_ESTADO_COLS = ['desenlace_final INTEGER', 'evaluado_hasta TEXT', 'operador_avisado_at TEXT', 'acto_at TEXT']
+// Carga por correo (P1) · el acto (Message-ID) que trajo la carga. Aditiva y anulable: una versión
+// anterior no la escribe, y su fila queda NULL, fuera del índice único parcial.
+const INTAKE_UPLOAD_ACTO_COLS = ['acto_ref TEXT']
+// Idempotencia del canal: el mismo acto no deja dos filas del mismo archivo. Parcial: las cargas de la
+// pantalla (acto_ref NULL) no participan.
+const INTAKE_UPLOAD_IDX_ACTO = `CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_upload_acto ON intake_upload (acto_ref, filename) WHERE acto_ref IS NOT NULL;`
 /** #269·D1 · la historia de intentos de cada carga. Solo se agregan filas. */
 const INTAKE_INTENTO_DDL = `CREATE TABLE IF NOT EXISTS intake_intento (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1419,6 +1435,8 @@ export class SqliteGovernanceStore implements GovernanceStore {
     ensureColumns(db, 'intake_upload', INTAKE_UPLOAD_DESENLACE_COLS)
     ensureColumns(db, 'intake_upload', INTAKE_UPLOAD_CODIGO_COLS)
     ensureColumns(db, 'intake_upload', INTAKE_UPLOAD_ESTADO_COLS)
+    ensureColumns(db, 'intake_upload', INTAKE_UPLOAD_ACTO_COLS)
+    db.run(INTAKE_UPLOAD_IDX_ACTO)
     db.run(INTAKE_INTENTO_DDL)
     db.run(INTAKE_INTENTO_IDX)
     db.run(INTAKE_UPLOAD_IDX_SHA)
@@ -2173,16 +2191,17 @@ export class SqliteGovernanceStore implements GovernanceStore {
     if (r['evaluado_hasta'] != null) row.evaluadoHasta = String(r['evaluado_hasta'])
     if (r['operador_avisado_at'] != null) row.operadorAvisadoAt = String(r['operador_avisado_at'])
     if (r['acto_at'] != null) row.actoAt = String(r['acto_at'])
+    if (r['acto_ref'] != null) row.actoRef = String(r['acto_ref'])
     return row
   }
 
-  private static readonly INTAKE_COLS = `id, slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of, desenlace, desenlace_motivo, desenlace_run_started_at, desenlace_at, desenlace_codigo, desenlace_params, desenlace_final, evaluado_hasta, operador_avisado_at, acto_at`
+  private static readonly INTAKE_COLS = `id, slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of, desenlace, desenlace_motivo, desenlace_run_started_at, desenlace_at, desenlace_codigo, desenlace_params, desenlace_final, evaluado_hasta, operador_avisado_at, acto_at, acto_ref`
 
   async recordUpload(row: Omit<IntakeUploadRow, 'id'>): Promise<number> {
     if (!INTAKE_ORIGENES.includes(row.origen)) throw new Error(`intake_upload: origen desconocido ${JSON.stringify(row.origen)} (se admiten: ${INTAKE_ORIGENES.join(', ')})`)
     this.db.run(
-      `INSERT INTO intake_upload (slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO intake_upload (slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of, acto_ref)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         row.slotId.trim(),
         row.filename,
@@ -2195,6 +2214,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
         row.triggered ? 1 : 0,
         row.origen,
         row.dupOfId ?? null,
+        row.actoRef ?? null,
       ],
     )
     const stmt = this.db.prepare(`SELECT MAX(id) AS n FROM intake_upload`)
@@ -2219,6 +2239,15 @@ export class SqliteGovernanceStore implements GovernanceStore {
     const r = stmt.getAsObject()
     stmt.free()
     return this.intakeUploadRow(r)
+  }
+
+  async findUploadsByActo(actoRef: string): Promise<IntakeUploadRow[]> {
+    const stmt = this.db.prepare(`SELECT ${SqliteGovernanceStore.INTAKE_COLS} FROM intake_upload WHERE acto_ref = ? ORDER BY id ASC`)
+    stmt.bind([actoRef])
+    const out: IntakeUploadRow[] = []
+    while (stmt.step()) out.push(this.intakeUploadRow(stmt.getAsObject()))
+    stmt.free()
+    return out
   }
 
   async findLatestUploadBySha(slotId: string, sha256: string): Promise<IntakeUploadRow | null> {
@@ -2531,6 +2560,16 @@ export class SqliteGovernanceStore implements GovernanceStore {
     const changed = revokeServiceToken(this.db, tokenId, by)
     if (changed) this.persist()
     return changed
+  }
+  async listServiceRenewals(identityId?: string): Promise<ServiceRenewal[]> {
+    return listServiceRenewals(this.db, identityId)
+  }
+  /** Renovación con credencial (carga por correo, P1). Persiste también el reuso: la revocación de la
+   *  cadena tiene que sobrevivir a un reinicio. */
+  async renewServiceToken(opts: { credencial: string; instancia: string }): Promise<RenewalResult> {
+    const out = renewServiceToken(this.db, opts)
+    if (out.ok || out.motivo === 'reusada') this.persist()
+    return out
   }
 
   async recordPublication(row: PublicationInput): Promise<number> {
