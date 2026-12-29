@@ -7,6 +7,10 @@ implementación del CLI y de las skills, y la historia que las skills heredaron.
 
 ## Sin publicar
 
+## 0.56.0 — 2026-12-29
+
+Sin cambios propios del plugin: sube en lockstep con el Producto.
+
 ## 0.55.2 — 2026-12-22
 
 - **La configuración de una sonda viaja en el texto del programa, no en el entorno (#95).** `smoke` por el

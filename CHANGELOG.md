@@ -63,7 +63,22 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
-### Origen «correo» de primera clase en el registro de cargas (carga por correo, P2)
+## 0.56.0 — 2026-12-29
+
+**La carga de archivos por correo.** Quien puede cargar un tipo de archivo por la pantalla puede mandarlo como adjunto a un buzón de la instalación: un contenedor nuevo y opcional, el lector de buzón, autentica el correo y lo entrega al nodo por una identidad de servicio en modo escritura. La carga queda en la misma historia de `/cargar`, con el canal a la vista, y quien la mandó recibe el acuse y el desenlace en el hilo de su correo. Además, toda carga que termina bien avisa «cargado» a quien la subió, también por la pantalla.
+
+**Qué exige al operador, en una mirada:**
+
+1. **Nada para seguir como estaba.** Sin `mail:` en ningún slot, sin identidades en escritura y sin el contenedor `buzon-cargas`, el nodo es el de antes. Sin migración ni cambio de esquema: `intake_upload` gana la columna `acto_ref` por la vía aditiva.
+2. **Revisar si algún slot se llama `servicio`.** Pasa a ser un id reservado (es la ruta del canal, `/cargar/servicio`): una instancia con un slot así no arranca hasta renombrarlo.
+3. **El aviso de éxito empieza a salir.** Una instancia con un destino de `cargas-usuario` que lleva `$uploader` empieza a mandarle «cargado» a quien subió; las copias operativas siguen recibiendo solo las fallas. El tope por persona es `uploaderMaxPerHour` (por omisión, 20).
+4. **Para abrir el canal de correo:** `mail: true` en cada slot que se abra; una identidad de servicio en escritura con sus `cargar:<slot>`; el servicio de compose `buzon-cargas` con sus dos archivos de secreto (imagen `ghcr.io/gegolabs/vergis-buzon-cargas`, en la misma versión que `vergis`); y `replyTo` con el buzón en el destino de `cargas-usuario`. El detalle está en cada sección de abajo.
+5. **Volver a 0.55.2** no exige restaurar nada: la columna `acto_ref` queda y la versión anterior no la lee. Las filas con origen `correo` se leen como `upload`, y una versión anterior ignora la clave `mail:` del slot. Antes de volver hay que detener `buzon-cargas`, porque su ruta deja de existir (el lector se detiene solo ante el 404).
+6. **La herramienta de anillos** es la de 0.56.0 (`vergis-ops exec rollout tool 0.56.0`), como siempre; no cambió.
+
+**Sin corroborar contra una instancia.**
+
+### Origen «correo» de primera clase en el registro de cargas (carga por correo, P2 · CAP-242, PR #99)
 
 - **`intake_upload.origen` admite `correo`.** El tipo, el insert y el lector lo conservan; antes cualquier valor que no fuera `retro` se leía `upload`. El escritor (`recordUpload`) rechaza con error un origen fuera de `upload`, `correo` y `retro`; el lector sigue leyendo `upload` un valor desconocido que ya esté en la columna. Sin migración ni cambio de esquema: la columna ya era texto libre.
 - **Toda carga que no es `retro` es una carga vivida.** Los filtros que pedían `origen = 'upload'` —cargas no finales del vigilante, nombre ya recibido, conteo de códigos de desenlace, historia de `/cargar`, predicción del landing, cargas en espera, disjunción de patrones y reemplazos del resolvedor— pasan a «no es `retro`», con un solo predicado (`esCargaVivida`). Una carga por correo llega a su desenlace, avisa y aparece en la historia igual que una de la pantalla.
@@ -74,7 +89,7 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 **Medido.** `tests/governance-store.test.ts`, `tests/intake-resolver.test.ts`, `tests/intake-estado-269.test.ts` y `tests/cargar-269-p2.test.ts`, 13 pruebas nuevas: una fila `correo` sobrevive a insert, lectura y reinicio, y el escritor rechaza un origen desconocido; queda `fallida` con el mismo motivo y aviso que una `upload`, o `procesada`; una re-subida por correo cierra la anterior (`reemplazada`) y su nombre cuenta en la disjunción; sale en la historia de `/cargar` con su canal, y en la historia, el landing y las cargas en espera del nodo; el audit la reconstruye `correo`. Control negativo: una fila `retro` sigue sin desenlace, sin aviso y fuera de la historia, el landing, las cargas en espera, los reemplazos y la disjunción. Corridas de control: con el filtro anterior en cada sitio cae la prueba de ese sitio (11 de las 13 cayeron en una corrida de control; de las otras dos, la de control `retro` del resolvedor pasa igual por construcción, y la de supervivencia de `correo` no tuvo corrida de control). **Sin prueba propia:** la ruta de la migración dentro del arranque (`migrarCargasDesdeAuditLog`) solo se cubre a través de `filaDeEventoDeCarga`, y el cableado del arranque que llama a las tres funciones no se ejerce en pruebas.
 
-### El aviso de desenlace: «cargado», en el hilo del correo y con tope (carga por correo, P4)
+### El aviso de desenlace: «cargado», en el hilo del correo y con tope (carga por correo, P4 · CAP-243, PR #100)
 
 - **`procesada` avisa a quien subió** («Tu archivo «x» quedó cargado», severidad `ok`), por el flujo `cargas-usuario`, venga la carga por correo o por la pantalla. **El éxito va solo a quien subió:** las copias operativas del `to` siguen recibiendo solo las fallas, como antes. Las fallas (`fallida`, `sin-informe`) siguen avisando con su motivo; `saltada` sigue sin correo. El «cargado» que infiere el puente histórico (`contrato_desde`) no avisa.
 - **Una dirección de quien subió que no sea una sola dirección desnuda** (con espacios, coma o salto de línea) no se usa como destinatario: no se avisa y el nodo lo deja en su log.
@@ -86,7 +101,7 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 **Medido.** `tests/carga-correo-aviso-desenlace.test.ts` y `tests/smtp.test.ts`: el éxito avisa con su texto y la falla con el suyo; la carga por correo lleva el hilo y la de pantalla no, aunque su fila traiga un acto; sin acto avisa igual, suelta; el puente no avisa y la misma carga declarada `✔` sí; el hilo va solo a quien mandó y el MIME lleva `In-Reply-To`, `References` y `Reply-To`; un `inReplyTo` con CR/LF no entra al correo y no abre sesión con el relay; el tope corta a la misma persona (sin distinguir mayúsculas), no a otra, vuelve pasada la hora y sobrevive a la recarga; 25 éxitos no callan la falla 26; un envío fallido no gasta cupo; el éxito no llega a las copias y la falla sí; un `uploadedBy` con CR/LF o coma no recibe nada. `tests/intake-resolver.test.ts` y `tests/intake-estado-269.test.ts` pasan de «`procesada` no avisa» a «avisa cargado».
 
-### El lector de buzón de la carga por correo (carga por correo, P5)
+### El lector de buzón de la carga por correo (carga por correo, P5 · CAP-244, PR #101)
 
 - **Un contenedor propio, `deploy/buzon-cargas/`, con imagen publicada `ghcr.io/gegolabs/vergis-buzon-cargas`** con los mismos tags que la del nodo. Python con solo la biblioteca estándar, sin dependencias de terceros. El rollout por anillos no lo toca: apunta al conmutador (`caddy:8079`), nunca a un anillo fijo, y no publica puertos.
 - **Lee una sola casilla, solo por Microsoft Graph** (client credentials). Cada ~2 min aplica las compuertas en orden:
@@ -110,7 +125,7 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 **Medido.** `deploy/buzon-cargas/tests/`, en CI y dentro de la imagen, como root y como `nobody`, contra un Graph simulado y un nodo simulado HTTP en 127.0.0.1: cada compuerta con su control negativo (`AuthAs` forjado, `Authentication-Results` duplicada o de otro receptor, casilla fuera de `To`/`Cc`, 200 sin `estado`, redirección no seguida por el nodo ni por Graph, nombre local distinto del central, DTD en una parte XML, `From` múltiple, `Reply-To` distinto que se ignora, `Auto-Submitted`, DMARC en rojo, interno deshabilitado, remitente no declarado en silencio, un `.xlsx` que es otra cosa, macros, `embeddings`, `externalLink`, bomba con tamaño declarado falso, lote con un adjunto malo, correo repetido, archivo repetido, 409 con reintento del mismo acto, 404 que detiene, `move` que falla sin respuesta repetida). El aislamiento del subproceso se mide con su control positivo: el mismo programa lee el archivo 600 sin bajar de usuario y no lo lee con el aislamiento. **Sin medir:** la integración con el nodo real a través de Caddy (necesita P1); las pruebas no corren contra la casilla real; y que Graph conserve `Auto-Submitted` y `X-Auto-Response-Suppress` al enviar un MIME por `sendMail` (la documentación dice que acepta el MIME tal cual; no se ha leído un envío real).
 
-### La escritura de servicio por canal y el bloque `mail:` del slot (carga por correo, P1 + P3)
+### La escritura de servicio por canal y el bloque `mail:` del slot (carga por correo, P1 + P3 · CAP-241, PR #102)
 
 **Qué exige al operador:** nada para seguir como estaba: sin `mail:` en ningún slot y sin identidades en escritura, el nodo es el de antes. **`servicio` pasa a ser un id de slot reservado** (es la ruta del canal, `/cargar/servicio`): una instancia con un slot llamado así no arranca hasta renombrarlo. Para abrir un tipo al correo, declarar `mail: true` en su slot y una identidad en escritura con su `cargar:<slot>`.
 
