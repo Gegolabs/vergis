@@ -120,7 +120,7 @@ export function createGraphMailClient(cfg: GraphMailConfig, opts: GraphMailOpts 
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const casilla = envelopeAddr(cfg.from)
   const urlToken = `${GRAPH_LOGIN_URL}/${encodeURIComponent(cfg.tenantId)}/oauth2/v2.0/token`
-  const urlEnvio = `${GRAPH_API_URL}/users/${encodeURIComponent(casilla).replace('%40', '@')}/sendMail`
+  const urlEnvio = `${GRAPH_API_URL}/users/${encodeURIComponent(casilla).replace(/%40/g, '@')}/sendMail`
   let token: string | null = null
   let vence = 0
 
