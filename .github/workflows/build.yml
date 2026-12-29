@@ -126,8 +126,35 @@ jobs:
       - run: claude plugin validate --strict plugins/mira
       - run: claude plugin validate --strict .
 
+  # El lector de buzón de la carga por correo (`deploy/buzon-cargas/`, plan lab/work/462 P5): un
+  # contenedor propio, en Python y solo con la biblioteca estándar. Se construye SU imagen (amd64, sin
+  # publicar) y las pruebas corren DENTRO de ella, contra un Graph simulado y un nodo simulado en
+  # 127.0.0.1 (`--network none`: ninguna prueba sale a la red). Dos corridas a propósito:
+  #   - como root, que es como corre en producción: ahí se mide de verdad que el subproceso que revisa
+  #     los adjuntos baja a `nobody` y NO puede leer un archivo 600 (con su control positivo);
+  #   - como `nobody`, donde ese caso se salta y se mide en cambio que la revisión sin poder bajar de
+  #     usuario falla cerrada.
+  buzon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: deploy/buzon-cargas
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: vergis-buzon-cargas:ci
+      - name: pruebas en la imagen, como root (como corre en producción)
+        run: docker run --rm --network none -v "$PWD/deploy/buzon-cargas/tests:/srv/tests:ro" vergis-buzon-cargas:ci python -m unittest discover -s tests -t . -v
+      - name: pruebas en la imagen, sin root (la revisión no aislada falla cerrada)
+        run: docker run --rm --network none --user 65534:65534 -v "$PWD/deploy/buzon-cargas/tests:/srv/tests:ro" vergis-buzon-cargas:ci python -m unittest discover -s tests -t . -v
+
   image:
-    needs: [test, shell, plugin]
+    needs: [test, shell, plugin, buzon]
     # SIN `if:` por evento (#334): el Dockerfile consume el lockfile y fija su propio toolchain, así que
     # tiene que medirse EN EL PR y no recién en un `main` roto. En un `pull_request` la imagen se
     # CONSTRUYE (amd64, sin publicar) y los pasos de publicación quedan apagados por evento.
@@ -193,3 +220,31 @@ jobs:
           provenance: ${{ github.event_name == 'pull_request' && 'false' || 'mode=max' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # La imagen del lector de buzón se publica con los MISMOS tags que la del nodo, para que el
+      # operador fije las dos en la misma versión. En un PR ya se construyó y probó en el job `buzon`;
+      # aquí solo se publica (multi-arch), fuera de los PR.
+      - id: meta-buzon
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository }}-buzon-cargas
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ steps.ref.outputs.version == 'true' }}
+            type=raw,value=main,enable={{is_default_branch}}
+            type=sha
+          labels: |
+            org.opencontainers.image.description=Vergis — lector de buzón de la carga por correo (Microsoft Graph). Qué exige al operador: CHANGELOG.md del Producto.
+            org.opencontainers.image.documentation=https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md
+      - if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: deploy/buzon-cargas
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.meta-buzon.outputs.tags }}
+          labels: ${{ steps.meta-buzon.outputs.labels }}
