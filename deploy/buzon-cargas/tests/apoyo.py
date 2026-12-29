@@ -44,7 +44,8 @@ def xlsx(extra: dict | None = None, ct: str = CT_OK, workbook: bool = True) -> b
 
 
 def bomba(bytes_inflados: int) -> bytes:
-    return xlsx({"xl/worksheets/sheet2.xml": b"\0" * bytes_inflados})
+    # Espacios y no NUL: una parte XML con NUL se rechaza por eso antes de medir la razón.
+    return xlsx({"xl/worksheets/sheet2.xml": b" " * bytes_inflados})
 
 
 def falsear_tamano(datos: bytes, entrada: str, nuevo: int) -> bytes:
@@ -186,6 +187,8 @@ class GraphSimulado(_Servidor):
         self.falla_mover = False
         self.por_pagina = 1000
         self.redirigir = False
+        self.falla_get = set()
+        self.next_ajeno = False
         self.borradores = {}
         self.enviados = []
         self.avisos = []
@@ -236,7 +239,8 @@ class GraphSimulado(_Servidor):
             pagina = self.bandeja[desde:desde + self.por_pagina]
             r = {"value": [{"id": g} for g in pagina]}
             if desde + self.por_pagina < len(self.bandeja):
-                r["@odata.nextLink"] = f"{self.graph_url}/users/{self.casilla}/mailFolders/inbox/messages?$skip={desde + self.por_pagina}"
+                base = "http://127.0.0.1:1/v1.0" if self.next_ajeno else self.graph_url
+                r["@odata.nextLink"] = f"{base}/users/{self.casilla}/mailFolders/inbox/messages?$skip={desde + self.por_pagina}"
             return _json(200, r)
         if p == "/sendMail":
             # Lo que el lector envía va en MIME (base64), como Graph lo admite con text/plain.
@@ -256,6 +260,8 @@ class GraphSimulado(_Servidor):
             gid = partes[2]
             resto = partes[3:]
             if not resto and metodo == "GET":
+                if gid in self.falla_get:
+                    return _json(503, {"error": "Graph caído para este correo"})
                 m = self.mensajes.get(gid)
                 if not m:
                     return _json(404, {})

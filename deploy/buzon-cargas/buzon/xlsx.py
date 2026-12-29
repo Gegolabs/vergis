@@ -32,7 +32,8 @@ CT_MACROS = (
 )
 NOMBRES_PROHIBIDOS = ("vbaproject", "embeddings/", "externallink", "activex")
 TROZO = 64 * 1024
-# Partes que se leen como XML: no pueden declarar un DTD ni entidades (XXE, «billion laughs»).
+# Partes que se leen como XML (sin NUL ni UTF-16). Ninguna entrada, XML o no, puede declarar un DTD
+# ni entidades (XXE, «billion laughs»).
 EXT_XML = (".xml", ".rels", ".vml")
 MARCAS_DTD = (b"<!doctype", b"<!entity")
 
@@ -41,13 +42,17 @@ class Invalido(Exception):
     pass
 
 
-def _sin_dtd(trozo: bytes, cola: bytes) -> bytes:
-    """Busca un DTD o una entidad en el trozo, incluido el borde con el trozo anterior. Devuelve la
-    cola para el siguiente."""
+def _revisar_trozo(trozo: bytes, cola: bytes, es_xml: bool) -> bytes:
+    """En TODA entrada: ni DTD ni entidades (incluido el borde con el trozo anterior). En las partes
+    XML, además: ni NUL ni BOM UTF-16 (un XML en UTF-16 escondería `<!DOCTYPE` a una búsqueda en
+    bytes). Devuelve la cola para el trozo siguiente."""
+    if es_xml:
+        if b"\x00" in trozo:
+            raise Invalido("una parte XML trae bytes NUL")
     ventana = (cola + trozo).lower()
     for marca in MARCAS_DTD:
         if marca in ventana:
-            raise Invalido("una parte XML declara un DTD o entidades")
+            raise Invalido("una parte del archivo declara un DTD o entidades")
     return ventana[-16:]
 
 
@@ -81,12 +86,13 @@ def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool,
         if reales > presupuesto:
             raise Invalido("el contenido inflado supera el tope")
         crc = zlib.crc32(trozo)
-        if es_xml:
-            _sin_dtd(trozo, b"")
+        _revisar_trozo(trozo, b"", es_xml)
+        cabeza = trozo[:2]
         if guardar:
             guardado += trozo
     elif info.compress_type == zipfile.ZIP_DEFLATED:
         cola = b""
+        cabeza = b""
         d = zlib.decompressobj(-15)
         reales = 0
         pos = 0
@@ -111,8 +117,10 @@ def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool,
             if reales > TROZO and reales > max_razon * max(consumidos, 1):
                 raise Invalido(f"razón de compresión mayor que {max_razon}")
             crc = zlib.crc32(salida, crc)
-            if es_xml:
-                cola = _sin_dtd(salida, cola)
+            if salida:
+                cola = _revisar_trozo(salida, cola, es_xml)
+                if len(cabeza) < 2:
+                    cabeza += salida[:2 - len(cabeza)]
             if guardar:
                 guardado += salida
                 if len(guardado) > 4 * 1024 * 1024:
@@ -122,6 +130,8 @@ def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool,
             raise Invalido("tamaño comprimido declarado falso")
     else:
         raise Invalido("método de compresión no admitido")
+    if es_xml and cabeza in (b"\xff\xfe", b"\xfe\xff"):
+        raise Invalido("una parte XML viene en UTF-16")
     if reales != info.file_size:
         raise Invalido("tamaño declarado falso")
     if (crc & 0xFFFFFFFF) != info.CRC:
@@ -168,7 +178,7 @@ def revisar_bytes(datos: bytes, max_inflado: int, max_entradas: int, max_razon: 
         if es_ct:
             ct = contenido
     tipos = _tipos_de_contenido(ct)
-    if any(t in CT_MACROS for t in tipos):
+    if any(t in CT_MACROS or b"macroenabled" in t for t in tipos):
         raise Invalido("contiene macros")
     if CT_XLSX not in tipos:
         raise Invalido("no es un .xlsx: [Content_Types].xml no declara una hoja de cálculo")

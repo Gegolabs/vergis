@@ -89,6 +89,27 @@ class Contenido(unittest.TestCase):
         ct_comentario = CT_OK.replace("</Types>", "<!-- application/vnd.ms-office.vbaProject --></Types>")
         revisar(xlsx(ct=ct_comentario))
 
+    def test_dtd_en_una_entrada_que_no_es_xml(self):
+        with self.assertRaisesRegex(x.Invalido, "DTD"):
+            revisar(xlsx({"xl/media/imagen.bin": b'\x89PNG...<!ENTITY a "b">'}))
+
+    def test_xml_con_nul_o_utf16(self):
+        with self.assertRaisesRegex(x.Invalido, "NUL"):
+            revisar(xlsx({"xl/worksheets/sheet2.xml": b"<w>\x00</w>"}))
+        utf16 = '<!DOCTYPE x [<!ENTITY a "b">]><w/>'.encode("utf-16")  # con BOM
+        with self.assertRaisesRegex(x.Invalido, "NUL|UTF-16"):
+            revisar(xlsx({"xl/worksheets/sheet2.xml": utf16}))
+        # Solo el BOM, sin NUL después: lo delata el BOM.
+        with self.assertRaisesRegex(x.Invalido, "UTF-16"):
+            revisar(xlsx({"xl/worksheets/sheet2.xml": b"\xff\xfe<w/>"}))
+        # Control: la misma parte en UTF-8 con BOM UTF-8 se admite.
+        revisar(xlsx({"xl/worksheets/sheet2.xml": "\ufeff<w/>".encode("utf-8")}))
+
+    def test_cualquier_tipo_macroenabled(self):
+        ct = CT_OK.replace("</Types>", '<Override PartName="/xl/x.xml" ContentType="application/vnd.ms-excel.addin.macroEnabled.main+xml"/></Types>')
+        with self.assertRaisesRegex(x.Invalido, "macros"):
+            revisar(xlsx(ct=ct))
+
     def test_demasiadas_entradas(self):
         extra = {f"xl/x{i}.xml": "<a/>" for i in range(20)}
         with self.assertRaisesRegex(x.Invalido, "entradas"):

@@ -50,7 +50,7 @@ class Lector:
             return
         try:
             self.graph.enviar(self.cfg.operador, "[buzón de cargas] " + asunto, texto + FIRMA)
-        except GraphError as e:
+        except Exception as e:  # noqa: BLE001 — un aviso que falla no tumba el ciclo
             log.error("no se pudo avisar al operador: %s", e)
 
     def _responder(self, hilo: dict, para: str, texto: str) -> None:
@@ -60,21 +60,34 @@ class Lector:
         try:
             self.graph.responder(para, hilo.get("asunto") or "tu correo", texto + FIRMA,
                                  hilo.get("message_id") or "", hilo.get("references") or "")
-        except GraphError as e:
+        except Exception as e:  # noqa: BLE001 — una respuesta que falla no tumba el ciclo
             log.error("no se pudo responder: %s", e)
 
-    def disponer(self, gid: str, carpeta: str, para=None, texto=None, hilo=None) -> None:
-        """Mueve el correo a `carpeta` y, solo después, responde (si corresponde)."""
+    def disponer(self, gid: str, carpeta: str, para=None, texto=None, hilo=None, aviso=None) -> None:
+        """Mueve el correo a `carpeta` y, solo después, responde (si corresponde).
+
+        `aviso` = (asunto, texto) para el operador. Sale SOLO cuando el movimiento resultó, y una sola
+        vez por correo: si el `move` falla, queda guardado con la disposición y sale cuando el
+        reintento del movimiento resulte."""
         responde = para is not None and texto is not None
         try:
             self.graph.mover(gid, self.graph.carpeta(carpeta))
-            self.estado.olvidar(gid)
+            movido = True
         except GraphError as e:
             log.error("no se pudo mover %s a %s: %s", gid[:16], carpeta, e)
+            movido = False
+        if movido:
+            self.estado.olvidar(gid)
+        else:
             # Se registra ANTES de responder: el ciclo siguiente solo reintenta el movimiento.
-            self.estado.registrar_disposicion(gid, carpeta, responde)
+            self.estado.registrar_disposicion(gid, carpeta, responde, aviso)
         if responde:
             self._responder(hilo or {}, para, texto)
+        if movido and aviso:
+            self.avisar_operador(*aviso)
+
+    def _cuarentena(self, gid: str, asunto: str, texto: str) -> None:
+        self.disponer(gid, self.cfg.carpeta_cuarentena, aviso=(asunto, texto))
 
     # --- ciclo -----------------------------------------------------------------------------
     def ciclo(self) -> None:
@@ -86,6 +99,8 @@ class Lector:
             log.error("no se pudo listar la bandeja: %s", e)
             return
         for gid in ids:
+            if not self.estado.puede_intentar(gid):
+                continue
             try:
                 self.procesar(gid)
             except NodoDetenido as e:
@@ -93,24 +108,29 @@ class Lector:
                 return
             except GraphError as e:
                 log.error("Graph falló procesando %s: %s", gid[:16], e)
-                if e.status in (None, 401, 429) or (e.status or 0) >= 500:
-                    return
-                self._falla_repetida(gid)
+                if e.status in (401, 429):
+                    return  # del ciclo entero, no del correo
+                self._falla(gid, transitoria=e.status is None or e.status >= 500)
             except Exception:  # noqa: BLE001 — un correo raro no tumba el ciclo ni genera respuesta
                 log.exception("error inesperado procesando %s", gid[:16])
-                self._falla_repetida(gid)
+                self._falla(gid, transitoria=False)
 
-    def _falla_repetida(self, gid: str) -> None:
-        """Tras MAX_FALLAS errores inesperados con el mismo correo, sale a cuarentena: un correo
-        atascado no se reprocesa para siempre."""
-        if self.estado.contar_falla(gid) < MAX_FALLAS:
+    def _falla(self, gid: str, transitoria: bool) -> None:
+        """Cuenta las fallas consecutivas del mismo correo. Tras MAX_FALLAS:
+        - una falla transitoria de Graph (5xx, timeout) aparta el correo con espera creciente, sin
+          cuarentena: una caída de Graph no debe mandar la bandeja entera a cuarentena;
+        - una falla propia (4xx, error inesperado) lo manda a cuarentena.
+        En los dos casos, un correo atascado no tapa la fila."""
+        n = self.estado.contar_falla(gid)
+        if n < MAX_FALLAS:
+            return
+        if transitoria:
+            self.estado.programar_reintento(gid, self.cfg.reintento_base_s, self.cfg.reintento_max_s)
             return
         try:
-            self.disponer(gid, self.cfg.carpeta_cuarentena)
+            self._cuarentena(gid, "correo en cuarentena", f"Motivo: {n} errores al procesarlo (id {gid[:24]})")
         except Exception:  # noqa: BLE001
             log.exception("no se pudo mandar a cuarentena %s", gid[:16])
-            return
-        self.avisar_operador("correo en cuarentena", f"Motivo: {MAX_FALLAS} errores inesperados al procesarlo (id {gid[:24]})")
 
     def detener(self, motivo: str) -> None:
         log.error("lector DETENIDO: %s", motivo)
@@ -124,12 +144,13 @@ class Lector:
     def procesar(self, gid: str) -> None:
         previo = self.estado.disposicion(gid)
         if previo:
-            # Ya se decidió (y quizá se respondió): solo se reintenta el movimiento.
-            nuevo = self.graph.mover(gid, self.graph.carpeta(previo["destino"]))
+            # Ya se decidió (y quizá se respondió): solo se reintenta el movimiento, y el aviso
+            # pendiente sale ahora que el movimiento resultó.
+            self.graph.mover(gid, self.graph.carpeta(previo["destino"]))
             self.estado.olvidar(gid)
-            log.info("movido en reintento: %s → %s (%s)", gid[:16], previo["destino"], nuevo[:16])
-            return
-        if not self.estado.puede_intentar(gid):
+            log.info("movido en reintento: %s → %s", gid[:16], previo["destino"])
+            if previo.get("aviso"):
+                self.avisar_operador(*previo["aviso"])
             return
 
         m = self.graph.mensaje(gid)
@@ -147,27 +168,24 @@ class Lector:
         auth = compuertas.autenticar(cab, self.cfg.interno_habilitado, self.cfg.dominios_internos)
         if isinstance(auth, compuertas.Rechazo):
             log.warning("cuarentena (autenticación): %s", auth.motivo)
-            self.disponer(gid, self.cfg.carpeta_cuarentena)
-            self.avisar_operador("correo en cuarentena", f"Motivo: {auth.motivo}\n{resumen}")
+            self._cuarentena(gid, "correo en cuarentena", f"Motivo: {auth.motivo}\n{resumen}")
             return
         mid = str(m.get("internetMessageId") or "").strip()
         # La forma que el nodo exige para `message_id` (P1): entre ángulos, sin espacios.
         if not re.fullmatch(r"<[^<>\s]{3,996}>", mid):
-            self.disponer(gid, self.cfg.carpeta_cuarentena)
-            self.avisar_operador("correo en cuarentena", f"Motivo: Message-ID ausente o inválido\n{resumen}")
+            self._cuarentena(gid, "correo en cuarentena", f"Motivo: Message-ID ausente o inválido\n{resumen}")
             return
         de = auth.direccion
 
         # La casilla tiene que figurar en To o Cc: corta el replay de un correo legítimo firmado por
         # DKIM que alguien reenvía a la casilla con otro sobre.
         if not compuertas.casilla_destinataria(cab, self.cfg.casilla):
-            self.disponer(gid, self.cfg.carpeta_cuarentena)
-            self.avisar_operador("correo en cuarentena", f"Motivo: la casilla no figura en To ni Cc\nDe: {de}\n{resumen}")
+            self._cuarentena(gid, "correo en cuarentena", f"Motivo: la casilla no figura en To ni Cc\nDe: {de}\n{resumen}")
             return
         hilo = {
             "message_id": mid,
             "asunto": str(m.get("subject") or ""),
-            "references": " ".join(compuertas.valores(cab, "references"))[:4000],
+            "references": " ".join(compuertas.valores(cab, "references"))[:8000],
         }
 
         # 4 · adjuntos: el lote es el correo
@@ -182,8 +200,7 @@ class Lector:
             if self.estado.es_declarado_conocido(de):
                 self.disponer(gid, self.cfg.carpeta_cuarentena, de, texto, hilo)
             else:
-                self.disponer(gid, self.cfg.carpeta_cuarentena)
-                self.avisar_operador("adjuntos rechazados (sin respuesta)", f"De: {de}\n{resumen}\n{texto}")
+                self._cuarentena(gid, "adjuntos rechazados (sin respuesta)", f"De: {de}\n{resumen}\n{texto}")
             return
 
         # 5 · entrega al nodo
@@ -199,26 +216,30 @@ class Lector:
 
         if res.declarado:
             self.estado.conocer_declarado(de)
+        elif res.tipo == "no-declarado":
+            self.estado.olvidar_declarado(de)
         nombres = "\n".join(f"- {_corto(n, 120)}" for n, _ in planillas)
-        if res.tipo == "cargado":
-            texto = f"Recibimos {len(planillas)} planilla(s):\n{nombres}\nSe están cargando; el resultado te llegará en otro correo."
-            if self.cfg.url_cargar:
-                texto += f"\nPuedes seguirla en {self.cfg.url_cargar}"
-            self.disponer(gid, self.cfg.carpeta_procesados, de, texto, hilo)
-        elif res.tipo == "ya-procesado":
+        if res.tipo == "ya-procesado":
             self.disponer(gid, self.cfg.carpeta_procesados)
-        elif res.tipo == "ya-estaba":
-            self.disponer(gid, self.cfg.carpeta_procesados, de,
-                          "No volvimos a cargar tu correo:\n" + (res.mensaje or "ese archivo ya estaba cargado."), hilo)
-        elif res.tipo == "rechazo" and res.declarado:
-            self.disponer(gid, self.cfg.carpeta_procesados, de, "No cargamos ningún archivo de tu correo:\n" + res.mensaje, hilo)
+        elif res.tipo in ("cargado", "ya-estaba", "rechazo") and res.declarado:
+            if res.tipo == "cargado":
+                texto = f"Recibimos {len(planillas)} planilla(s):\n{nombres}\nSe están cargando; el resultado te llegará en otro correo."
+                if self.cfg.url_cargar:
+                    texto += f"\nPuedes seguirla en {self.cfg.url_cargar}"
+            elif res.tipo == "ya-estaba":
+                texto = "No volvimos a cargar tu correo:\n" + (res.mensaje or "ese archivo ya estaba cargado.")
+            else:
+                texto = "No cargamos ningún archivo de tu correo:\n" + res.mensaje
+            self.disponer(gid, self.cfg.carpeta_procesados, de, texto, hilo)
+        elif res.tipo in ("cargado", "ya-estaba"):
+            # El nodo cargó sin decir que la persona es declarada: no se le contesta (J-4).
+            self.disponer(gid, self.cfg.carpeta_procesados,
+                          aviso=("carga sin remitente declarado (sin respuesta)", f"De: {de}\n{resumen}\nEstado: {res.tipo}"))
         elif res.tipo in ("rechazo", "no-declarado"):
             # J-4: remitente no declarado ⇒ silencio y aviso al operador.
-            self.disponer(gid, self.cfg.carpeta_cuarentena)
-            self.avisar_operador("remitente no declarado (sin respuesta)", f"De: {de}\n{resumen}\nNodo: {_corto(res.mensaje)}")
+            self._cuarentena(gid, "remitente no declarado (sin respuesta)", f"De: {de}\n{resumen}\nNodo: {_corto(res.mensaje)}")
         else:
-            self.disponer(gid, self.cfg.carpeta_cuarentena)
-            self.avisar_operador("respuesta inesperada del nodo", f"De: {de}\n{resumen}\n{_corto(res.mensaje)}")
+            self._cuarentena(gid, "respuesta inesperada del nodo", f"De: {de}\n{resumen}\n{_corto(res.mensaje)}")
 
     def _adjuntos(self, gid: str):
         planillas, rechazos = [], []

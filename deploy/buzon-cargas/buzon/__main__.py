@@ -14,7 +14,8 @@ from .graph import Graph
 from .lector import Lector
 from .nodo import Nodo, leer_archivo_secreto
 
-LATIDO = "/tmp/buzon-latido"
+# En el directorio de estado (700, del lector), no en /tmp: nadie más puede plantar ahí un enlace.
+LATIDO = os.path.join(os.environ.get("BUZON_ESTADO_DIR", "/var/lib/buzon-cargas"), "latido")
 
 
 def _verificar_secreto(ruta: str, nombre: str) -> None:
@@ -71,7 +72,12 @@ def correr() -> int:
                 avisado = True
         else:
             lector.ciclo()
-        _latir("detenido" if estado.detenido else str(int(time.time())))
+        try:
+            _latir("detenido" if estado.detenido else str(int(time.time())))
+        except OSError as e:
+            # Sin latido, el healthcheck marca el contenedor enfermo: eso es la señal, no un motivo
+            # para tumbar el lector.
+            log.error("no se pudo escribir el latido: %s", e)
         for _ in range(cfg.intervalo_s):
             if parar["si"]:
                 break

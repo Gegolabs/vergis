@@ -17,14 +17,14 @@ Contrato con el nodo (P1, `server/cargar-servicio.ts`, PR #102):
   `authentication_results` y `authas`. Toda respuesta de la ruta es JSON con `estado`, `archivos[]`,
   `acto_ref`, `remitente_declarado` y `mensaje` (el texto para la persona):
     - 200 `cargado` | `ya-estaba` | `ya-procesado`; un 200 sin `estado` conocido es un error propio;
-    - 400 `cabecera-invalida` (sin `remitente_declarado`) ⇒ defecto del lector: cuarentena,
+    - 400 `cabecera-invalida`, `cuerpo-invalido` o `sin-adjuntos` ⇒ defecto del lector: cuarentena,
       operador y silencio. Los demás 400 traen `remitente_declarado: true` ⇒ rechazo que se contesta;
     - 403 `remitente-no-declarado` (`remitente_declarado: false`) ⇒ silencio (J-4);
     - 403 `no-autorizado` (`remitente_declarado: true`, `mensaje`) ⇒ rechazo que se contesta;
     - 403 que no es el JSON de la ruta (HTML de otra capa) ⇒ falla: el lector se detiene;
     - 413 ⇒ el cuerpo pasa de 60 MB;
-    - 409 `standby` | `acto-en-curso`, 503 `carga-deshabilitada`, 502/504, 3xx o corte ⇒ reintentar el
-      mismo acto más tarde. Un 3xx jamás se sigue: reenviaría el token;
+    - 409 `standby` | `acto-en-curso`, todo 5xx (503 `carga-deshabilitada` | `registro-no-disponible`),
+      3xx o corte ⇒ reintentar el mismo acto más tarde. Un 3xx jamás se sigue: reenviaría el token;
     - 401 (texto plano del despachador de tokens) ⇒ renovar una vez y repetir, sin parsearlo;
     - 404 ⇒ el nodo volvió a una versión sin la ruta: el lector se detiene.
 """
@@ -106,8 +106,9 @@ def interpretar(status: int, cuerpo: bytes) -> Resultado:
     """Traduce la respuesta de `POST /cargar/servicio` a lo que el lector hace. Levanta
     NodoTransitorio / NodoDetenido en los casos que no producen un desenlace del correo.
     El 401 (texto plano del despachador de tokens) no llega aquí: lo maneja `Nodo.cargar`."""
-    if status in (409, 502, 503, 504) or 300 <= status < 400:
-        # 409 `standby` | `acto-en-curso`; 503 `carga-deshabilitada`; 3xx jamás se sigue.
+    if status == 409 or status >= 500 or 300 <= status < 400:
+        # 409 `standby` | `acto-en-curso`; todo 5xx (503 `carga-deshabilitada` |
+        # `registro-no-disponible`, 500 de un nodo que tropezó); 3xx jamás se sigue.
         raise NodoTransitorio(f"nodo {status}")
     if status == 404:
         raise NodoDetenido("POST /cargar/servicio → 404: el nodo no tiene la ruta")
@@ -131,9 +132,9 @@ def interpretar(status: int, cuerpo: bytes) -> Resultado:
             return Resultado("error-propio", f"200 con un estado desconocido: {estado[:40]}")
         # «ya-procesado» nunca enseña que alguien es declarado: puede repetir un acto ajeno.
         return Resultado(estado, mensaje, declarado and estado != "ya-procesado", archivos)
-    if error == "cabecera-invalida":
+    if error in ("cabecera-invalida", "cuerpo-invalido", "sin-adjuntos"):
         # El defecto es del lector, no de la persona: silencio, cuarentena y operador.
-        return Resultado("error-propio", f"el nodo rechazó las cabeceras: {str(d.get('detalle') or '')[:300]}")
+        return Resultado("error-propio", f"el nodo rechazó la petición ({error}): {str(d.get('detalle') or '')[:300]}")
     if status == 403 and (error == "remitente-no-declarado" or d.get("motivo") == "remitente-no-declarado"):
         return Resultado("no-declarado", "", False)
     if status in (400, 403, 413):
@@ -177,7 +178,7 @@ class Nodo:
         escribe atómicamente en su archivo 600 antes de usar el token."""
         cred = self._leer_renovacion()
         status, cuerpo = self._post("/servicio/renovar", {"Authorization": f"Bearer {cred}", "Content-Length": "0"}, b"")
-        if status in (409, 502, 503, 504) or 300 <= status < 400:
+        if status == 409 or status >= 500 or 300 <= status < 400:
             raise NodoTransitorio(f"renovación {status}")
         if status != 200:
             motivo = ""

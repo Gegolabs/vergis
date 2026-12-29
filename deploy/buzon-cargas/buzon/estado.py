@@ -56,8 +56,9 @@ class Estado:
     def disposicion(self, graph_id: str):
         return self.datos["mensajes"].get(graph_id)
 
-    def registrar_disposicion(self, graph_id: str, destino: str, respondido: bool) -> None:
-        self.datos["mensajes"][graph_id] = {"destino": destino, "respondido": respondido, "desde": self.reloj()}
+    def registrar_disposicion(self, graph_id: str, destino: str, respondido: bool, aviso=None) -> None:
+        self.datos["mensajes"][graph_id] = {"destino": destino, "respondido": respondido, "desde": self.reloj(),
+                                            "aviso": list(aviso) if aviso else None}
         self.guardar()
 
     def olvidar(self, graph_id: str) -> None:
@@ -106,6 +107,10 @@ class Estado:
         conocidos = self.datos["declarados"]
         if direccion not in conocidos:
             conocidos[direccion] = self.reloj()
+            self.guardar()
+
+    def olvidar_declarado(self, direccion: str) -> None:
+        if self.datos["declarados"].pop(direccion, None) is not None:
             self.guardar()
 
     def es_declarado_conocido(self, direccion: str) -> bool:

@@ -34,19 +34,39 @@ class GraphError(Exception):
         self.status = status
 
 
+# Un Message-ID que se puede escribir tal cual en una cabecera: ASCII imprimible, `<izq@der>`.
+_MSGID = re.compile(r"<[\x21-\x3b\x3d\x3f-\x7e]+@[\x21-\x3b\x3d\x3f-\x7e]+>")
+MAX_HILO = 900
+# Sin plegar: un id largo plegado sale como `=?utf-8?q?…?=` y el cliente de correo pierde el hilo.
+_POLITICA = SMTP.clone(max_line_length=0)
+
+
+def hilo(in_reply_to: str, references: str) -> tuple:
+    """(In-Reply-To, References) listos para escribir, o ("", "") si el id no sirve o no cabe: en ese
+    caso el mensaje sale sin hilo. `References` se acota descartando ids ENTEROS desde la izquierda
+    (los más viejos), nunca cortando uno a la mitad."""
+    irt = (in_reply_to or "").strip()
+    if not _MSGID.fullmatch(irt) or len(irt) > MAX_HILO:
+        return "", ""
+    ids = [i for i in _MSGID.findall(references or "") if i != irt] + [irt]
+    while len(" ".join(ids)) > MAX_HILO:
+        ids.pop(0)
+    return irt, " ".join(ids)
+
+
 def mime(remitente: str, para: str, asunto: str, texto: str, in_reply_to: str = "", references: str = "") -> bytes:
-    """Un correo de texto con las marcas de mensaje automático. Los valores con controles se limpian:
-    una cabecera jamás se arma con un salto de línea venido del correo entrante."""
-    m = EmailMessage(policy=SMTP)
+    """Un correo de texto con las marcas de mensaje automático. El asunto se normaliza (sin saltos
+    ni controles): una cabecera jamás se arma con un salto de línea venido del correo entrante."""
+    m = EmailMessage(policy=_POLITICA)
     m["From"] = remitente
     m["To"] = para
-    m["Subject"] = _CTL.sub(" ", asunto)[:250]
-    m["Auto-Submitted"] = "auto-replied" if in_reply_to else "auto-generated"
+    m["Subject"] = " ".join(_CTL.sub(" ", asunto).split())[:200]
+    irt, refs = hilo(in_reply_to, references)
+    m["Auto-Submitted"] = "auto-replied" if irt else "auto-generated"
     m["X-Auto-Response-Suppress"] = "All"
-    if in_reply_to:
-        m["In-Reply-To"] = _CTL.sub("", in_reply_to)[:998]
-        refs = " ".join(_CTL.sub(" ", references).split() + [_CTL.sub("", in_reply_to)])
-        m["References"] = refs[-1900:].lstrip()
+    if irt:
+        m["In-Reply-To"] = irt
+        m["References"] = refs
     m.set_content(texto)
     return m.as_bytes()
 

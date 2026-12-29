@@ -412,6 +412,93 @@ class ParcheDelJuicio(Base):
         self.assertEqual(self.movidos()[0][2], self.carpeta_de("cuarentena"))
 
 
+class SegundaRonda(Base):
+    def test_5xx_del_nodo_es_reintento_y_no_cuarentena(self):
+        self.n.respuestas.append((500, {"estado": "rechazado"}))
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertEqual(self.g.eventos, [])
+        self.assertIn("m1", self.g.bandeja)
+        self.reloj.t += 121
+        self.lector.ciclo()
+        self.assertEqual(len(self.n.cargas), 2)
+        self.assertEqual([e[0] for e in self.g.eventos], ["mover", "responder"])
+
+    def test_registro_no_disponible_reintenta(self):
+        self.n.respuestas.append((503, {"estado": "rechazado", "error": "registro-no-disponible"}))
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertEqual(self.g.eventos, [])
+
+    def test_cuerpo_invalido_y_sin_adjuntos_son_silencio(self):
+        for i, error in enumerate(("cuerpo-invalido", "sin-adjuntos")):
+            self.n.respuestas.append((400, {"estado": "rechazado", "error": error, "remitente_declarado": True}))
+            imid = f"<c{i}@ejemplo.cl>"
+            self.g.agregar(f"c{i}", cabeceras(Message_ID=imid), [planilla()], imid=imid)
+        self.lector.ciclo()
+        self.assertEqual(self.respuestas(), [])
+        self.assertEqual([e[2] for e in self.movidos()], [self.carpeta_de("cuarentena")] * 2)
+
+    def test_cargado_sin_declarado_no_se_contesta(self):
+        self.n.respuestas.append((200, {"estado": "cargado"}))
+        self.n.respuestas.append((200, {"estado": "ya-estaba", "mensaje": "ya estaba"}))
+        for i in range(2):
+            imid = f"<d{i}@ejemplo.cl>"
+            self.g.agregar(f"d{i}", cabeceras(Message_ID=imid), [planilla()], imid=imid)
+        self.lector.ciclo()
+        self.assertEqual(self.respuestas(), [])
+        self.assertEqual(len(self.avisos()), 2)
+
+    def test_no_declarado_borra_de_declarados(self):
+        self.estado.conocer_declarado(DE)
+        self.n.respuestas.append((403, {"estado": "rechazado", "error": "remitente-no-declarado",
+                                        "motivo": "remitente-no-declarado", "remitente_declarado": False}))
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertFalse(self.estado.es_declarado_conocido(DE))
+        self.assertFalse(Estado(self.cfg.estado_archivo).es_declarado_conocido(DE))
+
+    def test_aviso_de_cuarentena_solo_tras_mover_y_una_vez(self):
+        self.g.falla_mover = True
+        self.g.agregar("m1", cabeceras(Authentication_Results=ar("dmarc=fail header.from=ejemplo.cl")), [planilla()])
+        self.lector.ciclo()
+        self.lector.ciclo()
+        self.assertEqual(self.avisos(), [])  # el move no resultó: todavía no se avisa
+        self.g.falla_mover = False
+        self.lector.ciclo()
+        self.assertEqual(len(self.avisos()), 1)
+        self.lector.ciclo()
+        self.assertEqual(len(self.avisos()), 1)
+
+    def test_respuesta_que_revienta_no_tumba_el_ciclo(self):
+        def revienta(*a, **kw):
+            raise RuntimeError("Graph devolvió algo raro")
+
+        self.lector.graph.responder = revienta
+        self.lector.graph.enviar = revienta
+        for i in range(2):
+            imid = f"<r{i}@ejemplo.cl>"
+            self.g.agregar(f"r{i}", cabeceras(Message_ID=imid), [planilla()], imid=imid)
+        self.lector.ciclo()
+        self.assertEqual(len(self.n.cargas), 2)
+        self.assertEqual(len(self.movidos()), 2)
+
+    def test_correo_con_graph_caido_no_tapa_la_fila(self):
+        self.g.agregar("malo", cabeceras(Message_ID="<malo@ejemplo.cl>"), [planilla()], imid="<malo@ejemplo.cl>")
+        self.g.falla_get.add("malo")
+        for _ in range(5):
+            self.lector.ciclo()
+        # Tras cinco fallas transitorias se aparta (sin cuarentena: puede ser una caída de Graph)...
+        self.assertFalse(self.estado.puede_intentar("malo"))
+        self.assertEqual(self.movidos(), [])
+        # ...y los correos nuevos pasan.
+        self.g.agregar("bueno", cabeceras(), [planilla()])
+        antes = sum(1 for r in self.g.rutas if r[1].split("?")[0].endswith("/messages/malo"))
+        self.lector.ciclo()
+        self.assertEqual(len(self.n.cargas), 1)
+        self.assertEqual(sum(1 for r in self.g.rutas if r[1].split("?")[0].endswith("/messages/malo")), antes)
+
+
 class Topes(Base):
     def test_tope_de_respuestas_por_remitente(self):
         self.cfg.tope_respuestas_hora = 2
