@@ -245,7 +245,7 @@ describe('intake-resolver · criterio 3 · procesada solo por declaración (#269
     expect(fila?.desenlaceRunStartedAt).toBeUndefined() // ninguna corrida la declaró
   })
 
-  it('`✔ procesado` declarado por el job también resuelve procesada y tampoco avisa', async () => {
+  it('`✔ procesado` declarado por el job también resuelve procesada y avisa «cargado» (work/417 §2 A)', async () => {
     const a = await armar()
     const id = await subir(a, 'saldos.xlsx', 30)
     const started = new Date(T0 - 25 * 60_000).toISOString()
@@ -257,7 +257,8 @@ describe('intake-resolver · criterio 3 · procesada solo por declaración (#269
     await a.loop.tick()
 
     expect((await filaDe(a, id))?.desenlace).toBe('procesada')
-    expect(a.avisos).toHaveLength(0)
+    expect(a.avisos).toHaveLength(1)
+    expect(a.avisos[0]).toMatchObject({ severity: 'ok', title: 'Tu archivo «saldos.xlsx» quedó cargado' })
   })
 })
 
@@ -350,7 +351,8 @@ describe('intake-resolver · la edad no es un estado, y correlación', () => {
     await a.loop.tick()
 
     expect((await filaDe(a, id))?.desenlace).toBe('procesada')
-    expect(a.avisos).toHaveLength(0)
+    // Un solo aviso, el del desenlace que quedó: la falla desplazada nunca se persistió ni se avisó.
+    expect(a.avisos.map((n) => n.title)).toEqual(['Tu archivo «saldos.xlsx» quedó cargado'])
   })
 
   it('`⚠ saltado` se persiste con su motivo y NO genera correo (anti-ruido del diseño §6.2)', async () => {

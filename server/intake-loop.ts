@@ -77,7 +77,8 @@ import { nombresAmbiguos, firmaDePatrones, patronesQueSePisan, slotProcessedDir 
 import { nombreSinSello, selloDelNombre } from '../packages/capabilities/src/intake-observability'
 import { esCargaVivida, type CargaEstadoInput, type IntakeIntentoInput } from '../packages/capabilities/src/governance-store'
 import { diagnosticoDeFalla, type SlotVigilancia } from './admin-cargas'
-import { composeCargaOperadorNotice, composeCargaUserNotice, composeIntakeAlert, composeIntakeRecovery, type CargaOperadorContext, type IntakeAlertContext, type Notification } from './notify'
+import { composeCargaOperadorNotice, composeCargaUserNotice, composeIntakeAlert, composeIntakeRecovery, esDestinatarioValido, type CargaOperadorContext, type IntakeAlertContext, type Notification } from './notify'
+import { esMessageId } from './smtp'
 
 export interface IntakeLoopConfig {
   /** URL pública ya normalizada sin slash final: base de los enlaces profundos del aviso. */
@@ -645,20 +646,24 @@ export function createIntakeLoop(deps: IntakeLoopDeps, cfg: IntakeLoopConfig): I
     return out
   }
 
-  /** Aviso a quien subió (§6.2). Solo al ENTRAR a `fallida` o `sin-informe` (anti-ruido del diseño):
-   *  `procesada` y `saltada` no notifican, y un estado que se repite no vuelve a avisar. */
-  async function avisarUploader(slot: IntakeSlot, carga: IntakeUploadRow, r: EstadoResuelto): Promise<void> {
+  /** Aviso a quien subió (§6.2). Solo al ENTRAR a `procesada`, `fallida` o `sin-informe`: `saltada`
+   *  no notifica, y un estado que se repite no vuelve a avisar. `procesada` avisa «cargado» (carga por
+   *  correo, work/417 §2 A) salvo por el puente histórico: ese «cargado» es una inferencia sobre una
+   *  carga anterior al contrato, no el acto que esa persona está esperando. Una carga por correo
+   *  recibe el aviso en el hilo de su correo (`inReplyTo`, del Message-ID de su `acto_ref`). */
+  async function avisarUploader(slot: IntakeSlot, carga: CargaConActo, r: EstadoResuelto): Promise<void> {
     if (!deps.notifyUploader || r.estado == null || !DESENLACES_QUE_AVISAN.includes(r.estado)) return
+    if (r.estado === 'procesada' && r.via === 'puente') return
     const quien = (carga.uploadedBy ?? '').trim()
     // Sin dirección válida no se envía y se DICE: el desenlace ya quedó persistido y consultable en la
     // consola, así que la información no se pierde — solo no sale por correo.
-    if (!quien.includes('@')) {
-      deps.log(`intake-loop: carga ${carga.id} de '${slot.id}' resuelta '${r.estado}' sin aviso — uploadedBy '${quien}' no es una dirección`)
+    if (!esDestinatarioValido(quien)) {
+      deps.log(`intake-loop: carga ${carga.id} de '${slot.id}' resuelta '${r.estado}' sin aviso — uploadedBy ${JSON.stringify(quien)} no es una dirección`)
       return
     }
     const ctx: Parameters<typeof composeCargaUserNotice>[0] = {
       filename: carga.filename,
-      desenlace: r.estado as Exclude<CargaDesenlace, 'procesada'>,
+      desenlace: r.estado,
       uploadedBy: quien,
       uploadedAt: carga.uploadedAt,
       uploadId: carga.id,
@@ -666,6 +671,11 @@ export function createIntakeLoop(deps: IntakeLoopDeps, cfg: IntakeLoopConfig): I
     }
     if (r.motivo != null) ctx.motivo = r.motivo
     if (r.titular != null) ctx.titular = r.titular
+    if (carga.origen === 'correo') {
+      const mid = messageIdDeActo(carga.actoRef)
+      if (mid) ctx.inReplyTo = mid
+      else deps.log(`intake-loop: carga ${carga.id} de '${slot.id}' llegó por correo sin Message-ID legible en su acto; el aviso sale fuera del hilo`)
+    }
     // #346 · con código declarado por el job y catálogo cableado, el aviso usa la guía resuelta (el
     // actor sale de la familia). Sin guía resoluble, el aviso es el de siempre con el motivo textual.
     if (r.codigo != null) {
@@ -861,9 +871,42 @@ export function parseMedidaDisjuncion(raw: string | null): MedidaDisjuncion | nu
   }
 }
 
-/** Los desenlaces que quien subió recibe por correo (§6.2). `procesada` y `saltada` NO: el archivo
- *  que entró bien no genera correo, y el omitido se consulta en la consola. */
-const DESENLACES_QUE_AVISAN: CargaDesenlace[] = ['fallida', 'sin-informe']
+/** Los desenlaces que quien subió recibe por correo: el éxito («cargado», work/417 §2 A) y las dos
+ *  fallas (§6.2). `saltada` NO: el omitido se consulta en la consola. */
+export const DESENLACES_QUE_AVISAN: readonly CargaDesenlace[] = ['procesada', 'fallida', 'sin-informe']
+
+/**
+ * Punto de unión con la ruta de carga por correo (P1 de work/462): la fila de una carga por correo
+ * lleva `actoRef` (columna `acto_ref`), el acto que la trajo, con el Message-ID del correo. Mientras
+ * la fila no lo traiga —o si no se lee un Message-ID— el aviso sale igual, fuera del hilo.
+ */
+export type CargaConActo = IntakeUploadRow & { actoRef?: string | null }
+
+/**
+ * El Message-ID del correo que trajo la carga, leído de su `acto_ref`. Tolerante a la forma en que se
+ * guarde el acto, y estricto con lo que devuelve (solo un Message-ID con forma, `esMessageId`):
+ *  1. el valor es el Message-ID solo (`<id@dominio>`);
+ *  2. un JSON con `messageId` (o `message_id`, `messageID`);
+ *  3. un texto con `Message-ID: <…>` / `message-id=<…>`.
+ * Cualquier otra cosa ⇒ `undefined`: con la dirección del remitente también entre ángulos, adivinar
+ * «el primer `<…>`» podría responder en el hilo equivocado.
+ */
+export function messageIdDeActo(acto: string | null | undefined): string | undefined {
+  const v = (acto ?? '').trim()
+  if (!v) return undefined
+  if (esMessageId(v)) return v
+  if (v.startsWith('{')) {
+    try {
+      const o = JSON.parse(v) as Record<string, unknown>
+      const c = o['messageId'] ?? o['message_id'] ?? o['messageID']
+      return typeof c === 'string' && esMessageId(c.trim()) ? c.trim() : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const m = /message-id\s*[:=]\s*(<[^<>\s]+>)/i.exec(v)
+  return m && esMessageId(m[1]!) ? m[1] : undefined
+}
 
 /**
  * Una corrida con la resolución de SU log (#99) y el texto leído.

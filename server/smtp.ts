@@ -34,6 +34,15 @@ export interface MailMessage {
   to: string[]
   subject: string
   text: string
+  /** `Reply-To`: a dónde vuelve una respuesta de quien lo recibe. Una sola dirección (`a@b` o
+   *  `Nombre <a@b>`). Ausente = no se pone la cabecera y la respuesta va al `From`. */
+  replyTo?: string
+  /** `In-Reply-To`: el Message-ID (`<id@dominio>`) del mensaje al que este responde — pone el aviso
+   *  en el hilo de ese correo. Ausente = mensaje suelto. */
+  inReplyTo?: string
+  /** `References`: los Message-ID del hilo, del más viejo al más nuevo. Ausente con `inReplyTo` =
+   *  `References` lleva solo el `inReplyTo` (lo único que se sabe del hilo). */
+  references?: string[]
 }
 
 export class SmtpError extends Error {
@@ -224,8 +233,27 @@ function rfc5322Date(nowMs: number): string {
 }
 
 /**
- * MIME sellado (CRLF): From/To/Subject(RFC2047)/Date(RFC5322)/Message-ID/MIME-Version/
- * Content-Type text/plain charset=utf-8/Content-Transfer-Encoding base64 + cuerpo base64 en 76 cols.
+ * ¿Es un Message-ID con la forma de RFC 5322 (`<izquierda@derecha>`, ASCII imprimible, sin espacios
+ * ni ángulos adentro)? Es la compuerta de lo que entra a `In-Reply-To`/`References`: ese valor llega
+ * de un correo ajeno, y un CR/LF o un espacio ahí sería inyectar cabeceras en el mensaje propio.
+ */
+export function esMessageId(s: string): boolean {
+  return s.length <= 998 && /^<[\x21-\x3b\x3d\x3f-\x7e]+@[\x21-\x3b\x3d\x3f-\x7e]+>$/.test(s)
+}
+
+/** Una sola dirección (`a@b` o `Nombre <a@b>`) sin CR/LF ni comas: lo que admite `Reply-To`. */
+export function esDireccionUnica(s: string): boolean {
+  if (/[\r\n,]/.test(s)) return false
+  return /^[^\s<>@]+@[^\s<>@]+$/.test(envelopeAddr(s)) && (s.includes('<') ? /<[^<>]+>\s*$/.test(s) : !/\s/.test(s))
+}
+
+/**
+ * MIME sellado (CRLF): From/To/Subject(RFC2047)/Date(RFC5322)/Message-ID/[Reply-To]/[In-Reply-To/
+ * References]/MIME-Version/Content-Type text/plain charset=utf-8/Content-Transfer-Encoding base64 +
+ * cuerpo base64 en 76 cols.
+ *
+ * LANZA (`SmtpError` de fase `mime`) si `replyTo`, `inReplyTo` o `references` no tienen su forma: un
+ * valor mal formado no se «limpia», se rechaza con nombre — y antes de abrir la conexión.
  */
 export function buildMime(mail: MailMessage, nowMs: number): string {
   const b64 = Buffer.from(mail.text, 'utf8').toString('base64')
@@ -237,15 +265,29 @@ export function buildMime(mail: MailMessage, nowMs: number): string {
     `Subject: ${encodeHeaderWord(mail.subject)}`,
     `Date: ${rfc5322Date(nowMs)}`,
     `Message-ID: <${randomUUID()}@${dominio}>`,
-    'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=utf-8',
-    'Content-Transfer-Encoding: base64',
   ]
+  if (mail.replyTo != null) {
+    if (!esDireccionUnica(mail.replyTo)) throw new SmtpError('smtp[mime]: Reply-To inválido (una sola dirección, sin saltos de línea)', 'mime')
+    headers.push(`Reply-To: ${mail.replyTo}`)
+  }
+  if (mail.inReplyTo != null) {
+    if (!esMessageId(mail.inReplyTo)) throw new SmtpError('smtp[mime]: In-Reply-To no es un Message-ID', 'mime')
+    const refs = mail.references?.length ? mail.references : [mail.inReplyTo]
+    if (refs.some((r) => !esMessageId(r))) throw new SmtpError('smtp[mime]: References trae un valor que no es un Message-ID', 'mime')
+    headers.push(`In-Reply-To: ${mail.inReplyTo}`)
+    // Una línea por Message-ID (pliegue RFC 5322): el hilo puede ser largo y la línea tiene tope.
+    headers.push(`References: ${refs.join(`${CRLF} `)}`)
+  } else if (mail.references?.length) {
+    throw new SmtpError('smtp[mime]: References sin In-Reply-To', 'mime')
+  }
+  headers.push('MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64')
   return headers.join(CRLF) + CRLF + CRLF + cuerpo + CRLF
 }
 
 /** Envía UN mensaje. Resuelve solo tras el 250 final del DATA; cualquier otra cosa lanza SmtpError. */
 export async function sendSmtp(cfg: SmtpConnectConfig, mail: MailMessage, nowMs?: number): Promise<void> {
+  // El MIME se arma ANTES de conectar: un mensaje mal formado no abre una sesión con el relay.
+  const mime = dotStuff(buildMime(mail, nowMs ?? Date.now()))
   const conv = new Conversation(cfg.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS)
   const sessionMs = cfg.sessionTimeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS
   const sessionTimer = setTimeout(() => conv.abort(new SmtpError(`smtp[sesión]: timeout de sesión (${sessionMs} ms)`, 'sesión')), sessionMs)
@@ -303,7 +345,7 @@ export async function sendSmtp(cfg: SmtpConnectConfig, mail: MailMessage, nowMs?
     conv.phase = 'data'
     conv.write('DATA')
     await conv.expect([354])
-    conv.writeRaw(dotStuff(buildMime(mail, nowMs ?? Date.now())) + `.${CRLF}`)
+    conv.writeRaw(mime + `.${CRLF}`)
     await conv.expect([250])
 
     // 6 — QUIT best-effort: el mensaje YA está aceptado; lo que pase acá no cambia el desenlace.
