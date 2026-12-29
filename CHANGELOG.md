@@ -63,6 +63,16 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### Origen «correo» de primera clase en el registro de cargas (carga por correo, P2)
+
+- **`intake_upload.origen` admite `correo`.** El tipo, el insert y el lector lo conservan; antes cualquier valor que no fuera `retro` se leía `upload`. Un valor desconocido se sigue leyendo `upload`. Sin migración ni cambio de esquema: la columna ya era texto libre.
+- **Toda carga que no es `retro` es una carga vivida.** Los filtros que pedían `origen = 'upload'` —cargas no finales del vigilante, nombre ya recibido, conteo de códigos de desenlace, historia de `/cargar`, predicción del landing, cargas en espera, disjunción de patrones y reemplazos del resolvedor— pasan a «no es `retro`», con un solo predicado (`esCargaVivida`). Una carga por correo llega a su desenlace, avisa y aparece en la historia igual que una de la pantalla.
+- **El evento `intake` del audit lleva `origen`**, y la reconstrucción del historial desde el audit lo usa; un evento anterior, sin el campo, se lee `upload`. La pantalla sigue registrando `upload`.
+- **La historia de `/cargar` dice el canal** de una carga por correo («· por correo»); la de la pantalla queda como estaba.
+- Ningún camino del Producto crea todavía filas `correo`: lo hará la ruta de carga por correo (P1).
+
+**Medido.** `tests/governance-store.test.ts`, `tests/intake-resolver.test.ts` y `tests/cargar-269-p2.test.ts`: una fila `correo` sobrevive a insert, lectura y reinicio; queda `fallida` con el mismo motivo y aviso que una `upload`, o `procesada`; sale en la historia con su canal; el audit la reconstruye `correo`. Control negativo: una fila `retro` sigue sin desenlace, sin aviso y fuera de la historia. Con los filtros anteriores caen los cinco casos nuevos de `correo`.
+
 ## 0.55.2 — 2026-12-22
 
 `vergis-ops smoke` por el borde deja de morir con `spawn E2BIG` cuando los specs del espejo pasan de 128 KB. El código del Producto no cambia: cambia el plugin `vergis`.

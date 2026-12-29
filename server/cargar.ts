@@ -43,6 +43,7 @@ import {
 } from '@vergis/capabilities'
 import { nombreCanonico, slotsQueCalzan, describirPatron, IDS_RESERVADOS_DE_LA_PUERTA } from '../packages/capabilities/src/intake'
 import { readMultipart } from './multipart'
+import { esCargaVivida, type IntakeOrigen } from '../packages/capabilities/src/governance-store'
 import { shellNav, send, redirect, readForm, requireCsrf, chip, aviso, ficha, filaCarga, pasos, plegado, zonaSubida, fecha, FECHAS_LOCALES_JS } from './ui'
 import { estadoVisible, guiaDeCarga, historiaDeIntentos, lineaDeAviso, motivoDeRechazo, cargasHref, type ContextoEstado, type IntakeUploadEvent } from './admin-cargas'
 import type { AdminDeps } from './admin'
@@ -59,6 +60,24 @@ import type { AdminDeps } from './admin'
 export function dupLabel(row: Pick<IntakeUploadRow, 'filename' | 'uploadedAt' | 'origen'>): string {
   const cuando = `${row.uploadedAt.slice(0, 16).replace('T', ' ')} UTC`
   return row.origen === 'retro' ? `${row.filename} · procesado el ${cuando}` : `${row.filename} · ${cuando}`
+}
+
+/**
+ * La FILA del registro de cargas que reconstruye UNA línea del audit log (la migración one-shot del
+ * historial, issue #62). Solo un evento `type:'intake'` de un slot conocido y con sha. El evento trae
+ * `origen` desde que existe la carga por correo; uno anterior no lo trae y era de la pantalla, así que
+ * se lee como `upload`. Un `retro` nunca se escribe al audit como `intake`: tampoco se acepta de ahí.
+ * (`acto_ref`, si el evento lo trae, no tiene todavía columna donde ir.) `null` = la línea no es una carga.
+ */
+export function filaDeEventoDeCarga(linea: string, slotsConocidos: ReadonlySet<string>): Omit<IntakeUploadRow, 'id'> | null {
+  let e: { type?: string; slot?: string; filename?: string; bytes?: number; by?: string; ok?: boolean; triggered?: boolean; ts?: string; sha256?: string; origen?: string }
+  try { e = JSON.parse(linea) as typeof e } catch { return null }
+  if (!e || e.type !== 'intake' || !e.slot || !slotsConocidos.has(e.slot) || !e.sha256) return null
+  return {
+    slotId: e.slot, filename: e.filename ?? '', sha256: e.sha256, bytes: e.bytes ?? 0,
+    uploadedBy: e.by ?? '', uploadedAt: e.ts ?? '', ok: e.ok !== false, triggered: e.triggered === true,
+    origen: e.origen === 'correo' ? 'correo' : 'upload',
+  }
 }
 
 /**
@@ -247,19 +266,19 @@ export function metaDelFormulario(fields: Record<string, string>, slot: IntakeSl
  * ninguno), registra cada archivo con su contenido, aterriza, dispara UNA corrida por tipo y acelera
  * el vigilante de cada tipo tocado. Es el mismo cuerpo que `handleIntake` tenía para un solo tipo.
  */
-export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entrante[], fields: Record<string, string>, by: string): Promise<ResultadoRecepcion> {
+export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entrante[], fields: Record<string, string>, by: string, origen: Exclude<IntakeOrigen, 'retro'> = 'upload'): Promise<ResultadoRecepcion> {
   const intake = deps.intake!
   const shas = lote.map((u) => createHash('sha256').update(u.bytes).digest('hex'))
   const uploadRow = (i: number, ok: boolean, extra: Partial<Omit<IntakeUploadRow, 'id'>> = {}): Omit<IntakeUploadRow, 'id'> => ({
     slotId: lote[i]!.slot.id, filename: lote[i]!.filename, sha256: shas[i]!, bytes: lote[i]!.bytes.length,
-    uploadedBy: by, uploadedAt: new Date().toISOString(), ok, triggered: false, origen: 'upload', ...extra,
+    uploadedBy: by, uploadedAt: new Date().toISOString(), ok, triggered: false, origen, ...extra,
   })
   const registrar = async (row: Omit<IntakeUploadRow, 'id'>): Promise<number | undefined> =>
     deps.intakeUploads ? await deps.intakeUploads.recordUpload(row).catch(() => undefined) : undefined
   const rechazar = async (i: number, error: string, reason?: 'accept'): Promise<ResultadoRecepcion> => {
     const u = lote[i]!
     await registrar(uploadRow(i, false, { error }))
-    deps.audit({ type: 'intake', slot: u.slot.id, domain: u.slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: false, error })
+    deps.audit({ type: 'intake', slot: u.slot.id, domain: u.slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: false, error, origen })
     return { ok: false, error, filename: u.filename, slot: u.slot, ...(reason ? { reason } : {}) }
   }
   for (const s of new Set(lote.map((u) => u.slot))) deps.intakeBackfill?.(s)
@@ -307,7 +326,7 @@ export async function recibir(deps: AdminDeps, tipos: IntakeSlot[], lote: Entran
     const sidecar = (slot.meta?.length ?? 0) > 0 ? buildSidecar(slot.id, m.values, by, uploadedAt, m.verify) : undefined
     await intake.put(slot.target, u.filename, u.bytes, sidecar)
     await registrar(uploadRow(i, true, { uploadedAt, triggered: willTrigger, ...(previa ? { dupOfId: previa.id } : {}) }))
-    deps.audit({ type: 'intake', slot: slot.id, domain: slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: true, triggered: willTrigger, sha256, ...(dupOf ? { dupOf } : {}), ...(tambienCalza[u.filename] ? { tambienCalza: tambienCalza[u.filename] } : {}) })
+    deps.audit({ type: 'intake', slot: slot.id, domain: slot.domain ?? '', filename: u.filename, bytes: u.bytes.length, by, ok: true, triggered: willTrigger, sha256, origen, ...(dupOf ? { dupOf } : {}), ...(tambienCalza[u.filename] ? { tambienCalza: tambienCalza[u.filename] } : {}) })
     const lista = willTrigger ? conDisparo : sinDisparo
     if (!lista.includes(slot)) lista.push(slot)
   }
@@ -341,8 +360,9 @@ async function cargasDe(deps: AdminDeps, slot: IntakeSlot, limite = 30): Promise
   if (deps.cargas) return deps.cargas.history(slot, limite).catch(() => [])
   if (!deps.intakeUploads) return []
   const rows = await deps.intakeUploads.listUploads(slot.id, limite * 2).catch(() => [])
-  return rows.filter((r) => r.origen === 'upload').slice(0, limite).map((r) => {
+  return rows.filter((r) => esCargaVivida(r.origen)).slice(0, limite).map((r) => {
     const ev: IntakeUploadEvent = { id: r.id, ts: r.uploadedAt, filename: r.filename, bytes: r.bytes, by: r.uploadedBy ?? '', ok: r.ok, triggered: r.triggered, sha256: r.sha256 }
+    if (r.origen === 'correo') ev.origen = 'correo'
     if (!r.ok && r.error != null) ev.error = r.error
     if (r.desenlace != null) ev.desenlace = r.desenlace
     if (r.desenlaceFinal != null) ev.desenlaceFinal = r.desenlaceFinal
@@ -441,7 +461,8 @@ export function renderCarga(slot: IntakeSlot, tipos: IntakeSlot[], h: IntakeUplo
   return filaCarga({
     nombre: h.filename,
     chipHtml: chip(v.tono, v.etiqueta),
-    cuandoHtml: `subido el ${fecha(h.ts)}${h.by ? ` por ${escapeHtml(h.by)}` : ''}`,
+    // El canal se dice solo cuando no es la pantalla: la carga por correo llega sin que nadie abra esta página.
+    cuandoHtml: `subido el ${fecha(h.ts)}${h.by ? ` por ${escapeHtml(h.by)}` : ''}${h.origen === 'correo' ? ' · por correo' : ''}`,
     fraseHtml: v.frase,
     extraHtml: extra.join(''),
   })
@@ -878,7 +899,7 @@ export async function subir(c: CargarContexto, req: IncomingMessage, res: Server
       if (pagina && d.kind === 'ninguno' && c.deps.intakeUploads) {
         await c.deps.intakeUploads.recordUpload({ slotId: pagina.id, filename: a.filename, sha256: createHash('sha256').update(a.bytes).digest('hex'), bytes: a.bytes.length, uploadedBy: c.email, uploadedAt: new Date().toISOString(), ok: false, error, triggered: false, origen: 'upload' }).catch(() => undefined)
       }
-      c.deps.audit({ type: 'intake', slot: pagina?.id ?? '', domain: pagina?.domain ?? '', filename: a.filename, bytes: a.bytes.length, by: c.email, ok: false, error })
+      c.deps.audit({ type: 'intake', slot: pagina?.id ?? '', domain: pagina?.domain ?? '', filename: a.filename, bytes: a.bytes.length, by: c.email, ok: false, error, origen: 'upload' })
       volverA(origen, error, 'error')
       return true
     }

@@ -165,7 +165,7 @@ import {
   createConsolaSql,
   INSTANCIA_RE,
 } from '@vergis/capabilities'
-import { createAdmin, dupLabel, type AdminHandler, type IntakeRunner, type JobsPublishOps, type JobTemplateBundle, type RunLogsOps } from './admin'
+import { createAdmin, dupLabel, filaDeEventoDeCarga, type AdminHandler, type IntakeRunner, type JobsPublishOps, type JobTemplateBundle, type RunLogsOps } from './admin'
 import { createFreshnessLoop } from './freshness-loop'
 import { createIntakeLoop, slotVigilanciaDeProyeccion, summarizeIntakeWatch, parseMedidaDisjuncion, INTAKE_DISJUNCION_KEY, type IntakeLoopDeps } from './intake-loop'
 import { createSinks, fanout, forEvent, type Notification, type ReportSchedule } from './notify'
@@ -191,6 +191,7 @@ import type { EjecutarSql } from './datadoc-introspect'
 import { VERGIS_VERSION } from '../packages/capabilities/src/version'
 // #269 · capacidades nuevas, importadas de su módulo (el barril no es parte del territorio del cambio).
 import { leerRetiro } from '../packages/capabilities/src/intake-observability'
+import { esCargaVivida } from '../packages/capabilities/src/governance-store'
 import { slotProcessedDir } from '../packages/capabilities/src/intake'
 import { createBackgroundLoops } from './control-loops'
 import { createContractJournal } from './contract-delta'
@@ -1867,12 +1868,9 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
             const linea = l.trim()
             if (!linea) continue
             try {
-              const e = JSON.parse(linea) as { type?: string; slot?: string; filename?: string; bytes?: number; by?: string; ok?: boolean; triggered?: boolean; ts?: string; sha256?: string }
-              if (e.type !== 'intake' || !e.slot || !conocidos.has(e.slot) || !e.sha256) continue
-              await govStore.recordUpload({
-                slotId: e.slot, filename: e.filename ?? '', sha256: e.sha256, bytes: e.bytes ?? 0,
-                uploadedBy: e.by ?? '', uploadedAt: e.ts ?? '', ok: e.ok !== false, triggered: e.triggered === true, origen: 'upload',
-              })
+              // El evento trae su `origen` (pantalla o correo); uno anterior a la carga por correo, no.
+              const fila = filaDeEventoDeCarga(linea, conocidos)
+              if (fila) await govStore.recordUpload(fila)
             } catch { /* línea no-JSON del log, o store que rechazó la fila: se ignora */ }
           }
         })().catch(() => {}) // la migración jamás rompe una página: sin ella el historial arranca vacío
@@ -1991,14 +1989,15 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
             // evidencia encadenada, no índice consultable. La migración one-shot de más abajo
             // importa lo ya escrito para que el timeline no pierda historia al cambiar de fuente.
             // Las filas `origen:'retro'` (indexado de `_processed/`) NO son eventos de carga vividos:
-            // participan del dedup, no de la Actividad.
+            // participan del dedup, no de la Actividad. Todo otro origen (pantalla, correo) sí lo es.
             history: async (slot, limit) => {
               await migrarCargasDesdeAuditLog()
               const rows = await govStore.listUploads(slot.id, Math.max(limit * 2, limit))
               const out: IntakeUploadEvent[] = []
-              for (const r of rows.filter((x) => x.origen === 'upload').slice(0, limit)) {
+              for (const r of rows.filter((x) => esCargaVivida(x.origen)).slice(0, limit)) {
                 // El `id` es el ancla de «Revertir esta carga» (#63): sin él la fila no ofrece el botón.
                 const ev: IntakeUploadEvent = { id: r.id, ts: r.uploadedAt, filename: r.filename, bytes: r.bytes, by: r.uploadedBy ?? '', ok: r.ok, triggered: r.triggered, sha256: r.sha256 }
+                if (r.origen === 'correo') ev.origen = 'correo'
                 // #269·V7 · el motivo del RECHAZO en la puerta: la historia lo tenía y no lo copiaba.
                 if (!r.ok && r.error != null) ev.error = r.error
                 if (r.desenlaceFinal != null) ev.desenlaceFinal = r.desenlaceFinal
@@ -2241,7 +2240,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
         // es un archivo ya archivado en `_processed/` que el indexado retroactivo dedujo.
         uploads: async (slotId) =>
           (await govStore.listUploads(slotId, 200))
-            .filter((r) => r.origen === 'upload' && r.ok)
+            .filter((r) => esCargaVivida(r.origen) && r.ok)
             // #269·V5 · una carga en estado final ya no se espera en el landing.
             .map((r) => ({ filename: r.filename, uploadedAt: r.uploadedAt, ok: r.ok, ...(r.desenlaceFinal ? { final: true } : {}), ...(r.desenlace != null ? { estado: r.desenlace } : {}) })),
         retiros: watch.retiros,
@@ -2358,7 +2357,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
       const vistas = new Set<string>()
       const out: string[] = []
       for (const r of await govStore.listUploads(slotId, 200).catch(() => [])) {
-        if (r.origen !== 'upload' || !r.ok) continue
+        if (!esCargaVivida(r.origen) || !r.ok) continue
         const n = r.filename.replace(/^.*\//, '')
         if (vistas.has(n)) continue // listUploads viene de la más reciente a la más antigua
         vistas.add(n)
