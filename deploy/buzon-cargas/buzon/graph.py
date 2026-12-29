@@ -37,8 +37,10 @@ class GraphError(Exception):
 # Un Message-ID que se puede escribir tal cual en una cabecera: ASCII imprimible, `<izq@der>`.
 _MSGID = re.compile(r"<[\x21-\x3b\x3d\x3f-\x7e]+@[\x21-\x3b\x3d\x3f-\x7e]+>")
 MAX_HILO = 900
-# Sin plegar: un id largo plegado sale como `=?utf-8?q?…?=` y el cliente de correo pierde el hilo.
-_POLITICA = SMTP.clone(max_line_length=0)
+# Las cabeceras se serializan SIN plegar: un id largo plegado sale como `=?utf-8?q?…?=` y el cliente
+# de correo pierde el hilo. El cuerpo se codifica antes, con la política SMTP normal: el codificador
+# quoted-printable exige un largo de línea (con 0 revienta).
+_SIN_PLEGAR = SMTP.clone(max_line_length=0)
 
 
 def hilo(in_reply_to: str, references: str) -> tuple:
@@ -57,7 +59,7 @@ def hilo(in_reply_to: str, references: str) -> tuple:
 def mime(remitente: str, para: str, asunto: str, texto: str, in_reply_to: str = "", references: str = "") -> bytes:
     """Un correo de texto con las marcas de mensaje automático. El asunto se normaliza (sin saltos
     ni controles): una cabecera jamás se arma con un salto de línea venido del correo entrante."""
-    m = EmailMessage(policy=_POLITICA)
+    m = EmailMessage(policy=SMTP)
     m["From"] = remitente
     m["To"] = para
     m["Subject"] = " ".join(_CTL.sub(" ", asunto).split())[:200]
@@ -68,7 +70,7 @@ def mime(remitente: str, para: str, asunto: str, texto: str, in_reply_to: str = 
         m["In-Reply-To"] = irt
         m["References"] = refs
     m.set_content(texto)
-    return m.as_bytes()
+    return m.as_bytes(policy=_SIN_PLEGAR)
 
 
 class Graph:
