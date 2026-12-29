@@ -82,7 +82,7 @@ import { cargasBody, revertPlanBody, cargasHref, destinoAviso, type CargasOps, t
 import { atenderCargar, subir as subirALaPuerta, insumosDeDuplicado, ultimaConContenido, avisoDeDuplicado, type CargarContexto, type ProyeccionTipo } from './cargar'
 // #269·P2 · la puerta vive en `./cargar`; estas funciones se re-exportan desde acá porque son la
 // superficie que ya consumían los tests y el wiring.
-export { validarEnLaPuerta, enrutarPorNombre, avisoDeDuplicado, dupLabel, filaDeEventoDeCarga } from './cargar'
+export { validarEnLaPuerta, enrutarPorNombre, avisoDeDuplicado, dupLabel, filaDeEventoDeCarga, historiaDeCargas, cargasParaElLanding, nombresEnEspera } from './cargar'
 import { corridaBody, type CorridaResolucion, type CorridaView } from './admin-corrida'
 
 /** Chrome de la página: sidebar (navegación del scope activo) + avatar (menú de identidad). */

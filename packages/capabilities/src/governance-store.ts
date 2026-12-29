@@ -311,7 +311,11 @@ export type IntakeOrigen = 'upload' | 'correo' | 'retro'
 /** ¿Es una carga vivida (todo origen salvo `retro`)? El único predicado para filtrar historia, desenlace y conteos. */
 export const esCargaVivida = (origen: string): boolean => origen !== 'retro'
 
-/** El origen de una fila tal como se guardó; un valor desconocido (o ausente) se lee como `upload`. */
+/** Los orígenes que el registro admite al ESCRIBIR. */
+export const INTAKE_ORIGENES: readonly IntakeOrigen[] = ['upload', 'correo', 'retro']
+
+/** El origen de una fila tal como se guardó, al LEER: un valor desconocido (o ausente) se lee como `upload`.
+ *  El escritor no es tolerante: `recordUpload` rechaza un origen fuera de `IntakeOrigen`. */
 export const normalizarOrigen = (v: unknown): IntakeOrigen => (v === 'retro' || v === 'correo' ? v : 'upload')
 
 /**
@@ -2175,6 +2179,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
   private static readonly INTAKE_COLS = `id, slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of, desenlace, desenlace_motivo, desenlace_run_started_at, desenlace_at, desenlace_codigo, desenlace_params, desenlace_final, evaluado_hasta, operador_avisado_at, acto_at`
 
   async recordUpload(row: Omit<IntakeUploadRow, 'id'>): Promise<number> {
+    if (!INTAKE_ORIGENES.includes(row.origen)) throw new Error(`intake_upload: origen desconocido ${JSON.stringify(row.origen)} (se admiten: ${INTAKE_ORIGENES.join(', ')})`)
     this.db.run(
       `INSERT INTO intake_upload (slot_id, filename, sha256, bytes, uploaded_by, uploaded_at, ok, error, triggered, origen, dup_of)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
@@ -2188,7 +2193,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
         row.ok ? 1 : 0,
         row.error ?? null,
         row.triggered ? 1 : 0,
-        normalizarOrigen(row.origen),
+        row.origen,
         row.dupOfId ?? null,
       ],
     )

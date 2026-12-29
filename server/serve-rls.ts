@@ -165,7 +165,7 @@ import {
   createConsolaSql,
   INSTANCIA_RE,
 } from '@vergis/capabilities'
-import { createAdmin, dupLabel, filaDeEventoDeCarga, type AdminHandler, type IntakeRunner, type JobsPublishOps, type JobTemplateBundle, type RunLogsOps } from './admin'
+import { createAdmin, filaDeEventoDeCarga, historiaDeCargas, cargasParaElLanding, nombresEnEspera, type AdminHandler, type IntakeRunner, type JobsPublishOps, type JobTemplateBundle, type RunLogsOps } from './admin'
 import { createFreshnessLoop } from './freshness-loop'
 import { createIntakeLoop, slotVigilanciaDeProyeccion, summarizeIntakeWatch, parseMedidaDisjuncion, INTAKE_DISJUNCION_KEY, type IntakeLoopDeps } from './intake-loop'
 import { createSinks, fanout, forEvent, type Notification, type ReportSchedule } from './notify'
@@ -191,7 +191,6 @@ import type { EjecutarSql } from './datadoc-introspect'
 import { VERGIS_VERSION } from '../packages/capabilities/src/version'
 // #269 · capacidades nuevas, importadas de su módulo (el barril no es parte del territorio del cambio).
 import { leerRetiro } from '../packages/capabilities/src/intake-observability'
-import { esCargaVivida } from '../packages/capabilities/src/governance-store'
 import { slotProcessedDir } from '../packages/capabilities/src/intake'
 import { createBackgroundLoops } from './control-loops'
 import { createContractJournal } from './contract-delta'
@@ -1992,41 +1991,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
             // participan del dedup, no de la Actividad. Todo otro origen (pantalla, correo) sí lo es.
             history: async (slot, limit) => {
               await migrarCargasDesdeAuditLog()
-              const rows = await govStore.listUploads(slot.id, Math.max(limit * 2, limit))
-              const out: IntakeUploadEvent[] = []
-              for (const r of rows.filter((x) => esCargaVivida(x.origen)).slice(0, limit)) {
-                // El `id` es el ancla de «Revertir esta carga» (#63): sin él la fila no ofrece el botón.
-                const ev: IntakeUploadEvent = { id: r.id, ts: r.uploadedAt, filename: r.filename, bytes: r.bytes, by: r.uploadedBy ?? '', ok: r.ok, triggered: r.triggered, sha256: r.sha256 }
-                if (r.origen === 'correo') ev.origen = 'correo'
-                // #269·V7 · el motivo del RECHAZO en la puerta: la historia lo tenía y no lo copiaba.
-                if (!r.ok && r.error != null) ev.error = r.error
-                if (r.desenlaceFinal != null) ev.desenlaceFinal = r.desenlaceFinal
-                if (r.actoAt != null) ev.actoAt = r.actoAt
-                if (r.desenlaceAt != null) ev.desenlaceAt = r.desenlaceAt
-                // #269·D1 · la historia de intentos de la carga (lo que cada corrida declaró de ella).
-                if (r.ok && r.desenlace != null) {
-                  const intentos = await govStore.listIntentos(r.id).catch(() => [])
-                  if (intentos.length) ev.intentos = intentos
-                }
-                // Desenlace resuelto por el lazo (#162): la columna de la Actividad lo lee de acá.
-                // Se copia TAL CUAL — el motivo ausente se queda ausente: la celda dice que el job no
-                // lo declaró, y rellenarlo en el camino sería fabricar la causa que #162 evita.
-                if (r.desenlace != null) ev.desenlace = r.desenlace
-                if (r.desenlaceMotivo != null) ev.desenlaceMotivo = r.desenlaceMotivo
-                if (r.desenlaceRunStartedAt != null) ev.desenlaceRunStartedAt = r.desenlaceRunStartedAt
-                // #346 · el código y los datos del caso: la guía se resuelve al RENDERIZAR, contra el
-                // catálogo vivo (corregir una guía mejora de inmediato las cargas pasadas).
-                if (r.desenlaceCodigo != null) ev.desenlaceCodigo = r.desenlaceCodigo
-                if (r.desenlaceParams != null) ev.desenlaceParams = r.desenlaceParams
-                // `dup_of` apunta por construcción a la carga original del contenido, que es
-                // exactamente la que `findUploadBySha` resuelve (la más antigua ok=1 con ese sha).
-                if (r.dupOfId != null) {
-                  const orig = await govStore.findUploadBySha(slot.id, r.sha256)
-                  if (orig) ev.dupOf = dupLabel(orig)
-                }
-                out.push(ev)
-              }
-              return out
+              return historiaDeCargas(govStore, slot.id, limit)
             },
             // #346 · conteo por código (señal de cobertura y orden de «Errores frecuentes»).
             codigos: (slot, desdeIso) => govStore.contarDesenlaceCodigos(slot.id, desdeIso),
@@ -2238,11 +2203,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
         // Control positivo (§3.3): la plataforma predice el landing con lo que ELLA MISMA registró al
         // subir. Solo las cargas VIVIDAS y aceptadas: una rechazada nunca aterrizó, y una fila `retro`
         // es un archivo ya archivado en `_processed/` que el indexado retroactivo dedujo.
-        uploads: async (slotId) =>
-          (await govStore.listUploads(slotId, 200))
-            .filter((r) => esCargaVivida(r.origen) && r.ok)
-            // #269·V5 · una carga en estado final ya no se espera en el landing.
-            .map((r) => ({ filename: r.filename, uploadedAt: r.uploadedAt, ok: r.ok, ...(r.desenlaceFinal ? { final: true } : {}), ...(r.desenlace != null ? { estado: r.desenlace } : {}) })),
+        uploads: async (slotId) => cargasParaElLanding(await govStore.listUploads(slotId, 200)),
         retiros: watch.retiros,
         archivados: watch.archivados,
         reverts: async (slotId) => (await govStore.listReverts(slotId, 500)).map((r) => ({ filename: r.filename, at: r.at, landingRetirado: r.landingRetirado, ...(r.uploadId != null ? { uploadId: r.uploadId } : {}) })),
@@ -2353,18 +2314,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
     // misma condición del `if` que lo instala: con el vigilante apagado la proyección es un recuerdo
     // que nadie refresca, y la consola tiene que renderizar exactamente la página de siempre.
     /** #269·0.35.1 · basenames cuya carga MÁS RECIENTE está declarada ✖/⚠ (en espera, no varados). */
-    const enEsperaDe = async (slotId: string): Promise<string[]> => {
-      const vistas = new Set<string>()
-      const out: string[] = []
-      for (const r of await govStore.listUploads(slotId, 200).catch(() => [])) {
-        if (!esCargaVivida(r.origen) || !r.ok) continue
-        const n = r.filename.replace(/^.*\//, '')
-        if (vistas.has(n)) continue // listUploads viene de la más reciente a la más antigua
-        vistas.add(n)
-        if (r.desenlace === 'fallida' || r.desenlace === 'saltada') out.push(n)
-      }
-      return out
-    }
+    const enEsperaDe = async (slotId: string): Promise<string[]> => nombresEnEspera(await govStore.listUploads(slotId, 200).catch(() => []))
     const cargasOps: CargasOps | undefined =
       fabricWiring.cargas && fabricWiring.watch && intakeWatchMs > 0
         ? {
