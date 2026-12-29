@@ -32,6 +32,7 @@ import { createRequestHandler, type RouteDeps } from '../server/routes'
 import { createIdentity } from '../server/identity'
 import { ServiceProjection, createServiceAccessLog, createRenovador, type ServiceAccessLog } from '../server/service-identity'
 import { leerCabecerasDelActo } from '../server/cargar-servicio'
+import { messageIdDeActo } from '../server/intake-loop'
 import type { Report } from '../server/discovery'
 
 const ADMIN = 'admin@ejemplo.test'
@@ -342,6 +343,9 @@ describe('P1 · POST /cargar/servicio', () => {
     const pendientes = await m.store.listUploadsNoFinales('ventas')
     expect(pendientes).toHaveLength(1)
     expect(pendientes[0]).toMatchObject({ filename: 'Ventas hilo.xlsx', origen: 'correo', uploadedBy: STEWARD, actoRef: id })
+    // P4 extrae el Message-ID de ESE valor con su propio lector, y el destinatario es la dirección desnuda
+    expect(messageIdDeActo(pendientes[0]!.actoRef)).toBe(id)
+    expect(pendientes[0]!.uploadedBy).toMatch(/^[a-z0-9.@-]+$/)
     // control: una carga sin acto (la pantalla) sale de la misma lectura SIN `actoRef`
     await m.store.recordUpload({ slotId: 'ventas', filename: 'Ventas pantalla.xlsx', sha256: 'f'.repeat(64), bytes: 1, uploadedBy: STEWARD, uploadedAt: new Date().toISOString(), ok: true, triggered: false, origen: 'upload' })
     const pantalla = (await m.store.listUploadsNoFinales('ventas')).find((r) => r.filename === 'Ventas pantalla.xlsx')!
