@@ -81,6 +81,7 @@ import { NOTAS_SETTINGS, leerNotasSettings, validarRetencion, validarMaxSchedule
 import { cargasBody, revertPlanBody, cargasHref, destinoAviso, type CargasOps, type SlotCargas } from './admin-cargas'
 import { atenderCargaServicio } from './cargar-servicio'
 import type { ServicePrincipal } from './service-identity'
+import { tiposQuePuedeCargar } from './cargar'
 import { atenderCargar, subir as subirALaPuerta, insumosDeDuplicado, ultimaConContenido, avisoDeDuplicado, type CargarContexto, type ProyeccionTipo } from './cargar'
 // #269·P2 · la puerta vive en `./cargar`; estas funciones se re-exportan desde acá porque son la
 // superficie que ya consumían los tests y el wiring.
@@ -442,7 +443,7 @@ export interface AdminHandler {
   /**
    * `POST /cargar/servicio` (carga por correo, P1): la carga de un canal de escritura a nombre de una
    * persona. El router la llama solo con un principal en modo `escritura` ya verificado y con el plano
-   * de control; acá se autoriza por `mail.senders` y se recibe. Ausente ⇒ el router responde 503.
+   * de control; acá se autoriza con la regla de la pantalla (`tiposQuePuedeCargar`) y se recibe. Ausente ⇒ el router responde 503.
    */
   cargarServicio?(req: IncomingMessage, res: ServerResponse, principal: ServicePrincipal): Promise<void>
 }
@@ -503,7 +504,7 @@ export function createAdmin(deps: AdminDeps): AdminHandler {
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (esCargar) {
       try {
-        await atenderCargar(await cargarContexto(deps, email, token, isAdmin, stewardAll, manageable), req, res, path, url)
+        await atenderCargar(await cargarContexto(deps, email, token, isAdmin, myGroups), req, res, path, url)
       } catch (e) {
         send(res, statusForError(e), adminPage(deps, { sidebar: '', avatar: '' }, 'Error', `<p class="msg err">${escapeHtml(errMsg(e))}</p><p><a href="/cargar">← Cargar archivos</a></p>`))
       }
@@ -584,7 +585,7 @@ export function createAdmin(deps: AdminDeps): AdminHandler {
           return true
         }
         if (section === 'intake' && slotId && !di[4] && req.method === 'POST') {
-          await handleIntake(deps, nav, domain, slotId, req, res, token, email, isAdmin, stewardAll, manageable)
+          await handleIntake(deps, nav, domain, slotId, req, res, token, email, isAdmin, myGroups)
           return true
         }
         // Consola de CARGAS (issue #58): historial + landing + retiro/reactivación + re-run. Stewards.
@@ -982,11 +983,10 @@ const SHA_RE = /^[0-9a-f]{64}$/
  * El contexto de la puerta `/cargar` (#269·P2): qué tipos de archivo puede subir la identidad (los de
  * los dominios que gestiona, con el mismo `canMng` de la gestión de dominio) y el marco de la página.
  */
-async function cargarContexto(deps: AdminDeps, email: string, token: string, isAdmin: boolean, stewardAll: boolean, manageable: DomainDecl[]): Promise<CargarContexto> {
-  const dominios = isAdmin || stewardAll ? deps.domains ?? [] : manageable
-  const ids = new Set(dominios.map((d) => d.id))
-  const tipos = (deps.intakeSlots ?? []).filter((s) => ids.has(s.domain ?? ''))
-  const avatar = await buildAvatar(deps, email, isAdmin, manageable.length > 0, dominios)
+async function cargarContexto(deps: AdminDeps, email: string, token: string, isAdmin: boolean, myGroups: string[]): Promise<CargarContexto> {
+  // La MISMA regla que la carga por correo (`./cargar-servicio`): una sola función, sin copia.
+  const { dominios, tipos } = tiposQuePuedeCargar(deps, { email, isAdmin, groups: myGroups })
+  const avatar = await buildAvatar(deps, email, isAdmin, dominios.length > 0, dominios)
   return { deps, email, token, tipos, dominios, avatar, brand: deps.brandTitle ?? 'Vergis' }
 }
 
@@ -1047,15 +1047,14 @@ async function handleIntake(
   token: string,
   by: string,
   isAdmin: boolean,
-  stewardAll: boolean,
-  manageable: DomainDecl[],
+  myGroups: string[],
 ): Promise<void> {
   const slot = (deps.intakeSlots ?? []).find((s) => s.id === slotId && (s.domain ?? '') === domain.id)
   if (!slot || !deps.intake) {
     send(res, deps.intake ? 404 : 503, adminPage(deps, nav, 'Ingesta', `<p class="msg err">${deps.intake ? `Slot desconocido: <code>${escapeHtml(slotId)}</code>` : 'La ingesta no está habilitada en esta instancia.'}</p>`))
     return
   }
-  const ctx = await cargarContexto(deps, by, token, isAdmin, stewardAll, manageable)
+  const ctx = await cargarContexto(deps, by, token, isAdmin, myGroups)
   // El dominio de la URL ya pasó `canMng`: su tipo está entre los que la identidad puede subir.
   if (!ctx.tipos.some((s) => s.id === slot.id)) ctx.tipos = [...ctx.tipos, slot]
   await subirALaPuerta(ctx, req, res, slot, (dest, msg, t) => redirect(res, `${dest}?msg=${encodeURIComponent(msg)}&t=${t}`))

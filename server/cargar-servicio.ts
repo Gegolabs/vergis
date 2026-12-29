@@ -13,14 +13,15 @@
  *     forma exacta. Una falta o un defecto ⇒ 400, antes de mirar nada más.
  *  2. **Acto ya procesado** (`acto_ref` = el Message-ID): 200 «ya procesado» con lo que dejó entonces,
  *     sin una corrida nueva. Es la llave de idempotencia del canal (J-1).
- *  3. **¿Remitente declarado?** Si la persona no figura en `mail.senders` de NINGÚN tipo que el canal
- *     pueda cargar ⇒ 403 `remitente-no-declarado`, sin decir nada de los tipos. El canal no le
- *     contesta (J-4): por eso la respuesta lo dice con un campo y no con un texto.
+ *  3. **¿Remitente declarado?** Si la persona no puede cargar por la pantalla NINGÚN tipo abierto al
+ *     correo (`mail: true`) que el canal pueda cargar ⇒ 403 `remitente-no-declarado`, sin decir nada
+ *     de los tipos. El canal no le contesta (J-4): por eso la respuesta lo dice con un campo.
  *  4. **Enrutamiento** por nombre sobre TODOS los tipos: si un archivo no enruta ⇒ 400 y no se carga
  *     ninguno (el lote es el correo).
- *  5. **Autorización por archivo** (J-5): el tipo tiene `mail:`, el token tiene `cargar:<tipo>` y la
- *     persona está en sus `senders` (`steward` con la regla de `/cargar`; una casilla, exacta). Ser
- *     admin no basta: abre solo si `steward` está en la lista. Una falla ⇒ 403 y no se carga ninguno.
+ *  5. **Autorización por archivo** (J-5): el tipo tiene `mail: true`, el token tiene `cargar:<tipo>` y
+ *     la persona puede cargar ese tipo por la pantalla (`tiposQuePuedeCargar`, la MISMA función de
+ *     `/cargar`: admin, steward de todos los dominios o `canManageDomain`). Sin lista aparte. Una falla
+ *     ⇒ 403 y no se carga ninguno.
  *  6. **Contenido ya aceptado** en el tipo (`findUploadBySha`) ⇒ «ya estaba»: NO se vuelve a cargar.
  *     Es lo contrario de la pantalla, que avisa y deja seguir, porque acá no hay una persona delante
  *     para el «¿Continuar?» (J-8).
@@ -31,10 +32,10 @@
  */
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { canManageDomain, type IntakeSlot } from '@vergis/capabilities'
+import type { IntakeSlot } from '@vergis/capabilities'
 import { nombreCanonico } from '../packages/capabilities/src/intake'
 import { readMultipart } from './multipart'
-import { decidirDestino, recibir, textoNinguno, avisoDeDuplicado, insumosDeDuplicado, ultimaConContenido, type Entrante } from './cargar'
+import { decidirDestino, recibir, textoNinguno, avisoDeDuplicado, insumosDeDuplicado, ultimaConContenido, tiposQuePuedeCargar, type Entrante, type QuienCarga } from './cargar'
 import type { AdminDeps } from './admin'
 import { RUTA_CARGA_SERVICIO, type ServicePrincipal } from './service-identity'
 
@@ -43,7 +44,7 @@ export const CABECERA_A_NOMBRE_DE = 'x-vergis-a-nombre-de'
 export const CABECERA_ACTO = 'x-vergis-acto'
 /** El mismo tope de la pantalla. */
 const LIMITE_BYTES = 60 * 1024 * 1024
-/** Una dirección de correo en minúsculas, sin espacios ni separadores (la forma de `mail.senders`). */
+/** Una dirección de correo en minúsculas, sin espacios ni separadores (la forma que el aviso de desenlace acepta como destinatario). */
 const PERSONA_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/
 /** Message-ID entre ángulos, sin espacios ni ángulos internos; el tope es el de una línea RFC 5322. */
 const MESSAGE_ID_RE = /^<[^<>\s]{3,996}>$/
@@ -164,38 +165,11 @@ export function leerCabecerasDelActo(req: IncomingMessage): { ok: true; persona:
   return { ok: true, persona, acto }
 }
 
-/** Lo que el nodo sabe de la persona para decidir `steward` (la regla de `cargarContexto`). */
-export interface Persona {
-  email: string
-  isAdmin: boolean
-  stewardAll: boolean
-  groups: string[]
-}
-
-async function resolverPersona(deps: AdminDeps, email: string): Promise<Persona> {
+/** La persona, resuelta como la resuelve la pantalla: admin y grupos, contra el store, por request. */
+async function resolverPersona(deps: AdminDeps, email: string): Promise<QuienCarga> {
   const isAdmin = await deps.adminStore.isAdmin(email)
   const groups = deps.groupStore ? await deps.groupStore.groupsOf(email) : []
-  const stewardAll = !!deps.domainStewardGroups?.length && groups.some((g) => deps.domainStewardGroups!.includes(g))
-  return { email, isAdmin, stewardAll, groups }
-}
-
-/**
- * ¿La persona es `steward` del tipo? La MISMA regla con que la pantalla `/cargar` decide qué tipos puede
- * subir (`cargarContexto` en `admin.ts`): admin, steward de todos los dominios, o `canManageDomain`
- * sobre el dominio declarado del tipo. Un tipo sin dominio declarado no lo sube nadie por la pantalla,
- * y tampoco por correo.
- */
-function esStewardDe(deps: AdminDeps, slot: IntakeSlot, p: Persona): boolean {
-  const d = (deps.domains ?? []).find((x) => x.id === (slot.domain ?? ''))
-  if (!d) return false
-  return p.isAdmin || p.stewardAll || canManageDomain(d, p.email, false, p.groups)
-}
-
-/** Compuerta 3 de J-5: ¿la persona está en `mail.senders` del tipo? (falso si el tipo no tiene `mail:`). */
-export function remitentePermitido(deps: AdminDeps, slot: IntakeSlot, p: Persona): boolean {
-  if (!slot.mail) return false
-  if (slot.mail.casillas.includes(p.email)) return true
-  return slot.mail.steward && esStewardDe(deps, slot, p)
+  return { email, isAdmin, groups }
 }
 
 const puedeCargarElCanal = (principal: ServicePrincipal, slot: IntakeSlot): boolean => principal.superficies.includes(`cargar:${slot.id}`)
@@ -204,7 +178,7 @@ const puedeCargarElCanal = (principal: ServicePrincipal, slot: IntakeSlot): bool
 const enCurso = new Set<string>()
 
 /** Lo que la persona lee cuando un archivo no le está permitido: UN solo motivo y UN solo texto. Por qué
- *  (sin `mail:`, fuera del canal, fuera de `senders`) queda en la auditoría, no en su correo. */
+ *  (sin `mail:`, fuera del canal, no lo carga por pantalla) queda en la auditoría, no en su correo. */
 const TEXTO_NO_AUTORIZADO = (nombre: string): string => `No puedes enviar «${nombre}» por correo.`
 const TEXTO_LOTE = 'No se cargó: otro archivo del mismo correo no se pudo cargar.'
 
@@ -264,9 +238,10 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
   try {
     const p = await resolverPersona(deps, persona)
     const todos = deps.intakeSlots ?? []
-    // Los tipos donde la persona es remitente declarado por ESTE canal. Se enruta solo sobre ellos,
-    // como la pantalla enruta sobre los tipos de quien sube.
-    const suyos = todos.filter((s) => s.mail && puedeCargarElCanal(principal, s) && remitentePermitido(deps, s, p))
+    // Lo que la persona puede cargar POR LA PANTALLA (la misma función que `/cargar`), abierto al correo
+    // y al alcance de ESTE canal. Se enruta solo sobre eso, como la pantalla enruta sobre los suyos.
+    const deLaPantalla = new Set(tiposQuePuedeCargar(deps, p).tipos.map((s) => s.id))
+    const suyos = todos.filter((s) => s.mail === true && puedeCargarElCanal(principal, s) && deLaPantalla.has(s.id))
     if (!suyos.length) return noDeclarado('remitente-no-declarado')
 
     let previas: Awaited<ReturnType<typeof findUploadsByActo>>
@@ -356,7 +331,7 @@ export async function atenderCargaServicio(deps: AdminDeps, req: IncomingMessage
       if (enTodos.kind === 'aqui' || enTodos.kind === 'va' || enTodos.kind === 'elegir') {
         // Calza con un tipo que no es suyo: la compuerta que falla (J-5) va a la auditoría.
         const s = enTodos.kind === 'elegir' ? enTodos.candidatos[0]! : enTodos.slot
-        detalle[a.filename] = !s.mail ? `slot-sin-correo:${s.id}` : !puedeCargarElCanal(principal, s) ? `fuera-del-canal:${s.id}` : `remitente-no-autorizado:${s.id}`
+        detalle[a.filename] = !s.mail ? `slot-sin-correo:${s.id}` : !puedeCargarElCanal(principal, s) ? `fuera-del-canal:${s.id}` : `no-lo-carga-por-pantalla:${s.id}`
         fuera.push({ nombre: a.filename, estado: 'no-autorizado', motivo: 'no-autorizado', texto: TEXTO_NO_AUTORIZADO(a.filename) })
       } else sinRuta.push({ nombre: a.filename, estado: 'no-enruta', motivo: 'ninguno', texto: await textoNinguno(deps, suyos, a.filename) })
     }

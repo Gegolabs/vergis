@@ -43,12 +43,39 @@ import {
   type DesenlaceCodigoConteo,
   type GuiaResuelta,
 } from '@vergis/capabilities'
+import { manageableDomains } from '@vergis/capabilities'
 import { nombreCanonico, slotsQueCalzan, describirPatron, IDS_RESERVADOS_DE_LA_PUERTA } from '../packages/capabilities/src/intake'
 import { readMultipart } from './multipart'
 import { esCargaVivida, type IntakeOrigen } from '../packages/capabilities/src/governance-store'
 import { shellNav, send, redirect, readForm, requireCsrf, chip, aviso, ficha, filaCarga, pasos, plegado, zonaSubida, fecha, FECHAS_LOCALES_JS } from './ui'
 import { estadoVisible, guiaDeCarga, historiaDeIntentos, lineaDeAviso, motivoDeRechazo, cargasHref, type ContextoEstado, type IntakeUploadEvent } from './admin-cargas'
 import type { AdminDeps } from './admin'
+
+// ─── Quién carga qué (la regla ÚNICA de la pantalla y del correo) ───────────────────────────────
+
+/** Lo que el nodo sabe de quien carga, resuelto por request (los grupos, contra el store). */
+export interface QuienCarga {
+  email: string
+  isAdmin: boolean
+  /** Grupos de Mira de la identidad (`groupsOf`). */
+  groups: string[]
+}
+
+/**
+ * Los dominios que la identidad gestiona y los TIPOS DE ARCHIVO que puede cargar: admin o steward de
+ * todos los dominios (`default-steward-groups`) ⇒ todos; si no, los dominios donde `canManageDomain` la
+ * admite (por correo o por grupo). La usan la pantalla `/cargar` (`cargarContexto`) y la carga por
+ * correo (`/cargar/servicio`): es una sola función para que las dos puertas no puedan divergir
+ * (decisión de César, 2026-12-29: por correo carga quien puede cargar ese tipo por la pantalla).
+ * El permiso de USO de un PI (dueño, colaborador, lector) no entra: cargar es gestión de dominio.
+ */
+export function tiposQuePuedeCargar(deps: Pick<AdminDeps, 'domains' | 'domainStewardGroups' | 'intakeSlots'>, q: QuienCarga): { dominios: DomainDecl[]; tipos: IntakeSlot[] } {
+  const todos = deps.domains ?? []
+  const stewardAll = !!deps.domainStewardGroups?.length && q.groups.some((g) => deps.domainStewardGroups!.includes(g))
+  const dominios = q.isAdmin || stewardAll ? todos : manageableDomains(todos, q.email, q.isAdmin, q.groups)
+  const ids = new Set(dominios.map((d) => d.id))
+  return { dominios, tipos: (deps.intakeSlots ?? []).filter((s) => ids.has(s.domain ?? '')) }
+}
 
 // ─── La decisión del destino (la puerta) ────────────────────────────────────────────────────────
 

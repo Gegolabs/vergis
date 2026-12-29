@@ -32,13 +32,18 @@ import { createRequestHandler, type RouteDeps } from '../server/routes'
 import { createIdentity } from '../server/identity'
 import { ServiceProjection, createServiceAccessLog, createRenovador, type ServiceAccessLog } from '../server/service-identity'
 import { leerCabecerasDelActo } from '../server/cargar-servicio'
+import { tiposQuePuedeCargar } from '../server/cargar'
 import { messageIdDeActo } from '../server/intake-loop'
 import type { Report } from '../server/discovery'
 
 const ADMIN = 'admin@ejemplo.test'
 const STEWARD = 'steward@ejemplo.test'
-const CASILLA = 'precios@ejemplo.test'
+/** Responsable del dominio `finanzas` (no de `comercial`). */
+const FINANZAS = 'precios@ejemplo.test'
 const EXTRANO = 'nadie@ejemplo.test'
+/** Tiene permiso de USO de un PI (lector) y no es responsable de ningún dominio. */
+const LECTOR_PI = 'lector@ejemplo.test'
+const DOMINIOS = parseDomainsConfig({ domains: [{ id: 'comercial', label: 'Comercial', stewards: [STEWARD] }, { id: 'finanzas', label: 'Finanzas', stewards: [FINANZAS] }] })
 const QW04: Report = { code: 'QW-04', slug: 'qw-04', name: 'Asistencia', specName: 'Asistencia', specPath: '/a.yaml', proto: 'mira', tables: ['t'], databaseRefs: [] }
 const enDias = (d: number): string => new Date(Date.now() + d * 86_400_000).toISOString()
 const enHoras = (h: number): string => new Date(Date.now() + h * 3_600_000).toISOString()
@@ -46,10 +51,10 @@ const ts = { workspaceId: 'W', lakehouseId: 'L' }
 
 const SLOTS = {
   slots: [
-    { id: 'ventas', label: 'Ventas', domain: 'comercial', accept: 'Ventas*.xlsx', target: { ...ts, path: 'Files/intake/ventas' }, trigger: { processRef: 'P_VENTAS' }, mail: { senders: 'steward' } },
-    { id: 'stock', label: 'Stock', domain: 'comercial', accept: 'Stock*.xlsx', target: { ...ts, path: 'Files/intake/stock' }, trigger: { processRef: 'P_STOCK' }, mail: { senders: ['steward'] } },
+    { id: 'ventas', label: 'Ventas', domain: 'comercial', accept: 'Ventas*.xlsx', target: { ...ts, path: 'Files/intake/ventas' }, trigger: { processRef: 'P_VENTAS' }, mail: true },
+    { id: 'stock', label: 'Stock', domain: 'comercial', accept: 'Stock*.xlsx', target: { ...ts, path: 'Files/intake/stock' }, trigger: { processRef: 'P_STOCK' }, mail: true },
     { id: 'interno', label: 'Interno', domain: 'comercial', accept: 'Interno*.xlsx', target: { ...ts, path: 'Files/intake/interno' }, trigger: { processRef: 'P_INTERNO' } },
-    { id: 'precios', label: 'Precios', domain: 'comercial', accept: 'Precios*.xlsx', target: { ...ts, path: 'Files/intake/precios' }, trigger: { processRef: 'P_PRECIOS' }, mail: { senders: [CASILLA] } },
+    { id: 'precios', label: 'Precios', domain: 'finanzas', accept: 'Precios*.xlsx', target: { ...ts, path: 'Files/intake/precios' }, trigger: { processRef: 'P_PRECIOS' }, mail: true },
   ],
 }
 
@@ -105,7 +110,7 @@ async function mundo(opts: { store?: SqliteGovernanceStore; escritor?: IssuedTok
     entities: ENT,
     mdStore: await SqliteMasterDataStore.open(null, ENT),
     adminStore: await SqliteAdminStore.open(null, [ADMIN]),
-    domains: parseDomainsConfig({ domains: [{ id: 'comercial', label: 'Comercial', stewards: [STEWARD] }] }),
+    domains: DOMINIOS,
     intakeSlots: slots,
     intake,
     intakeUploads: store,
@@ -204,24 +209,17 @@ const detalleAuditado = (m: Mundo, nombre: string): unknown =>
   [...m.audit].reverse().filter((e) => e['type'] === 'intake-servicio').flatMap((e) => e['archivos'] as Record<string, unknown>[]).find((a) => a['nombre'] === nombre)?.['detalle']
 const pedir = async (m: Mundo, path: string, token: string, method = 'GET'): Promise<number> => (await fetch(m.base + path, { method, headers: { authorization: `Bearer ${token}` } })).status
 
-describe('P3 · el bloque `mail:` del slot', () => {
-  it('parsea `steward`, la lista y las casillas; un slot sin `mail:` no lo tiene', () => {
-    const s = parseIntakeConfig(SLOTS)
-    expect(s.find((x) => x.id === 'ventas')!.mail).toEqual({ steward: true, casillas: [] })
-    expect(s.find((x) => x.id === 'precios')!.mail).toEqual({ steward: false, casillas: [CASILLA] })
-    expect(s.find((x) => x.id === 'interno')!.mail).toBeUndefined()
-    expect(parseMail({ senders: ['steward', 'a@b.cl'] }, 's')).toEqual({ steward: true, casillas: ['a@b.cl'] })
+describe('P3 · el bloque `mail:` del slot: solo abre el tipo al correo', () => {
+  it('`mail: true` abre; un slot sin `mail:` queda cerrado', () => {
+    const sl = parseIntakeConfig(SLOTS)
+    expect(sl.find((x) => x.id === 'ventas')!.mail).toBe(true)
+    expect(sl.find((x) => x.id === 'interno')!.mail).toBeUndefined()
+    expect(parseMail(true, 's')).toBe(true)
   })
-  it('es estricto: clave desconocida, vacío, mayúsculas, no-dirección, repetidos y `mail: null` se acusan', () => {
-    expect(() => parseMail({ senders: 'steward', reply: 'x' }, 's')).toThrow(/clave desconocida 'reply'/)
-    expect(() => parseMail({}, 's')).toThrow(/senders es obligatorio/)
-    expect(() => parseMail({ senders: [] }, 's')).toThrow(/vacío/)
-    expect(() => parseMail({ senders: ['A@b.cl'] }, 's')).toThrow(/minúsculas/)
-    expect(() => parseMail({ senders: ['no-es-correo'] }, 's')).toThrow(/forma de dirección/)
-    expect(() => parseMail({ senders: ['a@b.cl, c@d.cl'] }, 's')).toThrow(/forma de dirección/)
-    expect(() => parseMail({ senders: ['steward', 'steward'] }, 's')).toThrow(/repetido/)
-    expect(() => parseMail({ senders: ['a@b.cl', 'a@b.cl'] }, 's')).toThrow(/repetida/)
-    expect(() => parseIntakeConfig({ slots: [{ id: 'a', target: { ...ts, path: 'Files/a' }, mail: null }] })).toThrow(/mail debe ser un mapa/)
+  it('es estricto: `senders` (la lista de borrador), `false`, `null`, un texto o un mapa vacío se acusan', () => {
+    expect(() => parseMail({ senders: 'steward' }, 's')).toThrow(/solo admite 'true'.*'senders'/)
+    expect(() => parseIntakeConfig({ slots: [{ id: 'a', target: { ...ts, path: 'Files/a' }, mail: { senders: ['steward', 'x@y.cl'] } }] })).toThrow(/'a'.mail solo admite 'true'/)
+    for (const v of [false, null, 'true', 1, {}, []]) expect(() => parseMail(v, 's'), JSON.stringify(v)).toThrow(/solo admite 'true'/)
   })
   it('`servicio` es un id de slot reservado (es la ruta del canal)', () => {
     expect(() => parseIntakeConfig({ slots: [{ id: 'servicio', target: { ...ts, path: 'Files/a' } }] })).toThrow(/'servicio' está reservado/)
@@ -384,7 +382,7 @@ describe('P1 · POST /cargar/servicio', () => {
     expect(m.disparos.length).toBe(2)
   })
 
-  it('una persona fuera de senders ⇒ 403 remitente-no-declarado (el canal no le contesta); nada cargado', async () => {
+  it('una persona que no carga nada por pantalla ⇒ 403 remitente-no-declarado (el canal no le contesta); nada cargado', async () => {
     const r = await cargar(m, EXTRANO, [{ nombre: 'Ventas enero.xlsx' }])
     expect(r.status).toBe(403)
     expect(r.body).toMatchObject({ error: 'remitente-no-declarado', motivo: 'remitente-no-declarado', remitente_declarado: false, archivos: [] })
@@ -393,28 +391,45 @@ describe('P1 · POST /cargar/servicio', () => {
     expect(await m.store.listUploads('ventas', 5)).toEqual([])
   })
 
-  it('un admin sin `steward` en senders ⇒ 403; con `steward`, el admin abre (la regla de /cargar)', async () => {
-    const r = await cargar(m, ADMIN, [{ nombre: 'Precios 2027.xlsx' }])
+  it('carga por correo quien puede cargar ese tipo por pantalla: el responsable de OTRO dominio no; el del suyo sí', async () => {
+    const r = await cargar(m, STEWARD, [{ nombre: 'Precios 2027.xlsx' }])
     expect(r.status).toBe(403)
     // a la persona, un solo motivo y un solo texto; la compuerta que falló, en la auditoría
     expect(r.body.archivos?.[0]).toMatchObject({ estado: 'no-autorizado', motivo: 'no-autorizado', texto: 'No puedes enviar «Precios 2027.xlsx» por correo.' })
     expect(r.body.archivos?.[0]?.['tipo']).toBeUndefined()
-    expect(detalleAuditado(m, 'Precios 2027.xlsx')).toBe('remitente-no-autorizado:precios')
+    expect(detalleAuditado(m, 'Precios 2027.xlsx')).toBe('no-lo-carga-por-pantalla:precios')
     expect(m.puts).toEqual([])
-    // control: la casilla declarada sí carga ese tipo, y el admin sí carga uno con `steward`
-    expect((await cargar(m, CASILLA, [{ nombre: 'Precios 2027.xlsx' }])).status).toBe(200)
-    expect((await cargar(m, ADMIN, [{ nombre: 'Ventas febrero.xlsx' }])).status).toBe(200)
+    // control: el responsable de finanzas sí lo carga
+    expect((await cargar(m, FINANZAS, [{ nombre: 'Precios 2027.xlsx' }])).status).toBe(200)
+    expect(m.puts).toEqual([{ slot: 'precios', filename: 'Precios 2027.xlsx' }])
   })
 
-  it('un admin cuando ningún tipo del canal tiene `steward` ⇒ 403 remitente-no-declarado', async () => {
+  it('el admin carga cualquier tipo abierto al correo, igual que en pantalla', async () => {
+    expect((await cargar(m, ADMIN, [{ nombre: 'Precios 2028.xlsx' }])).status).toBe(200)
+    expect((await cargar(m, ADMIN, [{ nombre: 'Ventas febrero.xlsx' }])).status).toBe(200)
+    // control: un tipo SIN `mail:` sigue cerrado también para el admin
+    expect((await cargar(m, ADMIN, [{ nombre: 'Interno q2.xlsx' }])).status).toBe(403)
+  })
+
+  it('quien solo tiene permiso de USO de un PI (lector) no carga: 403 remitente-no-declarado', async () => {
+    await m.store.setGrant('QW-04', 'user', LECTOR_PI, 'viewer', ADMIN)
+    const r = await cargar(m, LECTOR_PI, [{ nombre: 'Ventas lector.xlsx' }])
+    expect(r.status).toBe(403)
+    expect(r.body).toMatchObject({ motivo: 'remitente-no-declarado', remitente_declarado: false })
+    expect(m.puts).toEqual([])
+    // control: el responsable del dominio, con el mismo archivo, sí
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas lector.xlsx' }])).status).toBe(200)
+  })
+
+  it('si la persona no carga por pantalla ningún tipo del canal ⇒ 403 remitente-no-declarado', async () => {
     await m.store.upsertServiceIdentity({ id: 'servicio:solo-precios', patrocinador: ADMIN, modo: 'escritura', superficies: ['cargar:precios'], vence: enDias(5) }, ADMIN)
     const t = await m.store.issueServiceToken({ identityId: 'servicio:solo-precios', by: ADMIN, instancia: 'banco' })
     await m.proj.refresh(m.store)
-    const r = await cargar(m, ADMIN, [{ nombre: 'Precios 2027.xlsx' }], { token: t.token })
+    const r = await cargar(m, STEWARD, [{ nombre: 'Precios 2027.xlsx' }], { token: t.token })
     expect(r.status).toBe(403)
     expect(r.body.error).toBe('remitente-no-declarado')
-    // control: con el mismo token, la casilla declarada carga
-    expect((await cargar(m, CASILLA, [{ nombre: 'Precios 2027.xlsx' }], { token: t.token })).status).toBe(200)
+    // control: con el mismo token, el responsable de finanzas carga
+    expect((await cargar(m, FINANZAS, [{ nombre: 'Precios 2027.xlsx' }], { token: t.token })).status).toBe(200)
   })
 
   it('un slot sin `mail:` aunque el token tenga su superficie ⇒ 403 slot-sin-correo', async () => {
@@ -461,17 +476,17 @@ describe('P1 · POST /cargar/servicio', () => {
     expect((await cargar(m, 'Steward@ejemplo.test', [{ nombre: 'Ventas x.xlsx' }])).status).toBe(400)
     // una sola dirección: ni lista con coma, ni espacios, ni nombre visible
     // (el acto lleva `from` igual a la cabecera: lo único que puede rechazar es la forma de la dirección)
-    for (const p of [`${STEWARD},${CASILLA}`, `${STEWARD}, ${CASILLA}`, `steward @ejemplo.test`, `steward <${STEWARD}>`]) {
+    for (const p of [`${STEWARD},${FINANZAS}`, `${STEWARD}, ${FINANZAS}`, `steward @ejemplo.test`, `steward <${STEWARD}>`]) {
       const r = await cargar(m, p, [{ nombre: 'Ventas x.xlsx' }])
       expect(r.status, JSON.stringify(p)).toBe(400)
       expect(String(r.body.detalle), JSON.stringify(p)).toContain('x-vergis-a-nombre-de')
     }
-    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas x.xlsx' }], { headers: { 'x-vergis-acto': acto(CASILLA, nuevoMsgId()) } })).body.error).toBe('cabecera-invalida')
+    expect((await cargar(m, STEWARD, [{ nombre: 'Ventas x.xlsx' }], { headers: { 'x-vergis-acto': acto(FINANZAS, nuevoMsgId()) } })).body.error).toBe('cabecera-invalida')
     expect((await cargar(m, STEWARD, [{ nombre: 'Ventas x.xlsx' }], { headers: { 'x-vergis-acto': acto(STEWARD, nuevoMsgId(), { reply_to: 'x@y.cl' }) } })).status).toBe(400)
     expect((await cargar(m, STEWARD, [{ nombre: 'Ventas x.xlsx' }], { headers: { 'x-vergis-acto': acto(STEWARD, 'sin-angulos') } })).status).toBe(400)
     // dos `X-Vergis-A-Nombre-De` por el cable
     const doble = await new Promise<number>((ok, ko) => {
-      const req = httpRequest(m.base + '/cargar/servicio', { method: 'POST', headers: { authorization: `Bearer ${m.escritor.token}`, 'content-type': `multipart/form-data; boundary=${B}`, 'x-vergis-a-nombre-de': [STEWARD, CASILLA], 'x-vergis-acto': acto(STEWARD, nuevoMsgId()) } }, (res) => {
+      const req = httpRequest(m.base + '/cargar/servicio', { method: 'POST', headers: { authorization: `Bearer ${m.escritor.token}`, 'content-type': `multipart/form-data; boundary=${B}`, 'x-vergis-a-nombre-de': [STEWARD, FINANZAS], 'x-vergis-acto': acto(STEWARD, nuevoMsgId()) } }, (res) => {
         res.resume()
         ok(res.statusCode ?? 0)
       })
@@ -666,5 +681,21 @@ describe('P1 · la renovación (J-6)', () => {
     } finally {
       await b.cerrar()
     }
+  })
+})
+
+describe('la regla única: `tiposQuePuedeCargar` (la usan la pantalla y el correo)', () => {
+  const slots = parseIntakeConfig(SLOTS)
+  const deps = { domains: DOMINIOS, domainStewardGroups: ['centro-excelencia'], intakeSlots: slots }
+  const ids = (q: Parameters<typeof tiposQuePuedeCargar>[1]): string[] => tiposQuePuedeCargar(deps, q).tipos.map((x) => x.id).sort()
+  it('admin ⇒ todos; steward de todos los dominios por grupo ⇒ todos; responsable ⇒ los de su dominio; lector ⇒ ninguno', () => {
+    expect(ids({ email: ADMIN, isAdmin: true, groups: [] })).toEqual(['interno', 'precios', 'stock', 'ventas'])
+    expect(ids({ email: 'cex@ejemplo.test', isAdmin: false, groups: ['centro-excelencia'] })).toEqual(['interno', 'precios', 'stock', 'ventas'])
+    expect(ids({ email: STEWARD, isAdmin: false, groups: [] })).toEqual(['interno', 'stock', 'ventas'])
+    expect(ids({ email: FINANZAS, isAdmin: false, groups: [] })).toEqual(['precios'])
+    expect(ids({ email: LECTOR_PI, isAdmin: false, groups: [] })).toEqual([])
+    // control: el mismo lector, puesto como responsable por un grupo que el dominio nombra, sí carga
+    const conGrupo = { ...deps, domains: parseDomainsConfig({ domains: [{ id: 'finanzas', label: 'Finanzas', stewards: ['group:tesoreria'] }] }) }
+    expect(tiposQuePuedeCargar(conGrupo, { email: LECTOR_PI, isAdmin: false, groups: ['tesoreria'] }).tipos.map((x) => x.id)).toEqual(['precios'])
   })
 })
