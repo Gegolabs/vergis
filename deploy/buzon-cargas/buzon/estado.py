@@ -41,7 +41,7 @@ class Estado:
     def __init__(self, ruta: str, reloj=time.time):
         self.ruta = ruta
         self.reloj = reloj
-        self.datos = {"mensajes": {}, "reintentos": {}, "topes": {}, "detenido": None}
+        self.datos = {"mensajes": {}, "reintentos": {}, "topes": {}, "declarados": {}, "fallas": {}, "detenido": None}
         if os.path.exists(ruta):
             with open(ruta, "rb") as f:
                 cargado = json.loads(f.read() or b"{}")
@@ -63,6 +63,7 @@ class Estado:
     def olvidar(self, graph_id: str) -> None:
         cambio = self.datos["mensajes"].pop(graph_id, None) is not None
         cambio = self.datos["reintentos"].pop(graph_id, None) is not None or cambio
+        cambio = self.datos["fallas"].pop(graph_id, None) is not None or cambio
         if cambio:
             self.guardar()
 
@@ -80,6 +81,12 @@ class Estado:
         self.guardar()
         return r["intentos"]
 
+    def contar_falla(self, graph_id: str) -> int:
+        n = int(self.datos["fallas"].get(graph_id, 0)) + 1
+        self.datos["fallas"][graph_id] = n
+        self.guardar()
+        return n
+
     # --- topes por hora -----------------------------------------------------------------------
     def consumir_tope(self, clave: str, tope: int) -> bool:
         """True si todavía cabe un envío para `clave` en la última hora (y lo descuenta)."""
@@ -96,13 +103,13 @@ class Estado:
 
     # --- remitentes que el nodo ya reconoció como declarados ----------------------------------
     def conocer_declarado(self, direccion: str) -> None:
-        conocidos = self.datos.setdefault("declarados", {})
+        conocidos = self.datos["declarados"]
         if direccion not in conocidos:
             conocidos[direccion] = self.reloj()
             self.guardar()
 
     def es_declarado_conocido(self, direccion: str) -> bool:
-        return direccion in self.datos.get("declarados", {})
+        return direccion in self.datos["declarados"]
 
     # --- detención ---------------------------------------------------------------------------
     def detener(self, motivo: str) -> None:

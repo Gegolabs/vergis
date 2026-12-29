@@ -72,8 +72,14 @@ class CaminoFeliz(Base):
         self.assertEqual(tipos, ["mover", "responder"])
         self.assertEqual(self.movidos()[0][2], self.carpeta_de("procesados"))
         self.assertEqual(self.respuestas()[0][2], [DE])
-        self.assertEqual(self.g.enviados[0]["replyTo"], [])
-        self.assertIn("Recibimos 1 planilla", self.g.enviados[0]["body"]["content"])
+        # En el hilo, con las marcas de mensaje automático.
+        mime = self.g.enviados[0]["mime"]
+        self.assertEqual(mime["In-Reply-To"], "<abc123@ejemplo.cl>")
+        self.assertEqual(mime["Auto-Submitted"], "auto-replied")
+        self.assertEqual(mime["X-Auto-Response-Suppress"], "All")
+        self.assertTrue(mime["Subject"].startswith("Re: "))
+        self.assertNotIn("otro@malo.cl", str(mime))
+        self.assertIn("Recibimos 1 planilla", self.g.enviados[0]["texto"])
         # Los adjuntos se bajaron por /$value.
         self.assertTrue(any(r[1].endswith("/attachments/a1/$value") for r in self.g.rutas))
         # La credencial de renovación rotó y quedó en su archivo 600.
@@ -148,7 +154,8 @@ class CompuertasDelCiclo(Base):
         self.assertEqual(self.movidos()[0][2], self.carpeta_de("cuarentena"))
 
     def test_remitente_no_declarado_silencio(self):
-        self.n.respuestas.append((403, {"motivo": "remitente-no-declarado"}))
+        self.n.respuestas.append((403, {"estado": "rechazado", "error": "remitente-no-declarado",
+                                         "motivo": "remitente-no-declarado", "remitente_declarado": False}))
         self.g.agregar("m1", cabeceras(), [planilla()])
         self.lector.ciclo()
         self.assertEqual(len(self.n.cargas), 1)
@@ -162,7 +169,7 @@ class CompuertasDelCiclo(Base):
         self.lector.ciclo()
         self.assertEqual(self.n.cargas, [])
         self.assertEqual(len(self.respuestas()), 1)
-        texto = self.g.enviados[0]["body"]["content"]
+        texto = self.g.enviados[0]["texto"]
         self.assertIn("macro.xlsx", texto)
         self.assertNotIn("OC_2026-12.xlsx", texto)
         self.assertEqual([e[0] for e in self.g.eventos], ["mover", "responder"])
@@ -178,7 +185,7 @@ class CompuertasDelCiclo(Base):
         self.g.agregar("m1", cabeceras(), [planilla("a1", "x.xlsx", b"%PDF-1.7"), planilla("a2", "b.xlsx", bomba(30 * 1024 * 1024))])
         self.lector.ciclo()
         self.assertEqual(self.n.cargas, [])
-        texto = self.g.enviados[0]["body"]["content"]
+        texto = self.g.enviados[0]["texto"]
         self.assertIn("x.xlsx", texto)
         self.assertIn("b.xlsx", texto)
 
@@ -187,34 +194,36 @@ class CompuertasDelCiclo(Base):
         self.g.agregar("m1", cabeceras(), [FIRMA_IMG])
         self.lector.ciclo()
         self.assertEqual(self.n.cargas, [])
-        self.assertIn("no trae planillas", self.g.enviados[0]["body"]["content"])
+        self.assertIn("no trae planillas", self.g.enviados[0]["texto"])
 
 
 class Idempotencia(Base):
     def test_correo_repetido_ya_procesado_no_responde(self):
-        self.n.respuestas.append((200, {"estado": "ya-procesado"}))
+        self.n.respuestas.append((200, {"estado": "ya-procesado", "remitente_declarado": True}))
         self.g.agregar("m1", cabeceras(), [planilla()])
         self.lector.ciclo()
         self.assertEqual(self.respuestas(), [])
         self.assertEqual(self.movidos()[0][2], self.carpeta_de("procesados"))
 
     def test_archivo_repetido_en_otro_correo(self):
-        self.n.respuestas.append((200, {"estado": "ya-estaba", "mensaje": "ese archivo ya estaba cargado el 2026-12-20."}))
+        self.n.respuestas.append((200, {"estado": "ya-estaba", "remitente_declarado": True,
+                                         "mensaje": "ese archivo ya estaba cargado el 2026-12-20."}))
         self.g.agregar("m1", cabeceras(), [planilla()])
         self.lector.ciclo()
         self.assertEqual(len(self.respuestas()), 1)
-        self.assertIn("ya estaba cargado el 2026-12-20", self.g.enviados[0]["body"]["content"])
+        self.assertIn("ya estaba cargado el 2026-12-20", self.g.enviados[0]["texto"])
 
     def test_rechazo_del_nodo_a_remitente_declarado(self):
-        self.n.respuestas.append((422, {"mensaje": "«x.xlsx» no corresponde a ningún tipo de archivo.", "remitente_declarado": True}))
+        self.n.respuestas.append((400, {"estado": "rechazado", "error": "no-enruta", "remitente_declarado": True,
+                                         "mensaje": "«x.xlsx» no corresponde a ningún tipo de archivo."}))
         self.g.agregar("m1", cabeceras(), [planilla()])
         self.lector.ciclo()
         self.assertEqual(len(self.respuestas()), 1)
-        self.assertIn("ningún tipo de archivo", self.g.enviados[0]["body"]["content"])
+        self.assertIn("ningún tipo de archivo", self.g.enviados[0]["texto"])
         self.assertTrue(self.estado.es_declarado_conocido(DE))
 
-    def test_rechazo_del_nodo_sin_remitente_declarado_es_silencio(self):
-        self.n.respuestas.append((403, {"mensaje": "no autorizado"}))
+    def test_cabecera_invalida_es_silencio_y_cuarentena(self):
+        self.n.respuestas.append((400, {"estado": "rechazado", "error": "cabecera-invalida", "detalle": "x"}))
         self.g.agregar("m1", cabeceras(), [planilla()])
         self.lector.ciclo()
         self.assertEqual(self.respuestas(), [])
@@ -295,6 +304,112 @@ class Reintentos(Base):
         self.assertNotIn("m1", self.g.bandeja)
         self.assertEqual(len(self.respuestas()), 1)
         self.assertIsNone(self.estado.disposicion("m1"))
+
+
+class ParcheDelJuicio(Base):
+    def test_200_sin_estado_no_es_cargado(self):
+        cuerpos = ({"archivos": []}, {"estado": "otra-cosa"}, b"<html>ok</html>")
+        for i, cuerpo in enumerate(cuerpos):
+            self.n.respuestas.append((200, cuerpo))
+            imid = f"<s{i}@ejemplo.cl>"
+            self.g.agregar(f"s{i}", cabeceras(Message_ID=imid), [planilla()], imid=imid)
+        self.lector.ciclo()
+        self.assertEqual(len(self.n.cargas), 3)
+        self.assertEqual(self.respuestas(), [])
+        self.assertEqual([e[2] for e in self.movidos()], [self.carpeta_de("cuarentena")] * 3)
+        self.assertEqual(len(self.avisos()), 3)
+
+    def test_403_html_detiene_no_es_silencio(self):
+        self.n.respuestas.append((403, b"<html>prohibido</html>"))
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertTrue(self.estado.detenido)
+        self.assertEqual(self.movidos(), [])
+
+    def test_403_no_autorizado_de_remitente_declarado_se_contesta(self):
+        self.n.respuestas.append((403, {"estado": "rechazado", "error": "no-autorizado", "remitente_declarado": True,
+                                        "mensaje": "«OC.xlsx»: no estás autorizado para este tipo de archivo."}))
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertIn("no estás autorizado", self.g.enviados[0]["texto"])
+
+    def test_el_nodo_redirige_y_no_recibe_otra_peticion(self):
+        self.n.redirigir = True
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertEqual(self.n.peticiones, 1)  # el 302 no se siguió: el token no viajó a /robar
+        self.assertEqual(self.g.eventos, [])
+        self.assertFalse(self.estado.detenido)
+
+    def test_graph_redirige_y_no_recibe_otra_peticion(self):
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.g.redirigir = True
+        antes = len(self.g.rutas)
+        self.lector.ciclo()
+        # Token + la primera petición autenticada; ninguna a /otra.
+        self.assertFalse(any("/otra" in r[1] for r in self.g.rutas))
+        self.assertEqual(len(self.g.rutas) - antes, 2)
+
+    def test_casilla_fuera_de_to_y_cc_va_a_cuarentena(self):
+        # Replay: un correo legítimo (DKIM y DMARC en verde) dirigido a otra persona, reenviado a la casilla.
+        self.g.agregar("m1", cabeceras(To="alguien@ejemplo.cl"), [planilla()])
+        self.lector.ciclo()
+        self.assertEqual(self.n.cargas, [])
+        self.assertEqual(self.respuestas(), [])
+        self.assertEqual(self.movidos()[0][2], self.carpeta_de("cuarentena"))
+
+    def test_casilla_en_cc_sirve(self):
+        self.g.agregar("m1", cabeceras(To="alguien@ejemplo.cl", Cc="Cargas <CARGAS@cliente.example>"), [planilla()])
+        self.lector.ciclo()
+        self.assertEqual(len(self.n.cargas), 1)
+
+    def test_declarado_solo_si_el_nodo_lo_dice(self):
+        self.n.respuestas.append((200, {"estado": "cargado"}))  # sin remitente_declarado
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertFalse(self.estado.es_declarado_conocido(DE))
+
+    def test_ya_procesado_no_ensena_declarado(self):
+        self.n.respuestas.append((200, {"estado": "ya-procesado", "remitente_declarado": True}))
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertFalse(self.estado.es_declarado_conocido(DE))
+
+    def test_declarados_sobreviven_a_un_reinicio(self):
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        self.lector.ciclo()
+        self.assertTrue(Estado(self.cfg.estado_archivo).es_declarado_conocido(DE))
+
+    def test_la_bandeja_se_pagina(self):
+        self.g.por_pagina = 2
+        for i in range(5):
+            imid = f"<p{i}@ejemplo.cl>"
+            self.g.agregar(f"p{i}", cabeceras(Message_ID=imid), [planilla()], imid=imid)
+        self.lector.ciclo()
+        self.assertEqual(len(self.n.cargas), 5)
+
+    def test_adjuntos_siguen_next_link(self):
+        self.g.agregar("m1", cabeceras(), [planilla("a1", "uno.xlsx"), FIRMA_IMG, planilla("a2", "dos.xlsx")])
+        self.lector.ciclo()
+        self.assertEqual(self.n.cargas[0]["archivos"], ["uno.xlsx", "dos.xlsx"])
+
+    def test_correo_que_falla_siempre_sale_a_cuarentena(self):
+        self.g.agregar("m1", cabeceras(), [planilla()])
+        original = self.lector.procesar
+        self.lector.procesar = lambda gid: (_ for _ in ()).throw(RuntimeError("raro"))
+        for _ in range(4):
+            self.lector.ciclo()
+        self.assertEqual(self.movidos(), [])
+        self.lector.ciclo()
+        self.assertEqual(self.movidos()[0][2], self.carpeta_de("cuarentena"))
+        self.assertEqual(len(self.avisos()), 1)
+        self.lector.procesar = original
+
+    def test_message_id_sin_forma_va_a_cuarentena(self):
+        self.g.agregar("m1", cabeceras(), [planilla()], imid="sin-angulos@ejemplo.cl")
+        self.lector.ciclo()
+        self.assertEqual(self.n.cargas, [])
+        self.assertEqual(self.movidos()[0][2], self.carpeta_de("cuarentena"))
 
 
 class Topes(Base):

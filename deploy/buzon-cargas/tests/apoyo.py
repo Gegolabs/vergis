@@ -3,6 +3,10 @@ reales en 127.0.0.1 (el adaptador Graph y el cliente del nodo se prueban con su 
 
 from __future__ import annotations
 
+import base64
+import email
+import email.policy
+import email.utils
 import io
 import json
 import os
@@ -71,7 +75,8 @@ def cabeceras(**kw) -> list:
         "To": "cargas@cliente.example",
         "Subject": "planilla",
         "Message-ID": "<abc123@ejemplo.cl>",
-        # La forma medida el 29-12 en la casilla real: una sola AR, del receptor de Microsoft.
+        # La forma medida el 29-12 en la casilla real (con dominios de ejemplo): una sola AR, del
+        # receptor de Microsoft, y AuthAs: Anonymous.
         "Authentication-Results": "mx.microsoft.com 1; spf=pass (sender IP is 1.2.3.4) smtp.mailfrom=ejemplo.cl; "
                                   "dkim=pass (signature was verified) header.d=ejemplo.cl;dmarc=pass action=none "
                                   "header.from=ejemplo.cl;compauth=pass reason=100",
@@ -179,6 +184,8 @@ class GraphSimulado(_Servidor):
         self.eventos = []
         self.rutas = []
         self.falla_mover = False
+        self.por_pagina = 1000
+        self.redirigir = False
         self.borradores = {}
         self.enviados = []
         self.avisos = []
@@ -211,6 +218,8 @@ class GraphSimulado(_Servidor):
             return _json(200, {"access_token": self.token, "expires_in": 3600})
         if cab.get("Authorization") != f"Bearer {self.token}":
             return _json(401, {"error": "sin token"})
+        if self.redirigir:
+            return 302, {"Location": f"http://127.0.0.1:{self.puerto}/otra"}, b""
         pref = f"/v1.0/users/{self.casilla}"
         if not p.startswith(pref):
             return _json(403, {"error": "otra casilla"})
@@ -223,11 +232,24 @@ class GraphSimulado(_Servidor):
             self.carpetas[nombre] = "carpeta-" + nombre
             return _json(201, {"id": self.carpetas[nombre], "displayName": nombre})
         if p == "/mailFolders/inbox/messages":
-            return _json(200, {"value": [{"id": g} for g in self.bandeja]})
+            desde = int(q.get("$skip", ["0"])[0])
+            pagina = self.bandeja[desde:desde + self.por_pagina]
+            r = {"value": [{"id": g} for g in pagina]}
+            if desde + self.por_pagina < len(self.bandeja):
+                r["@odata.nextLink"] = f"{self.graph_url}/users/{self.casilla}/mailFolders/inbox/messages?$skip={desde + self.por_pagina}"
+            return _json(200, r)
         if p == "/sendMail":
-            m = json.loads(cuerpo)["message"]
-            self.avisos.append(m)
-            self.eventos.append(("aviso", m["toRecipients"][0]["emailAddress"]["address"]))
+            # Lo que el lector envía va en MIME (base64), como Graph lo admite con text/plain.
+            assert (cab.get("Content-Type") or "").startswith("text/plain"), "sendMail sin MIME"
+            m = email.message_from_bytes(base64.b64decode(cuerpo), policy=email.policy.default)
+            env = {"to": [a.lower() for _, a in email.utils.getaddresses(m.get_all("To", []))],
+                   "texto": m.get_content(), "mime": m}
+            if m["In-Reply-To"]:
+                self.enviados.append(env)
+                self.eventos.append(("responder", m["In-Reply-To"], env["to"]))
+            else:
+                self.avisos.append(env)
+                self.eventos.append(("aviso", env["to"][0]))
             return 202, {}, b""
         partes = p.split("/")  # ['', 'messages', id, ...]
         if len(partes) >= 3 and partes[1] == "messages":
@@ -243,10 +265,15 @@ class GraphSimulado(_Servidor):
                 return _json(200, {"id": gid})
             if resto == ["attachments"]:
                 m = self.mensajes[gid]
-                return _json(200, {"value": [
+                todos = [
                     {"@odata.type": a.get("odata", "#microsoft.graph.fileAttachment"), "id": a["id"], "name": a["name"],
                      "contentType": a.get("contentType", "application/octet-stream"), "size": len(a.get("bytes", b"")),
-                     "isInline": a.get("isInline", False)} for a in m["adjuntos"]]})
+                     "isInline": a.get("isInline", False)} for a in m["adjuntos"]]
+                desde = int(q.get("$skip", ["0"])[0])
+                r = {"value": todos[desde:desde + 1]}
+                if desde + 1 < len(todos):  # una por página: se mide que el lector siga nextLink
+                    r["@odata.nextLink"] = f"{self.graph_url}/users/{self.casilla}/messages/{gid}/attachments?$skip={desde + 1}"
+                return _json(200, r)
             if len(resto) == 3 and resto[0] == "attachments" and resto[2] == "$value":
                 for a in self.mensajes[gid]["adjuntos"]:
                     if a["id"] == resto[1]:
@@ -291,6 +318,8 @@ class NodoSimulado(_Servidor):
         self.cargas = []
         self.renovaciones = 0
         self.falla_renovar = None
+        self.peticiones = 0
+        self.redirigir = False
         self._n = 0
         super().__init__()
 
@@ -300,24 +329,30 @@ class NodoSimulado(_Servidor):
 
     def manejar(self, metodo, ruta, cab, cuerpo):
         bearer = (cab.get("Authorization") or "").removeprefix("Bearer ")
+        self.peticiones += 1
+        if self.redirigir:
+            return 302, {"Location": f"http://127.0.0.1:{self.puerto}/robar"}, b""
         if ruta == "/servicio/renovar" and metodo == "POST":
             if self.falla_renovar:
-                return _json(self.falla_renovar, {"error": "x"})
+                return _json(self.falla_renovar, {"error": "standby" if self.falla_renovar == 409 else "credencial-rechazada", "motivo": "x"})
             if bearer in self.usadas:
                 self.tokens.clear()
-                return _json(401, {"error": "credencial reusada: revocadas"})
+                return _json(401, {"error": "credencial-rechazada", "motivo": "reusada"})
             if bearer != self.renovacion:
-                return _json(401, {"error": "credencial desconocida"})
+                return _json(401, {"error": "credencial-rechazada", "motivo": "desconocida"})
             self.usadas.add(bearer)
             self._n += 1
             self.renovaciones += 1
             self.renovacion = f"vgs_ren_{self._n}"
             token = f"vgs_tok_{self._n}"
             self.tokens.add(token)
-            return _json(200, {"token": token, "vence": "2099-01-01T00:00:00Z", "renovacion": self.renovacion})
+            return _json(200, {"identidad": "servicio:buzon-cargas", "token": token, "token_id": f"t{self._n}",
+                               "vence": "2099-01-01T00:00:00Z", "renovacion": self.renovacion,
+                               "renovacion_id": f"r{self._n}", "renovacion_vence": "2099-02-01T00:00:00Z"})
         if ruta == "/cargar/servicio" and metodo == "POST":
             if bearer not in self.tokens:
-                return _json(401, {"error": "token"})
+                # El despachador de tokens contesta 401 en TEXTO PLANO, no JSON.
+                return 401, {"Content-Type": "text/plain"}, b"token de servicio invalido"
             nombres = [x.split(b'"')[0].decode() for x in cuerpo.split(b'filename="')[1:]]
             self.cargas.append({
                 "a_nombre_de": cab.get("X-Vergis-A-Nombre-De"),
@@ -325,7 +360,13 @@ class NodoSimulado(_Servidor):
                 "archivos": nombres,
                 "campos": cuerpo.count(b'name="file"'),
             })
-            status, obj = self.respuestas.pop(0) if self.respuestas else (200, {"estado": "cargado"})
+            acto = self.cargas[-1]["acto"]
+            assert sorted(acto) == ["authas", "authentication_results", "de", "message_id"], acto
+            assert acto["de"] == self.cargas[-1]["a_nombre_de"]
+            status, obj = self.respuestas.pop(0) if self.respuestas else (200, {"estado": "cargado", "remitente_declarado": True})
+            if isinstance(obj, bytes):
+                return status, {"Content-Type": "text/html"}, obj
+            obj = dict({"archivos": [], "acto_ref": acto["message_id"], "mensaje": ""}, **obj)
             return _json(status, obj)
         return _json(404, {"error": "sin ruta"})
 

@@ -26,6 +26,11 @@ def _valores(cabeceras, nombre: str) -> list:
     return [str(h.get("value", "")) for h in cabeceras if str(h.get("name", "")).strip().lower() == nombre]
 
 
+def valores(cabeceras, nombre: str) -> list:
+    """Los valores (desplegados) de todas las cabeceras `nombre`."""
+    return [_desplegar(v) for v in _valores(cabeceras, nombre)]
+
+
 def _desplegar(valor: str) -> str:
     return re.sub(r"\r?\n[ \t]*", " ", valor).strip()
 
@@ -64,6 +69,13 @@ def es_bucle(cabeceras, casilla: str):
     if casilla.lower() in direcciones:
         return "From es la propia casilla"
     return None
+
+
+def casilla_destinataria(cabeceras, casilla: str) -> bool:
+    """La casilla figura en `To` o `Cc`. Un correo legítimo firmado por DKIM y reenviado a la casilla
+    con otro sobre (replay) no la nombra: no se acepta."""
+    valores = [_desplegar(v) for n in ("to", "cc") for v in _valores(cabeceras, n)]
+    return casilla.lower() in [a.lower() for _, a in getaddresses(valores) if a]
 
 
 # --------------------------------------------------------------------------------------------
@@ -159,9 +171,14 @@ def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=()
         return direccion
     dominio = direccion.rsplit("@", 1)[1]
 
-    ars = [v for v in _valores(cabeceras, CABECERA_AR) if authserv_id(v) == AUTHSERV_MICROSOFT]
+    # Exactamente UNA Authentication-Results en total, y del receptor de Microsoft. Lo medido en la
+    # casilla real (29-12) es eso: una sola. Una segunda, de quien sea, es algo que no sabemos explicar
+    # y va a cuarentena; no se elige «la buena» entre varias.
+    ars = _valores(cabeceras, CABECERA_AR)
     if len(ars) != 1:
-        return Rechazo(f"{len(ars)} Authentication-Results de {AUTHSERV_MICROSOFT} (se exige exactamente una)")
+        return Rechazo(f"{len(ars)} Authentication-Results (se exige exactamente una)")
+    if authserv_id(ars[0]) != AUTHSERV_MICROSOFT:
+        return Rechazo(f"la Authentication-Results no es de {AUTHSERV_MICROSOFT}")
     authas_v = _valores(cabeceras, CABECERA_AUTHAS)
     if len(authas_v) != 1:
         return Rechazo(f"{len(authas_v)} X-MS-Exchange-Organization-AuthAs (se exige exactamente una)")

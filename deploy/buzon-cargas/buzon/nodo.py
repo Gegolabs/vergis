@@ -4,23 +4,28 @@ módulo, para ajustarlo en un solo lugar cuando las rutas del nodo queden fijada
 El lector apunta SIEMPRE al conmutador de anillos (`caddy:8079`, el anillo activo), nunca a un anillo
 fijo. Una request con `Authorization: Bearer vgs_…` la desvía el borde a la ruta de servicio.
 
-Contrato supuesto (P1, construido en paralelo; los supuestos están marcados SUPUESTO):
+Contrato con el nodo (P1, `server/cargar-servicio.ts`, PR #102):
 
 - `POST /servicio/renovar` con `Authorization: Bearer <credencial de renovación vgs_…>`.
-  200 ⇒ JSON `{"token": "vgs_…", "vence": "<ISO-8601>", "renovacion": "vgs_…"}` (SUPUESTO: nombres
-  de campo). La credencial usada queda invalidada: la nueva se escribe en su archivo ANTES de usar
-  el token. 409 ⇒ nodo en espera (se reintenta luego). 401/403 ⇒ credencial muerta o reusada (el
-  lector se detiene). 404 ⇒ el nodo no tiene la ruta (el lector se detiene).
-- `POST /cargar/servicio`, multipart con un campo `file` por adjunto (el mismo nombre de campo que la
-  pantalla, SUPUESTO), con `Authorization: Bearer <token>`, `X-Vergis-A-Nombre-De: <dirección>` y
-  `X-Vergis-Acto: <JSON compacto>` con `message_id`, `de`, `authentication_results` y `authas`
-  (SUPUESTO: el plan pide esos datos, no fija la forma). Respuestas (SUPUESTO: forma del cuerpo):
-    - 200 `{"estado": "cargado" | "ya-procesado" | "ya-estaba", "archivos": [...], "mensaje": "…"}`;
-    - 403 `{"motivo": "remitente-no-declarado"}` ⇒ silencio (J-4);
-    - 400/403/413/422 con `"remitente_declarado": true` y `"mensaje"` ⇒ rechazo de entrada que el
-      lector le contesta al remitente; sin `remitente_declarado: true`, silencio + operador;
-    - 409 / 503 / 502 / 504 / corte ⇒ reintentar el mismo acto más tarde;
-    - 401 ⇒ token vencido: renovar una vez y repetir;
+  200 ⇒ `{identidad, token, token_id, vence, renovacion, renovacion_id, renovacion_vence}`. La
+  credencial usada queda invalidada: la nueva se escribe en su archivo ANTES de usar el token.
+  409 `{error: 'standby'}` ⇒ reintentar luego. 401 `{error: 'credencial-rechazada', motivo}` ⇒ el
+  lector se detiene. 404 ⇒ nodo sin la ruta: el lector se detiene.
+- `POST /cargar/servicio`, multipart con un campo `file` por adjunto, `Authorization: Bearer <token>`,
+  `X-Vergis-A-Nombre-De: <dirección>` y `X-Vergis-Acto`: JSON estricto con exactamente
+  `message_id` (`<id@dominio>`, con ángulos), `de` (igual a `X-Vergis-A-Nombre-De`),
+  `authentication_results` y `authas`. Toda respuesta de la ruta es JSON con `estado`, `archivos[]`,
+  `acto_ref`, `remitente_declarado` y `mensaje` (el texto para la persona):
+    - 200 `cargado` | `ya-estaba` | `ya-procesado`; un 200 sin `estado` conocido es un error propio;
+    - 400 `cabecera-invalida` (sin `remitente_declarado`) ⇒ defecto del lector: cuarentena,
+      operador y silencio. Los demás 400 traen `remitente_declarado: true` ⇒ rechazo que se contesta;
+    - 403 `remitente-no-declarado` (`remitente_declarado: false`) ⇒ silencio (J-4);
+    - 403 `no-autorizado` (`remitente_declarado: true`, `mensaje`) ⇒ rechazo que se contesta;
+    - 403 que no es el JSON de la ruta (HTML de otra capa) ⇒ falla: el lector se detiene;
+    - 413 ⇒ el cuerpo pasa de 60 MB;
+    - 409 `standby` | `acto-en-curso`, 503 `carga-deshabilitada`, 502/504, 3xx o corte ⇒ reintentar el
+      mismo acto más tarde. Un 3xx jamás se sigue: reenviaría el token;
+    - 401 (texto plano del despachador de tokens) ⇒ renovar una vez y repetir, sin parsearlo;
     - 404 ⇒ el nodo volvió a una versión sin la ruta: el lector se detiene.
 """
 
@@ -38,6 +43,17 @@ from dataclasses import dataclass, field
 from .estado import escribir_atomico
 
 _CTL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
+    """Un 3xx no se sigue: se devuelve tal cual como HTTPError. Seguirlo reenviaría `Authorization`
+    (el token de servicio o el de Graph) a otro destino."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+ABRIDOR_SIN_REDIRECCIONES = urllib.request.build_opener(_SinRedirecciones)
 
 
 class NodoDetenido(Exception):
@@ -61,8 +77,11 @@ def _sin_ctl(s: str) -> str:
 
 
 def cabecera_acto(message_id: str, direccion: str, ar: str, authas: str) -> str:
+    mid = _sin_ctl(message_id).strip()
+    if not (mid.startswith("<") and mid.endswith(">")):
+        mid = f"<{mid.strip('<>')}>"
     return json.dumps({
-        "message_id": _sin_ctl(message_id),
+        "message_id": mid,
         "de": direccion,
         "authentication_results": _sin_ctl(ar),
         "authas": _sin_ctl(authas),
@@ -85,27 +104,42 @@ def multipart(archivos: list) -> tuple:
 
 def interpretar(status: int, cuerpo: bytes) -> Resultado:
     """Traduce la respuesta de `POST /cargar/servicio` a lo que el lector hace. Levanta
-    NodoTransitorio / NodoDetenido en los casos que no producen un desenlace del correo."""
-    try:
-        d = json.loads(cuerpo or b"{}")
-        if not isinstance(d, dict):
-            d = {}
-    except ValueError:
-        d = {}
-    mensaje = str(d.get("mensaje") or d.get("error") or "")[:2000]
-    if status in (409, 502, 503, 504):
+    NodoTransitorio / NodoDetenido en los casos que no producen un desenlace del correo.
+    El 401 (texto plano del despachador de tokens) no llega aquí: lo maneja `Nodo.cargar`."""
+    if status in (409, 502, 503, 504) or 300 <= status < 400:
+        # 409 `standby` | `acto-en-curso`; 503 `carga-deshabilitada`; 3xx jamás se sigue.
         raise NodoTransitorio(f"nodo {status}")
     if status == 404:
         raise NodoDetenido("POST /cargar/servicio → 404: el nodo no tiene la ruta")
+    try:
+        d = json.loads(cuerpo or b"")
+    except ValueError:
+        d = None
+    if not isinstance(d, dict) or not isinstance(d.get("estado"), str):
+        if status == 403:
+            # Un 403 que no es el JSON de la ruta (HTML de otra capa): no es silencio, es una falla.
+            raise NodoDetenido("POST /cargar/servicio → 403 sin el JSON de la ruta")
+        return Resultado("error-propio", f"respuesta del nodo sin JSON de la ruta ({status})")
+    estado = d["estado"]
+    error = str(d.get("error") or "")
+    mensaje = str(d.get("mensaje") or "")[:4000]
+    declarado = d.get("remitente_declarado") is True
+    archivos = d.get("archivos") if isinstance(d.get("archivos"), list) else []
     if status == 200:
-        estado = str(d.get("estado") or "cargado")
+        # Un 200 sin `estado` explícito y conocido NO es «cargado»: cuarentena y operador.
         if estado not in ("cargado", "ya-procesado", "ya-estaba"):
-            return Resultado("error-propio", f"estado desconocido del nodo: {estado[:40]}")
-        return Resultado(estado, mensaje, True, list(d.get("archivos") or []))
-    if status == 403 and d.get("motivo") == "remitente-no-declarado":
-        return Resultado("no-declarado", mensaje, False)
-    if status in (400, 403, 413, 415, 422):
-        return Resultado("rechazo", mensaje or f"el nodo rechazó la carga ({status})", d.get("remitente_declarado") is True)
+            return Resultado("error-propio", f"200 con un estado desconocido: {estado[:40]}")
+        # «ya-procesado» nunca enseña que alguien es declarado: puede repetir un acto ajeno.
+        return Resultado(estado, mensaje, declarado and estado != "ya-procesado", archivos)
+    if error == "cabecera-invalida":
+        # El defecto es del lector, no de la persona: silencio, cuarentena y operador.
+        return Resultado("error-propio", f"el nodo rechazó las cabeceras: {str(d.get('detalle') or '')[:300]}")
+    if status == 403 and (error == "remitente-no-declarado" or d.get("motivo") == "remitente-no-declarado"):
+        return Resultado("no-declarado", "", False)
+    if status in (400, 403, 413):
+        if not mensaje and status == 413:
+            mensaje = "el correo supera el tamaño máximo de una carga."
+        return Resultado("rechazo", mensaje or str(d.get("detalle") or f"el nodo rechazó la carga ({status})")[:2000], declarado)
     return Resultado("error-propio", f"respuesta inesperada del nodo: {status}")
 
 
@@ -120,7 +154,7 @@ class Nodo:
     def _post(self, ruta: str, cabeceras: dict, cuerpo: bytes):
         req = urllib.request.Request(self.cfg.nodo_url + ruta, data=cuerpo, method="POST", headers=cabeceras)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with ABRIDOR_SIN_REDIRECCIONES.open(req, timeout=self.timeout) as r:
                 return r.status, r.read(1024 * 1024)
         except urllib.error.HTTPError as e:
             return e.code, e.read(1024 * 1024)
@@ -143,10 +177,17 @@ class Nodo:
         escribe atómicamente en su archivo 600 antes de usar el token."""
         cred = self._leer_renovacion()
         status, cuerpo = self._post("/servicio/renovar", {"Authorization": f"Bearer {cred}", "Content-Length": "0"}, b"")
-        if status in (409, 502, 503, 504):
+        if status in (409, 502, 503, 504) or 300 <= status < 400:
             raise NodoTransitorio(f"renovación {status}")
         if status != 200:
-            raise NodoDetenido(f"POST /servicio/renovar → {status}")
+            motivo = ""
+            try:
+                d = json.loads(cuerpo)
+                if isinstance(d, dict):
+                    motivo = _sin_ctl(f" ({d.get('error') or ''}: {d.get('motivo') or ''})")[:200]
+            except ValueError:
+                pass
+            raise NodoDetenido(f"POST /servicio/renovar → {status}{motivo}")
         try:
             d = json.loads(cuerpo)
             token, nueva = str(d["token"]), str(d["renovacion"])
@@ -178,6 +219,7 @@ class Nodo:
                 self._token = None
                 continue
             if status == 401:
+                # El 401 del despachador de tokens es texto plano: no se parsea.
                 raise NodoDetenido("POST /cargar/servicio → 401 con un token recién renovado")
             return interpretar(status, resp)
         raise NodoDetenido("inalcanzable")  # pragma: no cover

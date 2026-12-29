@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from buzon import xlsx as x
-from tests.apoyo import CT_DOCX, CT_MACROS, bomba, config, falsear_tamano, xlsx
+from tests.apoyo import CT_DOCX, CT_MACROS, CT_OK, bomba, config, falsear_tamano, xlsx
 
 TOPES = dict(max_inflado=50 * 1024 * 1024, max_entradas=500, max_razon=200)
 
@@ -62,6 +62,33 @@ class Contenido(unittest.TestCase):
         with self.assertRaisesRegex(x.Invalido, "declarado falso"):
             revisar(datos, max_razon=10 ** 9, max_inflado=10 ** 9)
 
+    def test_nombre_local_distinto_del_central(self):
+        datos = bytearray(xlsx())
+        i = datos.find(b"xl/worksheets/sheet1.xml")  # primera aparición: la cabecera local
+        datos[i:i + 2] = b"XL"
+        with self.assertRaisesRegex(x.Invalido, "cabecera local"):
+            revisar(bytes(datos))
+
+    def test_dtd_o_entidades_en_partes_xml(self):
+        with self.assertRaisesRegex(x.Invalido, "DTD"):
+            revisar(xlsx({"xl/worksheets/sheet2.xml": '<!DOCTYPE x [<!ENTITY a "b">]><worksheet/>'}))
+        with self.assertRaisesRegex(x.Invalido, "DTD"):
+            revisar(xlsx(ct='<!DOCTYPE Types SYSTEM "http://malo.example/x.dtd">' + CT_OK))
+
+    def test_dtd_partida_entre_trozos(self):
+        relleno = "a" * (x.TROZO - 4)
+        with self.assertRaisesRegex(x.Invalido, "DTD"):
+            revisar(xlsx({"xl/worksheets/sheet2.xml": relleno + "<!DOCTYPE z><w/>"}), max_razon=10 ** 9)
+
+    def test_macros_por_parseo_y_no_por_texto(self):
+        # Macro declarada como Default (no Override): se detecta.
+        ct_default = CT_OK.replace("</Types>", '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>')
+        with self.assertRaisesRegex(x.Invalido, "macros"):
+            revisar(xlsx(ct=ct_default))
+        # Control: el mismo texto en un comentario no es una declaración y no rechaza.
+        ct_comentario = CT_OK.replace("</Types>", "<!-- application/vnd.ms-office.vbaProject --></Types>")
+        revisar(xlsx(ct=ct_comentario))
+
     def test_demasiadas_entradas(self):
         extra = {f"xl/x{i}.xml": "<a/>" for i in range(20)}
         with self.assertRaisesRegex(x.Invalido, "entradas"):
@@ -75,6 +102,20 @@ class Aislamiento(unittest.TestCase):
             self.assertIsNone(x.revisar_aislado(xlsx(), cfg))
             self.assertIn("vbaproject", x.revisar_aislado(xlsx({"xl/vbaProject.bin": b"1"}), cfg))
             self.assertIsNotNone(x.revisar_aislado(bomba(30 * 1024 * 1024), cfg))
+
+    def test_subproceso_que_no_arranca_falla_cerrado(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config(tmp)
+            original = x.subprocess.run
+
+            def falla(*a, **kw):
+                raise OSError("no se pudo bajar de usuario")
+
+            x.subprocess.run = falla
+            try:
+                self.assertIn("no aislada", x.revisar_aislado(xlsx(), cfg))
+            finally:
+                x.subprocess.run = original
 
     def test_sin_root_y_sin_permiso_falla_cerrado(self):
         if os.geteuid() == 0:

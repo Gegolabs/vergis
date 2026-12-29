@@ -33,6 +33,19 @@ class Bucles(unittest.TestCase):
         self.assertIsNotNone(c.es_bucle(cabeceras(Content_Type="multipart/report; report-type=delivery-status"), CASILLA))
 
 
+class Destinatario(unittest.TestCase):
+    def test_casilla_en_to(self):
+        self.assertTrue(c.casilla_destinataria(cabeceras(), CASILLA))
+
+    def test_casilla_en_cc_con_nombre_y_mayusculas(self):
+        self.assertTrue(c.casilla_destinataria(cabeceras(To="x@ejemplo.cl", Cc="Cargas <CARGAS@Cliente.Example>"), CASILLA))
+
+    def test_casilla_ausente(self):
+        self.assertFalse(c.casilla_destinataria(cabeceras(To="x@ejemplo.cl"), CASILLA))
+        # Mencionarla en el nombre visible no cuenta.
+        self.assertFalse(c.casilla_destinataria(cabeceras(To='"cargas@cliente.example" <x@ejemplo.cl>'), CASILLA))
+
+
 class Autenticacion(unittest.TestCase):
     def test_control_externo_valido(self):
         r = c.autenticar(cabeceras())
@@ -69,13 +82,29 @@ class Autenticacion(unittest.TestCase):
     def test_ar_ausente(self):
         self.assertIsInstance(c.autenticar(cabeceras(Authentication_Results=None)), c.Rechazo)
 
-    def test_ar_de_otro_authserv_no_cuenta(self):
-        # Una AR que no es del receptor de Microsoft no sirve como evidencia...
+    def test_ar_de_otro_authserv_va_a_cuarentena(self):
+        # Exactamente UNA AR en total, y del receptor de Microsoft: una sola de otro authserv-id no sirve...
         solo_otra = [ar("dmarc=pass header.from=ejemplo.cl", "mx.malo.cl")]
         self.assertIsInstance(c.autenticar(cabeceras(Authentication_Results=solo_otra)), c.Rechazo)
-        # ...y junto a la del receptor se ignora (control: la del receptor decide).
-        ambas = [ar("dmarc=pass action=none header.from=ejemplo.cl"), ar("dmarc=fail header.from=ejemplo.cl", "mx.malo.cl")]
-        self.assertIsInstance(c.autenticar(cabeceras(Authentication_Results=ambas)), c.Autenticado)
+        # ...y una segunda AR de cualquiera, aunque la del receptor esté en verde, también es cuarentena.
+        ambas = [ar("dmarc=pass action=none header.from=ejemplo.cl"), ar("dmarc=pass header.from=ejemplo.cl", "mx.malo.cl")]
+        r = c.autenticar(cabeceras(Authentication_Results=ambas))
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("2 Authentication-Results", r.motivo)
+
+    def test_forma_medida_en_la_casilla_real(self):
+        # Lo leído por Graph el 29-12 (correo externo), con dominios de ejemplo.
+        h = cabeceras(
+            From="Alguien <alguien@remitente.example>",
+            Authentication_Results="mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=remitente.example; "
+                                   "dkim=pass (signature was verified) header.d=remitente.example;dmarc=pass action=none "
+                                   "header.from=remitente.example;compauth=pass reason=100",
+            X_MS_Exchange_Organization_AuthAs="Anonymous",
+            X_MS_Exchange_CrossTenant_AuthAs="Anonymous",
+        )
+        r = c.autenticar(h)
+        self.assertIsInstance(r, c.Autenticado)
+        self.assertEqual(r.direccion, "alguien@remitente.example")
 
     # --- AuthAs ----------------------------------------------------------------------------
     def test_authas_duplicado_forjado(self):

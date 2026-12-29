@@ -21,6 +21,7 @@ import subprocess
 import sys
 import zipfile
 import zlib
+from xml.etree import ElementTree
 
 FIRMA_ZIP = b"PK\x03\x04"
 CT_XLSX = b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
@@ -31,13 +32,26 @@ CT_MACROS = (
 )
 NOMBRES_PROHIBIDOS = ("vbaproject", "embeddings/", "externallink", "activex")
 TROZO = 64 * 1024
+# Partes que se leen como XML: no pueden declarar un DTD ni entidades (XXE, «billion laughs»).
+EXT_XML = (".xml", ".rels", ".vml")
+MARCAS_DTD = (b"<!doctype", b"<!entity")
 
 
 class Invalido(Exception):
     pass
 
 
-def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool):
+def _sin_dtd(trozo: bytes, cola: bytes) -> bytes:
+    """Busca un DTD o una entidad en el trozo, incluido el borde con el trozo anterior. Devuelve la
+    cola para el siguiente."""
+    ventana = (cola + trozo).lower()
+    for marca in MARCAS_DTD:
+        if marca in ventana:
+            raise Invalido("una parte XML declara un DTD o entidades")
+    return ventana[-16:]
+
+
+def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool, es_xml: bool = False):
     """Infla una entrada desde su cabecera local, en streaming, sin fiarse de los tamaños declarados.
     Devuelve (bytes_reales, contenido_si_guardar)."""
     off = info.header_offset
@@ -45,6 +59,14 @@ def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool)
         raise Invalido("ZIP inválido: cabecera local ausente")
     largo_nombre = int.from_bytes(datos[off + 26:off + 28], "little")
     largo_extra = int.from_bytes(datos[off + 28:off + 30], "little")
+    codificacion = "utf-8" if info.flag_bits & 0x800 else "cp437"
+    try:
+        esperado = info.orig_filename.encode(codificacion)
+    except UnicodeEncodeError:
+        raise Invalido("ZIP inválido: nombre de entrada ilegible") from None
+    if bytes(datos[off + 30:off + 30 + largo_nombre]) != esperado:
+        # Dos nombres para la misma entrada: un lector del ZIP vería una cosa y otro, otra.
+        raise Invalido("ZIP inválido: el nombre de la cabecera local no calza con el directorio central")
     inicio = off + 30 + largo_nombre + largo_extra
     if inicio > len(datos):
         raise Invalido("ZIP inválido: entrada fuera del archivo")
@@ -59,9 +81,12 @@ def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool)
         if reales > presupuesto:
             raise Invalido("el contenido inflado supera el tope")
         crc = zlib.crc32(trozo)
+        if es_xml:
+            _sin_dtd(trozo, b"")
         if guardar:
             guardado += trozo
     elif info.compress_type == zipfile.ZIP_DEFLATED:
+        cola = b""
         d = zlib.decompressobj(-15)
         reales = 0
         pos = 0
@@ -86,6 +111,8 @@ def _inflar(datos: bytes, info, presupuesto: int, max_razon: int, guardar: bool)
             if reales > TROZO and reales > max_razon * max(consumidos, 1):
                 raise Invalido(f"razón de compresión mayor que {max_razon}")
             crc = zlib.crc32(salida, crc)
+            if es_xml:
+                cola = _sin_dtd(salida, cola)
             if guardar:
                 guardado += salida
                 if len(guardado) > 4 * 1024 * 1024:
@@ -135,15 +162,32 @@ def revisar_bytes(datos: bytes, max_inflado: int, max_entradas: int, max_razon: 
     ct = b""
     for info in infos:
         es_ct = info.filename.replace("\\", "/").lower() == "[content_types].xml"
-        reales, contenido = _inflar(datos, info, max_inflado - total, max_razon, es_ct)
+        es_xml = info.filename.lower().endswith(EXT_XML)
+        reales, contenido = _inflar(datos, info, max_inflado - total, max_razon, es_ct, es_xml)
         total += reales
         if es_ct:
-            ct = contenido.lower()
-    for m in CT_MACROS:
-        if m in ct:
-            raise Invalido("contiene macros")
-    if CT_XLSX not in ct:
+            ct = contenido
+    tipos = _tipos_de_contenido(ct)
+    if any(t in CT_MACROS for t in tipos):
+        raise Invalido("contiene macros")
+    if CT_XLSX not in tipos:
         raise Invalido("no es un .xlsx: [Content_Types].xml no declara una hoja de cálculo")
+
+
+def _tipos_de_contenido(ct: bytes) -> set:
+    """Los `ContentType` de `[Content_Types].xml`, parseado como XML (ya se verificó que no trae DTD
+    ni entidades). En minúsculas."""
+    try:
+        raiz = ElementTree.fromstring(ct)
+    except ElementTree.ParseError:
+        raise Invalido("no es un .xlsx: [Content_Types].xml ilegible") from None
+    tipos = set()
+    for el in raiz.iter():
+        if el.tag.rsplit("}", 1)[-1] in ("Default", "Override"):
+            v = el.get("ContentType")
+            if v:
+                tipos.add(v.strip().lower().encode())
+    return tipos
 
 
 def _hijo() -> int:
@@ -204,6 +248,9 @@ def revisar_aislado(datos: bytes, cfg) -> str | None:
         )
     except subprocess.TimeoutExpired:
         return "la revisión del archivo excedió su tiempo"
+    except (subprocess.SubprocessError, OSError):
+        # El hijo no pudo arrancar aislado (p. ej. no se pudo bajar de usuario): fail-closed.
+        return "revisión no aislada: el subproceso de revisión no pudo arrancar"
     if r.returncode != 0:
         return f"la revisión del archivo falló (código {r.returncode})"
     try:

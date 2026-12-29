@@ -28,6 +28,15 @@ def _verificar_secreto(ruta: str, nombre: str) -> None:
         raise SystemExit(f"{nombre}: {ruta} debe ser del uid {os.geteuid()} (es de {st.st_uid})")
 
 
+def _latir(valor: str) -> None:
+    """Escribe el latido sin seguir un enlace simbólico plantado en /tmp."""
+    fd = os.open(LATIDO, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    try:
+        os.write(fd, valor.encode())
+    finally:
+        os.close(fd)
+
+
 def correr() -> int:
     cfg = config.cargar()
     log = logging.getLogger("buzon")
@@ -62,8 +71,7 @@ def correr() -> int:
                 avisado = True
         else:
             lector.ciclo()
-        with open(LATIDO, "w") as f:
-            f.write("detenido" if estado.detenido else str(int(time.time())))
+        _latir("detenido" if estado.detenido else str(int(time.time())))
         for _ in range(cfg.intervalo_s):
             if parar["si"]:
                 break
@@ -74,14 +82,20 @@ def correr() -> int:
 def salud() -> int:
     """Sano ⇔ latido reciente y no detenido."""
     try:
-        with open(LATIDO) as f:
-            v = f.read().strip()
-    except FileNotFoundError:
+        fd = os.open(LATIDO, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            v = os.read(fd, 64).decode().strip()
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeDecodeError):
         return 1
     if v == "detenido":
         return 1
     intervalo = int(os.environ.get("BUZON_INTERVALO_S", "120"))
-    return 0 if time.time() - int(v) < 3 * intervalo + 300 else 1
+    try:
+        return 0 if time.time() - int(v) < 3 * intervalo + 300 else 1
+    except ValueError:
+        return 1
 
 
 def reanudar() -> int:
