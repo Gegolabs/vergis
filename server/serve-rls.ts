@@ -36,7 +36,8 @@
  * Avisos salientes (issue #100) y reporte periódico (issue #102) — el destino es declarativo, el
  * producto no conoce el canal:
  *  - VERGIS_NOTIFY      ruta al YAML de destinos (`slack-webhook` | `webhook` | `email-smtp` —el
- *                       relay de la instancia—, N simultáneos). Cada destino declara `events`
+ *                       relay de la instancia— | `email-graph` —una casilla de Microsoft 365 por
+ *                       Graph, secreto en un archivo montado—, N simultáneos). Cada destino declara `events`
  *                       (`alerts` | `reports`; default `[alerts]`), y el bloque `report:` (hora,
  *                       timezone, cadencia) enciende el reporte periódico INCONDICIONAL: se envía
  *                       siempre, con novedades o sin ellas. Sin el env, avisos apagados y sin
@@ -3397,7 +3398,8 @@ function reloadInstanceSlices(reason: string): void {
         throw new Error('declara destinos pero falta VERGIS_PUBLIC_URL (los avisos llevan enlaces absolutos); es una env: exige restart.')
       if (next.report && !HAS_GOV_BLOCK)
         throw new Error('declara report: pero la instancia no tiene bloque de gobierno (VERGIS_MASTER_DATA o VERGIS_ADMIN_SEED).')
-      // `createSinks` LANZA ante `passEnv` ausente o `caFile` ilegible (#100/#102) — construir ANTES
+      // `createSinks` LANZA ante `passEnv` ausente, `caFile` ilegible o `clientSecretFile` ausente,
+      // vacío o legible por otros (#100/#102, email-graph) — construir ANTES
       // de tocar los arreglos vivos es lo que convierte ese throw en «se conserva lo vigente».
       const nextAlerts = createSinks(forEvent(next, 'alerts'))
       const nextReports = createSinks(forEvent(next, 'reports'))
