@@ -50,6 +50,7 @@ El inventario completo, por familia (DDL e interfaces en
 | Registro de fuentes | `source` · `table_source` · `ingestion_process` · `process_output` · `source_registry_removed` | Fuentes (oferta + dominio), mapeos tabla→fuente, procesos de ingestión (con `engine_ref` al item del motor y su `logs:`), salidas por proceso. Gestionable in-app con precedencia runtime-sobre-semilla (abajo). |
 | Registro de cargas | `intake_upload` · `intake_backfill` | Las cargas del intake (issue #62): quién subió qué, cuándo, con qué resultado — y el dedup por contenido (abajo). |
 | Registro de reversiones | `intake_revert` | Las reversiones ejecutadas (issue #63): quién revirtió qué carga y con qué resultado por clave (abajo). |
+| «Ejecutar ahora» | `proceso_ejecucion` · `proceso_ejecucion_reserva` | Un registro por pedido del botón de Frescura (proceso, dominio, quién, cuándo, instancia del motor, resultado) y la reserva por item del motor, con índice único: entre dos pedidos simultáneos, el segundo choca con el índice (`CAP-246`). |
 | Proyección de ingestión | `ingestion_run` · `ingestion_process_state` | Lo último conocido del motor por proceso (issue #105): corridas, schedule, errores de observación (abajo). |
 | Miranda | `miranda_session` · `miranda_message` · `miranda_artifact` · `miranda_seq` | Sesiones del agente que autora specs (cluster 077): conversación, artefactos versionados append-only y la secuencia de códigos PI (semilla 101). |
 

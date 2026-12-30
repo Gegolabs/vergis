@@ -38,6 +38,25 @@ Son **dos cosas distintas** y por eso viven en clases de gestión distintas:
   de salida silver), no en la conexión. Acá el steward **aplica la cadencia** y **pausa/reanuda** el
   proceso: pausar deshabilita su schedule en el motor y el lazo automático respeta esa pausa (no alerta
   ni le corrige el schedule), sin dejar de observarlo.
+- **Ejecutar ahora** (`CAP-246`): el steward lanza a pedido el item del motor de un proceso que declara
+  `ejecutar:` en `sources.yaml`. Sin esa clave no hay botón y el servidor rechaza el pedido. El servidor
+  muestra una página de confirmación con el texto que la instancia declaró. Antes de lanzar lee el motor
+  en vivo: si hay una corrida en curso, si la lectura falla o si el motor informa un estado desconocido,
+  no lanza y dice por qué. Después aplica el enfriamiento y toma una reserva por item del motor (índice
+  único en el store). Cada pedido queda registrado con quién, cuándo, la instancia y el resultado.
+
+  ```yaml
+  processes:
+    - id: carga_saldos
+      label: Ingesta de saldos
+      sourceId: sap
+      engine: { workspaceId: …, itemId: …, jobType: sparkjob }
+      ejecutar:                     # ausente = sin botón
+        confirmar: "Vuelve a cargar la semana con lo que SAP tenga ahora."
+        minIntervalo: 60m           # enfriamiento desde el fin de la última corrida lanzada por Mira
+        reservaMax: 90m             # tope de la reserva si no se ve el fin de la corrida (máx. 24h)
+        argumentos: "intake"        # opcional: executionData.commandLineArguments de la corrida
+  ```
 
 **Semilla y runtime.** `sources.yaml` (`VERGIS_SOURCES`) sigue siendo el bootstrap declarativo del
 registro, pero **lo gestionado in-app gana**: una fila editada desde la plataforma no la pisa la
