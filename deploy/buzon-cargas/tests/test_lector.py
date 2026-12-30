@@ -158,7 +158,7 @@ class CompuertasDelCiclo(Base):
         self.cfg.interno_habilitado = True
         self.cfg.dominios_internos = ("cliente.example",)
         h = cabeceras(From="persona@cliente.example", X_MS_Exchange_Organization_AuthAs="Internal",
-                      X_MS_Exchange_CrossTenant_Id=self.cfg.tenant_id)
+                      X_MS_Exchange_CrossTenant_AuthAs="Internal", X_MS_Exchange_CrossTenant_Id=self.cfg.tenant_id)
         self.g.agregar("m1", h, [planilla()])
         self.lector.ciclo()
         self.assertEqual(len(self.n.cargas), 1)
@@ -168,7 +168,7 @@ class CompuertasDelCiclo(Base):
         self.cfg.interno_habilitado = True
         self.cfg.dominios_internos = ("cliente.example",)
         h = cabeceras(From="persona@cliente.example", X_MS_Exchange_Organization_AuthAs="Internal",
-                      X_MS_Exchange_CrossTenant_Id="otro-tenant")
+                      X_MS_Exchange_CrossTenant_AuthAs="Internal", X_MS_Exchange_CrossTenant_Id="otro-tenant")
         self.g.agregar("m1", h, [planilla()])
         self.lector.ciclo()
         self.assertSinCargaNiRespuesta()

@@ -4,6 +4,7 @@ dicen DÓNDE están los dos archivos de secreto, nunca su contenido."""
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -41,6 +42,9 @@ def _req(nombre: str) -> str:
     if not v:
         raise ConfigError(f"{nombre} es obligatoria")
     return v
+
+
+_GUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 
 
 @dataclass
@@ -120,6 +124,10 @@ def cargar() -> Config:
     )
     if cfg.interno_habilitado and not cfg.dominios_internos:
         raise ConfigError("BUZON_INTERNO_HABILITADO exige BUZON_DOMINIOS_INTERNOS")
+    # La compuerta interna compara X-MS-Exchange-CrossTenant-Id con este valor: tiene que ser el GUID
+    # del tenant (un dominio del tenant, que el login también acepta, nunca coincidiría).
+    if cfg.interno_habilitado and not _GUID.match(cfg.tenant_id):
+        raise ConfigError("BUZON_INTERNO_HABILITADO exige que BUZON_TENANT_ID sea el GUID del tenant")
     if not cfg.nodo_url.startswith("http://") and not cfg.nodo_url.startswith("https://"):
         raise ConfigError("BUZON_NODO_URL debe ser http(s)")
     return cfg
