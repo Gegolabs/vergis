@@ -142,6 +142,11 @@ import {
   type PiAsOf,
   type GroupSeed,
   type SourcesConfig,
+  createEjecutarAhora,
+  type EjecutarAhora,
+  type EjecutarDecl,
+  type EngineRef,
+  type InstanciaViva,
   type DomainDecl,
   type IntakeSlot,
   type GuiaDecl,
@@ -1038,6 +1043,16 @@ const intakeSlotsCfg: IntakeSlot[] = [] // slots de ingesta declarados
 // viva (el parser de slots no cambia de forma y sus consumidores tampoco). Se recarga en el mismo punto
 // que los slots, con validate-before-swap: una guía mal declarada conserva las vigentes.
 const intakeGuiasCfg: GuiaDecl[] = []
+// «Ejecutar ahora» (A1, diseño 463 del lab): la declaración `ejecutar:` de cada proceso de
+// `VERGIS_SOURCES`, por id normalizado. Mapa VIVO: la recarga del slice de fuentes lo re-puebla, así que
+// quitar `ejecutar:` del YAML apaga el botón y rechaza el pedido desde la recarga siguiente.
+const ejecutarDecls = new Map<string, EjecutarDecl>()
+/** Cadencia del lazo que cierra los pedidos de «Ejecutar ahora» (30 s: la vuelta corta del diseño 463). */
+const EJECUTAR_AHORA_TICK_MS = 30_000
+const poblarEjecutarDecls = (procs: SourcesConfig['processes']): void => {
+  ejecutarDecls.clear()
+  for (const p of procs ?? []) if (p.ejecutar) ejecutarDecls.set(p.id.trim().toLowerCase(), p.ejecutar)
+}
 const parseDomainsFile = (): DomainDecl[] => {
   const p = contract.env('VERGIS_DOMAINS')
   return p ? parseDomainsConfig(parseYaml(readFileSync(resolve(p), 'utf8'))) : []
@@ -1753,6 +1768,7 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
     // tabla→fuente, procesos (con engine_ref al item del motor) y proceso→salidas. Declarativo: se
     // re-siembra en cada arranque (idempotente). Sin el archivo, el registro queda vacío (no hay frescura).
     const sourceReg = INSTANCE_CFG.sourceReg
+    poblarEjecutarDecls(sourceReg.processes)
     const govStore = await SqliteGovernanceStore.open(
       GOVERNANCE_DB,
       {
@@ -1832,6 +1848,10 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
     // hay una sola) — token AAD para storage/Fabric REST, no para SQL. Sin slots o sin conexiones, no se ofrece.
     const fabricWiring = ((): {
       runner?: IntakeRunner
+      ejecutar?: {
+        disparar: (e: EngineRef, argumentos?: string) => Promise<{ instanceId?: string }>
+        instancias: (e: Pick<EngineRef, 'workspaceId' | 'itemId'>) => Promise<InstanciaViva[]>
+      }
       status?: (slot: IntakeSlot) => Promise<RunRecord[]>
       logOf?: (slot: IntakeSlot) => Promise<string | null>
       cargas?: CargasOps
@@ -1948,6 +1968,12 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
           runNow: async (tr, t) => {
             await jobs.runNow(tr, t)
           },
+        },
+        // «Ejecutar ahora» (A1): el disparo con argumentos y la lectura VIVA con el estado crudo.
+        ejecutar: {
+          disparar: (e: EngineRef, argumentos?: string) =>
+            jobs.runNow({ processRef: e.itemId, workspaceId: e.workspaceId, jobType: e.jobType }, undefined, argumentos ? { argumentos } : {}),
+          instancias: (e: Pick<EngineRef, 'workspaceId' | 'itemId'>) => jobStatus.listInstancesVivas(e.workspaceId, e.itemId, 10),
         },
         backfill,
         // ── Lecturas del VIGILANTE del intake (issue #161) ──────────────────────────────────────
@@ -2210,6 +2236,29 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
         `[vergis-rls] lazo de frescura declarado (cada ${Math.round(freshnessPollMs / 1000)}s · reconcile ${reconcileAuto ? 'on' : 'off'} · ` +
           `${notifySinks.length ? `avisos ${notifySinks.length} destino(s)` : 'avisos off'})`,
       )
+    }
+    // «Ejecutar ahora» (A1, diseño 463 del lab): el botón de Frescura para un proceso con UN solo
+    // `engine` que declara `ejecutar:`. El request path solo pega al motor en el POST del pedido (la
+    // guarda viva); el cierre de los pedidos y el vencimiento de las reservas los hace su lazo, que
+    // corre quien tiene el control, como todo lazo que escribe el store.
+    const ejecutarAhora: EjecutarAhora | undefined = fabricWiring.ejecutar
+      ? createEjecutarAhora({
+          store: govStore,
+          registro: async () => {
+            const [procs, sources] = await Promise.all([govStore.listProcesses(), govStore.listSources()])
+            return { procs, sources }
+          },
+          declaracion: (id) => ejecutarDecls.get(id.trim().toLowerCase()),
+          disparar: fabricWiring.ejecutar.disparar,
+          instancias: fabricWiring.ejecutar.instancias,
+          audit: (e) => auditLog.append(e as unknown as LogEventInput),
+          zona: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        })
+      : undefined
+    if (ejecutarAhora) {
+      // LAZO · «Ejecutar ahora». Vuelta corta y barata: sin pedidos abiertos no lee nada.
+      loops.register({ name: 'ejecutar-ahora', everyMs: EJECUTAR_AHORA_TICK_MS, firstDelayMs: 15_000, tick: () => ejecutarAhora.tick() })
+      console.log(`[vergis-rls] «Ejecutar ahora» cableado (${ejecutarDecls.size} proceso(s) lo declaran · lazo de cierre cada ${Math.round(EJECUTAR_AHORA_TICK_MS / 1000)}s)`)
     }
     // Lazo de VIGILANCIA DEL INTAKE (#161): observa el landing y las corridas del trigger de cada
     // slot → proyección local; alerta al operador con dedup por transición. Hermano del de frescura,
@@ -2562,6 +2611,9 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
           }
         })
       },
+      // «Ejecutar ahora» (A1): la pertenencia del proceso al dominio y su `ejecutar:` los valida el
+      // servicio (fail-closed); la ruta ya autorizó el dominio con `canMng`.
+      ...(ejecutarAhora ? { ejecutarAhora } : {}),
       // Pausa/reanudación de un proceso (#107). PAUSAR: el motor primero — si no acepta deshabilitar el
       // schedule, NADA se registra (jamás un «pausado» en el producto con el motor corriendo).
       // REANUDAR: se limpia el flag primero y se empuja la cadencia derivada; si el empuje falla, el lazo
@@ -3453,6 +3505,8 @@ function reloadInstanceSlices(reason: string): void {
         // `reseed` valida TODO antes del primer write: una semilla rota no deja el store a medias.
         // Los lectores (frescura, as-of, vistas) re-leen el store por tick/request: nada que re-cablear.
         await store.reseed({ sources: next.sources, tableSources: next.tableSources, processes: next.processes, processOutputs: next.processOutputs })
+        // Después de la re-siembra y no antes: si la semilla se rechaza, la declaración vigente se conserva entera.
+        poblarEjecutarDecls(next.processes)
         console.log(`[hot-reload] registro de fuentes re-sembrado (${reason}): ${(await store.listSources()).length} fuente(s) · ${(await store.listProcesses()).length} proceso(s)`)
         contract.record({ reason, ok: true }, [{ source: 'sources', path: SOURCES_PATH }])
       } catch (e) {

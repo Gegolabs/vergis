@@ -60,6 +60,8 @@ import {
   type PublishTargetResult,
   type ReplicaCountResult,
   type RunRecord,
+  type EjecutarAhoraOps,
+  type EstadoEjecucion,
   type RunStatus,
   type IntakeUploadStore,
   type IntakeUploadRow,
@@ -75,7 +77,7 @@ import {
   type RenderedDefinition,
 } from '@vergis/capabilities'
 import type { LogEventInput } from '@vergis/botler'
-import { shellNav, avatarMenu, THEME_TOGGLE_JS, send, redirect, readForm, requireCsrf, csrfFactory, CsrfError } from './ui'
+import { shellNav, avatarMenu, THEME_TOGGLE_JS, send, redirect, readForm, requireCsrf, csrfFactory, CsrfError, fecha, FECHAS_LOCALES_JS } from './ui'
 import type { MenuSection } from './menu-config'
 import { NOTAS_SETTINGS, leerNotasSettings, validarRetencion, validarMaxSchedules } from './notas-settings'
 import { cargasBody, revertPlanBody, cargasHref, destinoAviso, type CargasOps, type SlotCargas } from './admin-cargas'
@@ -372,6 +374,12 @@ export interface AdminDeps {
   /** Pausa/reanudación de un proceso (#107): motor primero, store después. Lo implementa el wiring.
    * El `domainId` viaja por la misma razón que en `applyCadence`. */
   pauseProcess?: (domainId: string, processId: string, paused: boolean, by: string) => Promise<void>
+  /**
+   * «Ejecutar ahora» (A1, diseño 463 del lab): lanza a pedido el item del motor de un proceso que
+   * declara `ejecutar:`. Opcional: sin la dep no hay botón ni se acepta el pedido. La ruta autoriza el
+   * dominio con `canMng`; la pertenencia del proceso y su declaración las valida el servicio (fail-closed).
+   */
+  ejecutarAhora?: EjecutarAhoraOps
   /** Nº de PIs servidos (para el tile del dashboard). Opcional. */
   piCount?: number
   /** Resumen de la vigilancia del intake (#161) para el tile «Cargas» del dashboard, acotado a los
@@ -643,13 +651,23 @@ export function createAdmin(deps: AdminDeps): AdminHandler {
         // (la conducta de siempre: los forms ya publicados no llevan el campo).
         // `canMng` autoriza el dominio de la URL; el `process` viene del FORMULARIO, así que su
         // pertenencia a ese dominio la valida el wiring (fail-closed) — se le pasa `domain.id`.
-        if (section === 'frescura' && (deps.applyCadence ?? deps.pauseProcess) && req.method === 'POST') {
+        if (section === 'frescura' && (deps.applyCadence ?? deps.pauseProcess ?? deps.ejecutarAhora) && req.method === 'POST') {
           const f = await readForm(req)
           requireCsrf(f, token)
           const accion = (f['accion'] ?? '').trim()
           let msg: string
           try {
-            if (accion === 'pausar' || accion === 'reanudar') {
+            if (accion === 'ejecutar') {
+              if (!deps.ejecutarAhora) throw new ValidationError('«Ejecutar ahora» no está disponible en esta instancia.')
+              // La confirmación vive en el SERVIDOR: sin `confirmado=si` el POST solo muestra la página
+              // intermedia, jamás dispara. Mismo patrón que la reversión de una carga (#63).
+              if ((f['confirmado'] ?? '') !== 'si') {
+                const prep = await deps.ejecutarAhora.preparar(domain.id, f['process'] ?? '')
+                send(res, 200, adminPage(deps, nav, `${domain.label} · Ejecutar ahora`, confirmarEjecucionBody(domain, prep, token)))
+                return true
+              }
+              msg = (await deps.ejecutarAhora.ejecutar(domain.id, f['process'] ?? '', email)).mensaje
+            } else if (accion === 'pausar' || accion === 'reanudar') {
               if (!deps.pauseProcess) throw new ValidationError('La pausa de procesos no está disponible en esta instancia.')
               await deps.pauseProcess(domain.id, f['process'] ?? '', accion === 'pausar', email)
               msg = accion === 'pausar' ? 'Proceso pausado.' : 'Proceso reanudado.'
@@ -2390,10 +2408,25 @@ async function domainFreshnessPage(deps: AdminDeps, nav: Chrome, domain: DomainD
   const slotsFor = (r: DomainEntityFreshness): IntakeSlot[] =>
     r.engineItemId ? domSlots.filter((s) => s.trigger?.processRef && s.trigger.processRef === r.engineItemId) : []
   const puertas = (xs: IntakeSlot[]): string => xs.map((s) => `<div><a href="/cargar/${encodeURIComponent(s.id)}">${escapeHtml(s.label)}</a></div>`).join('')
-  if (!rows.length && !domSlots.length) {
+  // «Ejecutar ahora» (A1): procesos del dominio que declaran `ejecutar:`, con su último pedido. Solo
+  // store: la vista nunca pega al motor. Si el store no responde, sin botón (fail-closed) y sin romper.
+  const ejecuciones = new Map<string, EstadoEjecucion>(
+    deps.ejecutarAhora ? (await deps.ejecutarAhora.estado(domain.id).catch(() => [] as EstadoEjecucion[])).map((e) => [e.processId, e]) : [],
+  )
+  const ejecucionViva = [...ejecuciones.values()].some((e) => e.ultimo && !e.ultimo.cerradaAt)
+  if (!rows.length && !domSlots.length && !ejecuciones.size) {
     return adminPage(deps, nav, title, `${feedback}${back}<p class="sub">Este dominio aún no tiene entidades con fuente registrada. Conecta sus fuentes en <a href="/admin/sources">Fuentes</a> (plataforma) y asígnales este dominio.</p>`)
   }
   const matched = new Set<string>()
+  const conFila = new Set(rows.filter((r) => r.engine && r.processId).map((r) => r.processId!))
+  // Un proceso que declara `ejecutar:` y no produce ninguna entidad de la tabla igual tiene su botón.
+  const sueltos = [...ejecuciones.values()].filter((e) => !conFila.has(e.processId))
+  const ejecucionSection = sueltos.length
+    ? `<h2>Otros procesos del dominio</h2><p class="sub">Procesos que se pueden lanzar a pedido y no producen una entidad de la tabla de arriba:</p>` +
+      sueltos
+        .map((e) => `<div><span class="c">${escapeHtml(e.processId)}</span>${estadoEjecucionHtml(e)}<form method="post" action="/admin/dominio/${escapeHtml(domain.id)}/frescura" style="display:inline"><input type="hidden" name="_csrf" value="${token}"><input type="hidden" name="process" value="${escapeHtml(e.processId)}"><input type="hidden" name="accion" value="ejecutar"><button class="add">Ejecutar ahora</button></form></div>`)
+        .join('')
+    : ''
   const body = rows
     .map((r) => {
       const warn = r.unsatisfiable || r.health?.failed || r.health?.missed
@@ -2426,6 +2459,10 @@ async function domainFreshnessPage(deps: AdminDeps, nav: Chrome, domain: DomainD
             ? `<div>${accionForm('pausar', 'Pausar', 'del')}</div>`
             : ''
         : ''
+      const ejec = r.processId ? ejecuciones.get(r.processId) : undefined
+      const ejecutar = ejec && r.processId && r.engine
+        ? `<div>${estadoEjecucionHtml(ejec, r.runs)}${accionForm('ejecutar', 'Ejecutar ahora', 'add')}</div>`
+        : ''
       const tiposEnt = slotsFor(r)
       for (const t of tiposEnt) matched.add(t.id)
       const slot = tiposEnt[0]
@@ -2444,7 +2481,7 @@ async function domainFreshnessPage(deps: AdminDeps, nav: Chrome, domain: DomainD
       return `<tr${warn ? ' style="color:var(--err)"' : ''}>
         <td><span class="c">${escapeHtml(r.entity)}</span>${r.processLabel ? `<div class="sub">${escapeHtml(r.processLabel)}</div>` : ''}${pis ? `<div class="sub">PIs: ${pis}</div>` : ''}</td>
         <td>${demanda}</td><td>${oferta}</td><td>${req}</td>
-        <td>${sched}${pausaNota}${aplicar ? `<div>${aplicar}</div>` : ''}${pausa}</td>
+        <td>${sched}${pausaNota}${aplicar ? `<div>${aplicar}</div>` : ''}${pausa}${ejecutar}</td>
         <td>${freshnessHealthCell(r, runLogHrefOfEntity)}</td>
         <td>${alimentar}</td></tr>`
     })
@@ -2469,8 +2506,65 @@ async function domainFreshnessPage(deps: AdminDeps, nav: Chrome, domain: DomainD
      <p class="sub">Por entidad: la demanda más exigente de sus PIs vs. la oferta de su fuente → <b>cadencia requerida</b>. El refresco es de dos formas: <b>automático</b> (el «schedule motor»; «Aplicar» lo alinea a la cadencia requerida) y <b>manual</b> (los archivos de la última columna, que se suben en «Cargar archivos»). «Última corrida» indica el tipo de motor (Notebook / Spark Job). ⚠️ = demanda insatisfacible, o entidad atrasada/fallida.</p>
      ${guia}
      ${table}
-     ${orphanSection}`,
+     ${orphanSection}
+     ${ejecucionSection}
+     ${ejecuciones.size ? `<script>${FECHAS_LOCALES_JS}</script>` : ''}${ejecucionViva ? `<script>${RECARGA_VIVA_JS}</script>` : ''}`,
   )
+}
+
+/**
+ * Mientras haya una corrida lanzada desde acá sin cerrar, la página se recarga sola cada 15 s (sin el
+ * `?msg`, para no repetir el aviso), y no lo hace con la pestaña oculta: es el «estado vivo» de
+ * `/cargar`, que pide su fragmento cada 10 s mientras hay algo no final. Lo que se re-lee es el store
+ * (el lazo del nodo cierra el pedido): la recarga no pega al motor.
+ */
+const RECARGA_VIVA_JS = `(function(){var t=setInterval(function(){if(document.hidden)return;clearInterval(t);location.replace(location.pathname)},15000)})()`
+
+/**
+ * El estado del último pedido de «Ejecutar ahora» de un proceso, en una línea. La atribución sale de
+ * NUESTRA fila: «por <correo>» solo si el pedido es de Mira; una corrida viva del motor que no casa con
+ * ningún pedido nuestro dice «no la lanzó Mira» (no «el schedule» ni «el portal»: eso no se sabe).
+ */
+function estadoEjecucionHtml(e: EstadoEjecucion, runs: RunRecord[] = []): string {
+  const u = e.ultimo
+  const linea = (txt: string, err = false): string => `<div class="sub"${err ? ' style="color:var(--err)"' : ''}>${txt}</div>`
+  const corto = (m: string | undefined): string => escapeHtml(m && m.length > 300 ? `${m.slice(0, 300)}…` : (m ?? ''))
+  if (u && !u.cerradaAt) {
+    return linea(`▶ En curso desde ${fecha(u.disparadaAt ?? u.pedidoAt)} · por ${escapeHtml(u.byUser)}`)
+  }
+  // Sin pedido nuestro abierto: si el motor (proyección) muestra una corrida viva, no la lanzó Mira.
+  const viva = runs[0]
+  if (viva && (viva.status === 'InProgress' || viva.status === 'NotStarted') && (!u || !viva.instanceId || viva.instanceId !== u.instanceId)) {
+    return linea(`Corrida en curso desde ${fecha(viva.startedAt)} · no la lanzó Mira`)
+  }
+  if (!u) return ''
+  const cuando = `${fecha(u.finAt ?? u.cerradaAt)} · por ${escapeHtml(u.byUser)}`
+  if (u.resultado === 'ok') return linea(`Terminó · ok · ${cuando}`)
+  if (u.resultado === 'fallo') return linea(`Falló · ${corto(u.motivo)} · ${cuando}`, true)
+  if (u.resultado === 'no-disparo') return linea(`No se pudo lanzar · ${corto(u.motivo)} · ${cuando}`, true)
+  if (u.resultado === 'sin-cierre') return linea(`Sin cierre · ${corto(u.motivo)} · ${cuando}`, true)
+  return ''
+}
+
+/**
+ * La página intermedia de «Ejecutar ahora»: el texto que la instancia declaró para ese proceso,
+ * ESCAPADO (puede traer apóstrofos y `<`), y un formulario que vuelve a pasar por el servidor con
+ * `confirmado=si`. No hay `confirm()` de JavaScript: el texto nunca entra a un literal de JS.
+ */
+function confirmarEjecucionBody(domain: DomainDecl, prep: { processId: string; label: string; confirmar: string; argumentos?: string }, token: string): string {
+  const volver = `/admin/dominio/${escapeHtml(domain.id)}/frescura`
+  return `<p class="sub"><a href="${volver}">← ${escapeHtml(domain.label)} · Frescura</a></p>
+    <h2>Ejecutar ahora: ${escapeHtml(prep.label)}</h2>
+    <p class="msg">${escapeHtml(prep.confirmar)}</p>
+    <p class="sub">Proceso <code>${escapeHtml(prep.processId)}</code>${prep.argumentos ? ` · argumentos de la corrida: <code>${escapeHtml(prep.argumentos)}</code>` : ''}. Antes de lanzar se vuelve a mirar el motor: si ya hay una corrida en curso, no se lanza otra.</p>
+    <form method="post" action="${volver}" class="row">
+      <input type="hidden" name="_csrf" value="${escapeHtml(token)}">
+      <input type="hidden" name="process" value="${escapeHtml(prep.processId)}">
+      <input type="hidden" name="accion" value="ejecutar">
+      <input type="hidden" name="confirmado" value="si">
+      <button class="add">Confirmar y lanzar</button>
+      <a href="${volver}">Cancelar</a>
+    </form>`
 }
 
 // ─── Grupos de Mira ──────────────────────────────────────────────────────────
