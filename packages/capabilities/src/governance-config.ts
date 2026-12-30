@@ -11,6 +11,7 @@
 
 import { requireRootKey } from './config-root'
 import type { EngineRef, GovernanceSeed, GroupSeed } from './governance-store'
+import { parseEjecutarDecl, type EjecutarDecl } from './ejecutar-ahora'
 
 /** Mismo criterio de slug que aplica el seed de grupos y fuentes (`governance-store.ts`). */
 const SLUG_RE = /^[a-z][a-z0-9_-]*$/
@@ -80,9 +81,15 @@ export function parsePiOwnersConfig(doc: unknown): Record<string, string> {
 }
 
 /** El subconjunto de `GovernanceSeed` que declara el registro de fuentes de la instancia. */
-export type SourcesConfig = Pick<GovernanceSeed, 'tableSources' | 'processes' | 'processOutputs'> & {
+export type SourcesConfig = Pick<GovernanceSeed, 'tableSources' | 'processOutputs'> & {
   /** Siempre presente: es la clave raíz obligatoria del archivo (puede venir vacía). */
   sources: NonNullable<GovernanceSeed['sources']>
+  /**
+   * Los procesos de la semilla, más su declaración `ejecutar:` («Ejecutar ahora», A1). Esa declaración
+   * NO se siembra en el store: vive en la config viva de la instancia, así que quitarla del YAML apaga
+   * el botón en la recarga siguiente, sin que una fila del store la sostenga.
+   */
+  processes?: (NonNullable<GovernanceSeed['processes']>[number] & { ejecutar?: EjecutarDecl })[]
 }
 
 /**
@@ -127,7 +134,7 @@ export function parseSourcesConfig(doc: unknown): SourcesConfig {
     out.processes = asList(root['processes'], 'sources', 'processes').map((p, i) => {
       const o = obj(p)
       const where = `sources: proceso #${i}`
-      const proc: NonNullable<GovernanceSeed['processes']>[number] = {
+      const proc: NonNullable<SourcesConfig['processes']>[number] = {
         id: reqString(o, 'id', where),
         label: reqString(o, 'label', where),
         sourceId: reqString(o, 'sourceId', where),
@@ -150,6 +157,11 @@ export function parseSourcesConfig(doc: unknown): SourcesConfig {
         if (lw !== undefined) proc.logs.workspaceId = lw
         const ld = optString(l, 'dir', `${where}.logs`)
         if (ld !== undefined) proc.logs.dir = ld
+      }
+      // `ejecutar:` («Ejecutar ahora», A1): ausente = sin botón. Exige `engine`: sin item no hay qué lanzar.
+      if (o['ejecutar'] != null) {
+        if (!proc.engine) throw new Error(`${where} ('${proc.id}'): declara \`ejecutar\` sin \`engine\` — no hay item del motor que lanzar.`)
+        proc.ejecutar = parseEjecutarDecl(o['ejecutar'], `${where} ('${proc.id}').ejecutar`)
       }
       return proc
     })
