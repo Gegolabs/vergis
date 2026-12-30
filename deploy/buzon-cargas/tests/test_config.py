@@ -33,7 +33,8 @@ class TenantConInterno(unittest.TestCase):
 
     def test_interno_con_tenant_que_no_es_guid_no_arranca(self):
         for v in ("interno.example", "tenant-x", "11111111-2222-4333-8444-55555555555",
-                  "11111111222243338444555555555555", "{11111111-2222-4333-8444-555555555555}"):
+                  "11111111222243338444555555555555", "11111111-2222-4333-8444-555555555555x",
+                  "{11111111-2222-4333-8444-555555555555}"):
             with self.assertRaises(config.ConfigError, msg=v) as e:
                 cargar(BUZON_INTERNO_HABILITADO="1", BUZON_DOMINIOS_INTERNOS="interno.example", BUZON_TENANT_ID=v)
             self.assertIn("GUID", str(e.exception))

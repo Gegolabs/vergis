@@ -220,7 +220,7 @@ class CrossTenant(unittest.TestCase):
         self.assertIsInstance(r, c.Rechazo)
         self.assertIn("sin tenant declarado", r.motivo)
 
-    # --- X-MS-Exchange-CrossTenant-AuthAs: lo que prueba el origen interno junto con AuthAs -------
+    # --- X-MS-Exchange-CrossTenant-AuthAs: lo que distingue el origen interno junto con AuthAs ----
     def test_ct_authas_ausente(self):
         r = self.aut(interno(X_MS_Exchange_CrossTenant_AuthAs=None))
         self.assertIsInstance(r, c.Rechazo)
@@ -230,6 +230,11 @@ class CrossTenant(unittest.TestCase):
         r = self.aut(interno(X_MS_Exchange_CrossTenant_AuthAs=["Internal", "Internal"]))
         self.assertIsInstance(r, c.Rechazo)
         self.assertIn("2 X-MS-Exchange-CrossTenant-AuthAs", r.motivo)
+
+    def test_ct_authas_repetido_internal_y_anonymous(self):
+        r = self.aut(interno(X_MS_Exchange_CrossTenant_AuthAs=["Internal", "Anonymous"]))
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("2 X-MS-Exchange-CrossTenant-AuthAs (se exige exactamente una)", r.motivo)
 
     def test_ct_authas_anonymous(self):
         r = self.aut(interno(X_MS_Exchange_CrossTenant_AuthAs="Anonymous"))
@@ -307,7 +312,6 @@ class ExternoConTenantPropio(unittest.TestCase):
                     "dmarc=pass action=none header.from=otro.example"):
             r = self.aut(self.externo(Authentication_Results=ar(res)))
             self.assertIsInstance(r, c.Rechazo, res)
-            self.assertNotIsInstance(r, c.Autenticado, res)
 
     def test_a_control_con_dmarc_pass_del_dominio_va_por_externo(self):
         r = self.aut(self.externo(Authentication_Results=ar("dmarc=pass action=none header.from=interno.example")))

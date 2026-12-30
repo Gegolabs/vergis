@@ -44,7 +44,7 @@ def _req(nombre: str) -> str:
     return v
 
 
-_GUID = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+_GUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 
 
 @dataclass
@@ -61,8 +61,11 @@ class Config:
     intervalo_s: int = 120
     carpeta_procesados: str = "procesados"
     carpeta_cuarentena: str = "cuarentena"
-    # Compuerta interna (AuthAs: Internal): APAGADA por omisión. Se enciende solo cuando F0(a) midió
-    # la marca real del correo entre casillas del tenant y F0(b) mostró que una forjada no sobrevive.
+    # Compuerta interna (AuthAs: Internal): APAGADA por omisión. La marca del correo interno se midió
+    # en una casilla real (AuthAs y CrossTenant-AuthAs: Internal), pero que una cabecera forjada no
+    # sobreviva NO se midió: encenderla descansa en el supuesto de que Exchange estampa o borra esas
+    # cabeceras cuando el correo entra anónimo. Ese supuesto lo acepta o lo mide el dueño de la
+    # instalación antes de encenderla.
     interno_habilitado: bool = False
     dominios_internos: tuple = field(default_factory=tuple)
     tope_respuestas_hora: int = 10
@@ -126,7 +129,7 @@ def cargar() -> Config:
         raise ConfigError("BUZON_INTERNO_HABILITADO exige BUZON_DOMINIOS_INTERNOS")
     # La compuerta interna compara X-MS-Exchange-CrossTenant-Id con este valor: tiene que ser el GUID
     # del tenant (un dominio del tenant, que el login también acepta, nunca coincidiría).
-    if cfg.interno_habilitado and not _GUID.match(cfg.tenant_id):
+    if cfg.interno_habilitado and not _GUID.fullmatch(cfg.tenant_id):
         raise ConfigError("BUZON_INTERNO_HABILITADO exige que BUZON_TENANT_ID sea el GUID del tenant")
     if not cfg.nodo_url.startswith("http://") and not cfg.nodo_url.startswith("https://"):
         raise ConfigError("BUZON_NODO_URL debe ser http(s)")

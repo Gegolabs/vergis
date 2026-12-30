@@ -203,9 +203,11 @@ def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=()
             return Rechazo("AuthAs: Internal con la compuerta interna deshabilitada")
         if dominio not in dominios_internos:
             return Rechazo("AuthAs: Internal desde un dominio que no es interno")
-        # Lo que prueba el origen interno es AuthAs MÁS X-MS-Exchange-CrossTenant-AuthAs: medido en la
+        # Lo que distingue el origen interno es AuthAs MÁS X-MS-Exchange-CrossTenant-AuthAs: medido en la
         # casilla real (30-12), el interno trae «Internal» en las dos y el externo «Anonymous» en las dos.
-        # Exactamente UNA, con valor Internal.
+        # Prueba el origen SOLO bajo un supuesto no medido: que Exchange estampa o borra esas cabeceras
+        # cuando el correo entra anónimo (no se probó con una forjada). CrossTenant-AuthAs es redundancia
+        # de la misma fuente, no una prueba independiente. Exactamente UNA, con valor Internal.
         ct_authas = _valores(cabeceras, CABECERA_CT_AUTHAS)
         if not ct_authas:
             return Rechazo("AuthAs: Internal sin X-MS-Exchange-CrossTenant-AuthAs")
