@@ -243,6 +243,8 @@ services:
       # BUZON_URL_CARGAR: https://tu-instancia/cargar   # enlace en el acuse
       # BUZON_INTERNO_HABILITADO: "0"           # correo entre casillas del tenant: APAGADO hasta medirlo
       # BUZON_DOMINIOS_INTERNOS: tu-dominio     # obligatorio si se habilita lo interno
+      #                                         # (lo interno exige además CrossTenant-AuthAs: Internal y
+      #                                         #  CrossTenant-Id = BUZON_TENANT_ID, que entonces debe ser el GUID)
       # BUZON_INTERVALO_S: "120"
       # BUZON_TOPE_RESPUESTAS_HORA: "10"        # por remitente
       # BUZON_TOPE_AVISOS_HORA: "20"            # al operador
