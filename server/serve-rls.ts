@@ -1941,7 +1941,14 @@ if (process.env['VERGIS_MASTER_DATA'] || ADMIN_SEED.length) {
       }
 
       return {
-        runner: { put: (t, f, b, sc) => onelake.put(t, f, b, sc), runNow: (tr, t) => jobs.runNow(tr, t) },
+        // La carga por archivo no sigue la instancia: el retorno de `runNow` se descarta y el POST es
+        // el de siempre (dos argumentos, sin opciones ⇒ sin cuerpo).
+        runner: {
+          put: (t, f, b, sc) => onelake.put(t, f, b, sc),
+          runNow: async (tr, t) => {
+            await jobs.runNow(tr, t)
+          },
+        },
         backfill,
         // ── Lecturas del VIGILANTE del intake (issue #161) ──────────────────────────────────────
         // Van acá porque necesitan el reader y el jobStatus del SP, que viven en este bloque. Son las

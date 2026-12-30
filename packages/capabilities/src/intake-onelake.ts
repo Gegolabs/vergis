@@ -11,6 +11,7 @@
 import { SCOPE_ONELAKE, SCOPE_FABRIC, type TokenSource } from './aad-token'
 import { sidecarName, type IntakeTarget, type IntakeTrigger } from './intake'
 import type { RunRecord, RunStatus } from './ingestion-observability'
+import type { InstanciaViva } from './ejecutar-ahora'
 
 type FetchLike = typeof fetch
 
@@ -212,26 +213,63 @@ export function createOneLakeReader(tokens: TokenSource, opts: { fetch?: FetchLi
   }
 }
 
-/** Dispara pipelines de Fabric (run-now) — land-and-trigger del intake. */
+/** Opciones de UN disparo. Sin ellas, el POST es el de siempre: sin cuerpo. */
+export interface RunNowOptions {
+  /**
+   * Argumentos de ESTA corrida: viajan como `executionData.commandLineArguments` y le ganan al de la
+   * definición del item (medido sobre un SJD el 30-12, diseño 463 del lab). Ausente o vacío = sin cuerpo.
+   */
+  argumentos?: string
+}
+
+/** Lo que el motor informó al aceptar el disparo. Todo opcional: quien lo ignora no pierde nada. */
+export interface RunNowStarted {
+  /** Id de la instancia, leído del `Location` del 202 (`…/jobs/instances/<id>`). Ausente si no vino. */
+  instanceId?: string
+  /** El `Location` tal como llegó. */
+  location?: string
+}
+
+/** Dispara pipelines de Fabric (run-now) — land-and-trigger del intake, y el «Ejecutar ahora» de Frescura. */
 export interface FabricJobs {
-  runNow(trigger: IntakeTrigger, target?: IntakeTarget): Promise<void>
+  runNow(trigger: IntakeTrigger, target?: IntakeTarget, opts?: RunNowOptions): Promise<RunNowStarted>
+}
+
+/** El id de instancia de un `Location` de `jobs/instances`, o undefined si no tiene esa forma. */
+export function instanceIdDeLocation(location: string | null | undefined): string | undefined {
+  const m = (location ?? '').match(/\/jobs\/instances\/([^/?#]+)/i)
+  return m ? decodeURIComponent(m[1]) : undefined
 }
 
 export function createFabricJobs(tokens: TokenSource, opts: { fetch?: FetchLike } = {}): FabricJobs {
   const doFetch = opts.fetch ?? fetch
   return {
-    async runNow(trigger, target): Promise<void> {
+    async runNow(trigger, target, o = {}): Promise<RunNowStarted> {
       const ws = trigger.workspaceId ?? target?.workspaceId
       if (!ws) throw new Error('fabric-jobs: run-now sin workspaceId (ni en trigger ni en target).')
       const jobType = trigger.jobType ?? 'Pipeline'
       const { token } = await tokens.getToken(SCOPE_FABRIC)
       const url = `${FABRIC_API}/workspaces/${encodeURIComponent(ws)}/items/${encodeURIComponent(trigger.processRef)}/jobs/instances?jobType=${encodeURIComponent(jobType)}`
-      const res = await doFetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) })
+      // El cuerpo viaja SOLO con argumentos: la carga por archivo y el reproceso disparan sin `o`, y su
+      // POST sigue siendo exactamente el de antes (mismo URL, sin cuerpo, sin content-type).
+      const argumentos = o.argumentos != null && o.argumentos.trim() !== '' ? o.argumentos : undefined
+      const init: RequestInit = argumentos === undefined
+        ? { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) }
+        : {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ executionData: { commandLineArguments: argumentos } }),
+            signal: AbortSignal.timeout(30_000),
+          }
+      const res = await doFetch(url, init)
       // 202 Accepted es el éxito esperado (job encolado).
       if (!res.ok && res.status !== 202) {
         const text = await res.text().catch(() => '')
         throw new Error(`fabric-jobs: run-now falló (${res.status}) para item '${trigger.processRef}': ${text.slice(0, 300)}`)
       }
+      const location = res.headers?.get?.('location') ?? undefined
+      const instanceId = instanceIdDeLocation(location)
+      return { ...(instanceId ? { instanceId } : {}), ...(location ? { location } : {}) }
     },
   }
 }
@@ -244,6 +282,12 @@ export function createFabricJobs(tokens: TokenSource, opts: { fetch?: FetchLike 
 export interface FabricJobStatus {
   /** Últimas corridas del item (más reciente primero), recortadas a `top`. */
   listInstances(workspaceId: string, itemId: string, top?: number): Promise<RunRecord[]>
+  /**
+   * Las mismas corridas con el estado CRUDO del motor, sin pasar por `toRunStatus` (que lee un estado
+   * desconocido como `NotStarted`). Es la lectura de la guarda de «Ejecutar ahora», donde un estado
+   * desconocido es «no dispares», no «todavía no empezó». `listInstances` no cambia.
+   */
+  listInstancesVivas(workspaceId: string, itemId: string, top?: number): Promise<InstanciaViva[]>
 }
 
 /** Forma (parcial) de un *job instance* de Fabric — solo los campos que consumimos. */
@@ -282,17 +326,41 @@ const toRunStatus = (s: string | undefined): RunStatus => (s && RUN_STATUSES.has
 
 export function createFabricJobStatus(tokens: TokenSource, opts: { fetch?: FetchLike } = {}): FabricJobStatus {
   const doFetch = opts.fetch ?? fetch
+  async function leer(workspaceId: string, itemId: string): Promise<FabricJobInstance[]> {
+    const { token } = await tokens.getToken(SCOPE_FABRIC)
+    const url = `${FABRIC_API}/workspaces/${encodeURIComponent(workspaceId)}/items/${encodeURIComponent(itemId)}/jobs/instances`
+    const res = await doFetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) })
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      throw new Error(`fabric-job-status: listInstances falló (${res.status}) para item '${itemId}': ${text.slice(0, 300)}`)
+    }
+    const body = (await res.json().catch(() => ({}))) as { value?: FabricJobInstance[] }
+    return body.value ?? []
+  }
   return {
-    async listInstances(workspaceId, itemId, top = 5): Promise<RunRecord[]> {
-      const { token } = await tokens.getToken(SCOPE_FABRIC)
-      const url = `${FABRIC_API}/workspaces/${encodeURIComponent(workspaceId)}/items/${encodeURIComponent(itemId)}/jobs/instances`
-      const res = await doFetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) })
-      if (!res.ok) {
-        const text = await res.text().catch(() => '')
-        throw new Error(`fabric-job-status: listInstances falló (${res.status}) para item '${itemId}': ${text.slice(0, 300)}`)
+    async listInstancesVivas(workspaceId, itemId, top = 10): Promise<InstanciaViva[]> {
+      const vivas: InstanciaViva[] = (await leer(workspaceId, itemId)).map((j) => {
+        // Sin estado = estado vacío: tampoco es uno conocido, y la guarda no dispara sobre él.
+        const v: InstanciaViva = { estado: typeof j.status === 'string' ? j.status : '' }
+        if (typeof j.id === 'string' && j.id.trim()) v.id = j.id.trim()
+        const startedAt = asUtcIso(j.startTimeUtc)
+        if (startedAt) v.startedAt = startedAt
+        const endedAt = asUtcIso(j.endTimeUtc)
+        if (endedAt) v.endedAt = endedAt
+        if (j.failureReason?.message) v.error = j.failureReason.message
+        return v
+      })
+      // Más reciente primero; una instancia sin inicio (encolada) va ARRIBA: es la que la guarda no
+      // puede dejar fuera del recorte.
+      const t = (v: InstanciaViva): number => {
+        const n = Date.parse(v.startedAt ?? '')
+        return Number.isNaN(n) ? Number.POSITIVE_INFINITY : n
       }
-      const body = (await res.json().catch(() => ({}))) as { value?: FabricJobInstance[] }
-      const runs: RunRecord[] = (body.value ?? []).map((j) => {
+      vivas.sort((a, b) => (t(a) === t(b) ? 0 : t(b) > t(a) ? 1 : -1))
+      return vivas.slice(0, Math.max(0, top))
+    },
+    async listInstances(workspaceId, itemId, top = 5): Promise<RunRecord[]> {
+      const runs: RunRecord[] = (await leer(workspaceId, itemId)).map((j) => {
         const rec: RunRecord = { startedAt: asUtcIso(j.startTimeUtc) ?? '', status: toRunStatus(j.status) }
         const endedAt = asUtcIso(j.endTimeUtc)
         if (endedAt) rec.endedAt = endedAt
