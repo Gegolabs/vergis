@@ -63,6 +63,13 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### Lector de buzón: el correo interno exige el tenant propio en `X-MS-Exchange-CrossTenant-Id`
+
+- **La rama interna de la compuerta de autenticación (`AuthAs: Internal`) exige además exactamente una cabecera `X-MS-Exchange-CrossTenant-Id`, cuyo valor, sin distinguir mayúsculas y sin espacios alrededor, sea el tenant de la configuración (`BUZON_TENANT_ID`).** Es la forma medida el 30-12 en un correo interno real leído por Graph: una sola `X-MS-Exchange-CrossTenant-Id` con el tenant propio, `AuthAs: Internal` en la organización y entre tenants, y una sola `Authentication-Results` de `mx.microsoft.com` con `dkim=none` y `dmarc=none`. Ausente, repetida (aunque las dos sean el tenant propio) o de otro tenant ⇒ `cuarentena` y aviso al operador, sin respuesta, con un motivo distinto para cada caso. La rama externa (`AuthAs: Anonymous` + DMARC) no cambia, y quién puede cargar lo sigue decidiendo el nodo.
+- **Medido.** `deploy/buzon-cargas/tests/`: el caso positivo con la forma medida (datos ficticios), y como negativos la cabecera ausente, vacía, repetida (también con nombres en distinta caja), de otro tenant, sin tenant en la configuración, el dominio no interno y la compuerta apagada con el tenant correcto; el camino externo, con y sin la cabecera; y en el ciclo del lector, que el tenant que se compara es el de la configuración. Cada negativo se vio en rojo al quitar el chequeo.
+
+**Qué exige al operador:** nada. `BUZON_TENANT_ID` ya es obligatoria, y la compuerta interna sigue apagada por omisión. Quien la encienda tiene que saber que un correo interno sin esa cabecera, o con la de otro tenant, va a cuarentena.
+
 ## 0.57.0 — 2026-12-30
 
 **Los avisos pueden salir por Microsoft Graph.** Un destino nuevo de `VERGIS_NOTIFY`, `email-graph`, manda los avisos desde una casilla de Microsoft 365 con la llave de una aplicación, sin cuenta SMTP. Sirve para que el desenlace de una carga por correo salga desde la misma casilla que la recibe. Sin ese destino declarado, nada cambia. Lo que exige al operador está en la sección de abajo.

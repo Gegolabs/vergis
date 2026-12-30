@@ -6,6 +6,25 @@ from buzon import compuertas as c
 from tests.apoyo import ar, cabeceras
 
 CASILLA = "cargas@cliente.example"
+# Tenant ficticio: el real vive solo en la configuración del despliegue.
+TENANT = "11111111-2222-4333-8444-555555555555"
+DOM_INTERNO = "agricola-ejemplo.cl"
+
+
+def interno(**kw):
+    """La forma medida el 30-12 en un correo interno real, con datos ficticios: una sola
+    Authentication-Results de mx.microsoft.com con dkim=none y dmarc=none, AuthAs: Internal en la
+    organización y entre tenants, y una sola X-MS-Exchange-CrossTenant-Id."""
+    base = dict(
+        From="Persona Ficticia <persona.ficticia@agricola-ejemplo.cl>",
+        Authentication_Results="mx.microsoft.com 1; dkim=none (message not signed) header.d=none;"
+                               "dmarc=none action=none header.from=agricola-ejemplo.cl;",
+        X_MS_Exchange_Organization_AuthAs="Internal",
+        X_MS_Exchange_CrossTenant_AuthAs="Internal",
+        X_MS_Exchange_CrossTenant_Id=TENANT,
+    )
+    base.update(kw)
+    return cabeceras(**base)
 
 
 class Bucles(unittest.TestCase):
@@ -120,10 +139,14 @@ class Autenticacion(unittest.TestCase):
         self.assertIn("deshabilitada", r.motivo)
 
     def test_authas_internal_habilitado_solo_para_dominio_interno(self):
-        h = cabeceras(From="persona@cliente.example", X_MS_Exchange_Organization_AuthAs="Internal")
-        self.assertIsInstance(c.autenticar(h, True, ("cliente.example",)), c.Autenticado)
-        forjado = cabeceras(From="x@ejemplo.cl", X_MS_Exchange_Organization_AuthAs="Internal")
-        self.assertIsInstance(c.autenticar(forjado, True, ("cliente.example",)), c.Rechazo)
+        h = cabeceras(From="persona@cliente.example", X_MS_Exchange_Organization_AuthAs="Internal",
+                      X_MS_Exchange_CrossTenant_Id=TENANT)
+        self.assertIsInstance(c.autenticar(h, True, ("cliente.example",), TENANT), c.Autenticado)
+        forjado = cabeceras(From="x@ejemplo.cl", X_MS_Exchange_Organization_AuthAs="Internal",
+                            X_MS_Exchange_CrossTenant_Id=TENANT)
+        r = c.autenticar(forjado, True, ("cliente.example",), TENANT)
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("no es interno", r.motivo)
 
     def test_authas_desconocido(self):
         self.assertIsInstance(c.autenticar(cabeceras(X_MS_Exchange_Organization_AuthAs="Partner")), c.Rechazo)
@@ -156,3 +179,68 @@ class Autenticacion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CrossTenant(unittest.TestCase):
+    """Rama interna: exactamente una X-MS-Exchange-CrossTenant-Id, igual al tenant de la config."""
+
+    def aut(self, h, habilitado=True, dominios=(DOM_INTERNO,), tenant=TENANT):
+        return c.autenticar(h, habilitado, dominios, tenant)
+
+    def test_control_forma_interna_medida(self):
+        r = self.aut(interno())
+        self.assertIsInstance(r, c.Autenticado)
+        self.assertEqual(r.via, "interno")
+        self.assertEqual(r.direccion, "persona.ficticia@agricola-ejemplo.cl")
+
+    def test_crosstenant_ausente(self):
+        r = self.aut(interno(X_MS_Exchange_CrossTenant_Id=None))
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("sin X-MS-Exchange-CrossTenant-Id", r.motivo)
+
+    def test_crosstenant_repetida_aunque_ambas_sean_correctas(self):
+        r = self.aut(interno(X_MS_Exchange_CrossTenant_Id=[TENANT, TENANT]))
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("2 X-MS-Exchange-CrossTenant-Id", r.motivo)
+
+    def test_crosstenant_repetida_con_nombres_en_distinta_caja(self):
+        h = interno() + [{"name": "x-ms-exchange-crosstenant-id", "value": TENANT}]
+        r = self.aut(h)
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("2 X-MS-Exchange-CrossTenant-Id", r.motivo)
+
+    def test_crosstenant_de_otro_tenant(self):
+        r = self.aut(interno(X_MS_Exchange_CrossTenant_Id="99999999-8888-4777-8666-555555555555"))
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("de otro tenant", r.motivo)
+
+    def test_crosstenant_vacia(self):
+        self.assertIsInstance(self.aut(interno(X_MS_Exchange_CrossTenant_Id="")), c.Rechazo)
+
+    def test_sin_tenant_en_la_config_no_acepta_ningun_interno(self):
+        r = self.aut(interno(), tenant="")
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("sin tenant declarado", r.motivo)
+        self.assertIsInstance(c.autenticar(interno(), True, (DOM_INTERNO,)), c.Rechazo)
+
+    def test_mayusculas_y_espacios_del_mismo_tenant(self):
+        r = self.aut(interno(X_MS_Exchange_CrossTenant_Id="  " + TENANT.upper() + " "))
+        self.assertIsInstance(r, c.Autenticado)
+        self.assertIsInstance(self.aut(interno(), tenant=" " + TENANT.upper()), c.Autenticado)
+
+    def test_dominio_no_interno_con_tenant_correcto(self):
+        r = self.aut(interno(From="persona.ficticia@otro-ejemplo.cl"))
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("no es interno", r.motivo)
+
+    def test_compuerta_interna_apagada_con_tenant_correcto(self):
+        r = self.aut(interno(), habilitado=False)
+        self.assertIsInstance(r, c.Rechazo)
+        self.assertIn("deshabilitada", r.motivo)
+
+    def test_externo_no_se_afecta(self):
+        # Anonymous + DMARC pass: igual sin CrossTenant-Id, con la propia, con otra y repetida.
+        for v in (None, TENANT, "99999999-8888-4777-8666-555555555555", [TENANT, TENANT]):
+            r = c.autenticar(cabeceras(X_MS_Exchange_CrossTenant_Id=v), True, (DOM_INTERNO,), TENANT)
+            self.assertIsInstance(r, c.Autenticado, v)
+            self.assertEqual(r.via, "externo")

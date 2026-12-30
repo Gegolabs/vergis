@@ -16,6 +16,7 @@ from email.utils import getaddresses
 AUTHSERV_MICROSOFT = "mx.microsoft.com"
 CABECERA_AR = "authentication-results"
 CABECERA_AUTHAS = "x-ms-exchange-organization-authas"
+CABECERA_TENANT = "x-ms-exchange-crosstenant-id"
 
 # Una dirección con una sola arroba, sin espacios ni controles, dominio con al menos un punto.
 _DIRECCION = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$")
@@ -164,7 +165,7 @@ def resultados_ar(valor: str) -> list:
     return salida
 
 
-def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=()):
+def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=(), tenant_id: str = ""):
     """Compuerta 2. Devuelve Autenticado o Rechazo (cuarentena + aviso al operador, sin respuesta)."""
     direccion = direccion_from(cabeceras)
     if isinstance(direccion, Rechazo):
@@ -201,6 +202,21 @@ def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=()
             return Rechazo("AuthAs: Internal con la compuerta interna deshabilitada")
         if dominio not in dominios_internos:
             return Rechazo("AuthAs: Internal desde un dominio que no es interno")
+        # Exactamente UNA X-MS-Exchange-CrossTenant-Id, y que sea el tenant de la casilla. Lo medido en
+        # un correo interno real (30-12) es eso: una sola, con el tenant propio. Ausente, repetida o de
+        # otro tenant es algo que no sabemos explicar y va a cuarentena; sin tenant declarado no se
+        # acepta ningún interno.
+        tenants = _valores(cabeceras, CABECERA_TENANT)
+        if not tenants:
+            return Rechazo("AuthAs: Internal sin X-MS-Exchange-CrossTenant-Id")
+        if len(tenants) != 1:
+            return Rechazo(f"{len(tenants)} X-MS-Exchange-CrossTenant-Id (se exige exactamente una)")
+        propio = (tenant_id or "").strip().lower()
+        if not propio:
+            return Rechazo("AuthAs: Internal sin tenant declarado en la configuración")
+        tenant = _desplegar(tenants[0]).lower()
+        if tenant != propio:
+            return Rechazo(f"AuthAs: Internal con X-MS-Exchange-CrossTenant-Id de otro tenant: {tenant[:40]}")
         return Autenticado(direccion, "interno", ar, authas)
 
     return Rechazo(f"AuthAs no admitido: {authas[:40]}")
