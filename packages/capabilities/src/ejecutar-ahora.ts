@@ -385,7 +385,10 @@ export interface EjecutarAhoraOps {
   preparar(domainId: string, processId: string): Promise<{ processId: string; label: string; confirmar: string; argumentos?: string }>
   /** El pedido. NUNCA lanza por una negativa: la devuelve como desenlace. Lanza solo si el pedido no es válido. */
   ejecutar(domainId: string, processId: string, by: string): Promise<DesenlacePedido>
-  /** ¿Atribución de una instancia? «por <correo>» si fue nuestra, `null` si no la lanzó Mira. */
+  /**
+   * ¿Atribución de una instancia? El correo si fue nuestra, `null` si no la lanzó Mira. Lanza si el
+   * store no responde: «no se pudo saber» no es «no la lanzó Mira».
+   */
   lanzadaPor(instanceId: string | undefined): Promise<string | null>
 }
 
@@ -416,9 +419,10 @@ export function createEjecutarAhora(deps: EjecutarAhoraDeps): EjecutarAhora {
     return { proc: proc as ProcesoEjecutable & { engine: EngineRef }, decl }
   }
 
+  /** El correo de quien la lanzó desde Mira, `null` si no fue Mira. Lanza si el store no responde. */
   async function atribucion(instanceId: string | undefined): Promise<string | null> {
     if (!instanceId) return null
-    const p = await deps.store.pedidoEjecucionDeInstancia(instanceId).catch(() => null)
+    const p = await deps.store.pedidoEjecucionDeInstancia(instanceId)
     return p ? p.byUser : null
   }
 
@@ -519,9 +523,16 @@ export function createEjecutarAhora(deps: EjecutarAhoraDeps): EjecutarAhora {
       }
       const enCurso = vivas.find((i) => ESTADOS_VIVOS.has(i.estado))
       if (enCurso) {
-        const quien = await atribucion(enCurso.id)
+        let quien: string
+        try {
+          const por = await atribucion(enCurso.id)
+          quien = por ? `lanzada por ${por}` : 'no la lanzó Mira'
+        } catch (e) {
+          console.error(`[ejecutar-ahora] no se pudo leer quién lanzó la instancia ${enCurso.id}: ${e instanceof Error ? e.message : String(e)}`)
+          quien = 'no se pudo saber quién la lanzó'
+        }
         const desde = enCurso.startedAt ? ` desde las ${hora(enCurso.startedAt)}` : ''
-        return rechazar(pedidoId, proc, domainId, by, `ya hay una corrida en curso${desde} (${quien ? `lanzada por ${quien}` : 'no la lanzó Mira'}).`)
+        return rechazar(pedidoId, proc, domainId, by, `ya hay una corrida en curso${desde} (${quien}).`)
       }
 
       // 4 · Enfriamiento desde el fin de la última corrida lanzada por Mira.
@@ -577,7 +588,12 @@ export function createEjecutarAhora(deps: EjecutarAhoraDeps): EjecutarAhora {
         const engine = { workspaceId: p.engineWorkspace, itemId: p.engineItem }
         if (p.instanceId) {
           const k = `${llave(engine.workspaceId)}\u0000${llave(engine.itemId)}`
-          if (!leidas.has(k)) leidas.set(k, await deps.instancias(engine).catch(() => null))
+          if (!leidas.has(k)) {
+            leidas.set(k, await deps.instancias(engine).catch((e: unknown) => {
+              console.error(`[ejecutar-ahora] vuelta: no se pudo leer el motor del item ${engine.itemId} (pedido ${p.id}): ${e instanceof Error ? e.message : String(e)}`)
+              return null
+            }))
+          }
           const inst = leidas.get(k)?.find((i) => i.id === p.instanceId)
           // Sin lectura (el motor no respondió) se espera a la vuelta siguiente; la reserva vence sola.
           if (inst && (await cerrarSegun(p, inst, engine))) continue

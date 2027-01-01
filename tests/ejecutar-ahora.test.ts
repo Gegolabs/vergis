@@ -6,7 +6,7 @@
  * doble), y el motor es un doble que cuenta los disparos. Cada negativa lleva su corrida de control:
  * el mismo arnés con la condición quitada SÍ dispara, así un test que no puede fallar no pasa por verde.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { mkdtempSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -82,6 +82,8 @@ async function arnes(opts: { decls?: Record<string, EjecutarDecl>; t0?: number }
   }
   return { store, motor, audit, svc, decls, terminar, avanzar: (ms: number) => { reloj += ms }, ahora: () => reloj }
 }
+
+afterEach(() => { vi.restoreAllMocks() })
 
 // ─── La declaración ────────────────────────────────────────────────────────────────────────────
 describe('ejecutar · la declaración en sources.yaml', () => {
@@ -185,6 +187,21 @@ describe('ejecutar · guarda viva sobre jobs/instances', () => {
     expect(r.disparada).toBe(false)
     expect(r.mensaje).toContain('lanzada por primera@x')
     expect(h.motor.disparos).toHaveLength(1)
+  })
+
+  it('si el store no responde la atribución, dice «no se pudo saber», no «no la lanzó Mira», y lo registra', async () => {
+    const h = await arnes()
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.motor.instancias.set('ITEM-A', [{ id: 'quien-sabe', estado: 'InProgress', startedAt: '2027-01-05T13:40:00Z' }])
+    h.store.pedidoEjecucionDeInstancia = async () => { throw new Error('disco lleno') }
+    const r = await h.svc.ejecutar('finanzas', 'saldos', 'a@x')
+    expect(r.mensaje).toBe('No se lanzó: ya hay una corrida en curso desde las 10:40 (no se pudo saber quién la lanzó).')
+    expect(err.mock.calls.flat().join(' ')).toContain('disco lleno')
+    await expect(h.svc.lanzadaPor('quien-sabe')).rejects.toThrow('disco lleno')
+    // Control: con el store sano, la misma corrida ajena dice «no la lanzó Mira» y lanzadaPor da null.
+    h.store.pedidoEjecucionDeInstancia = SqliteGovernanceStore.prototype.pedidoEjecucionDeInstancia.bind(h.store)
+    expect((await h.svc.ejecutar('finanzas', 'saldos', 'a@x')).mensaje).toContain('(no la lanzó Mira)')
+    expect(await h.svc.lanzadaPor('quien-sabe')).toBeNull()
   })
 
   it('si la lectura del motor falla, no dispara y lo dice', async () => {
@@ -296,6 +313,16 @@ describe('ejecutar · reserva: uno solo dispara, y se libera al terminar, al fal
     const [p] = await h.store.pedidosEjecucionDeProceso('saldos')
     expect(p).toMatchObject({ resultado: 'fallo', motivo: 'Failed: SystemExit: casilla llena' })
     expect(await h.store.reservaEjecucion(ENGINE)).toBeNull()
+  })
+
+  it('la vuelta del lazo con el motor ilegible no cierra nada y lo registra (no lo traga)', async () => {
+    const h = await arnes()
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await h.svc.ejecutar('finanzas', 'saldos', 'a@x')
+    h.motor.leerFalla = 'listInstances falló (503)'
+    await h.svc.tick()
+    expect((await h.store.pedidosEjecucionAbiertos())).toHaveLength(1)
+    expect(err.mock.calls.flat().join(' ')).toContain('listInstances falló (503)')
   })
 
   it('se libera si el POST falla, y el pedido queda «no-disparo» con su motivo', async () => {

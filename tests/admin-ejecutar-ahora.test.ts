@@ -6,7 +6,7 @@
  * real en memoria; solo el motor es un doble, que cuenta los disparos. Así la validación de pertenencia
  * y de `ejecutar:` que se prueba es la del wiring, no un mock permisivo. Cada negativa tiene su control.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { Readable } from 'node:stream'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createAdmin, type AdminHandler, type DomainEntityFreshness } from '../server/admin'
@@ -260,6 +260,19 @@ describe('admin · «Ejecutar ahora»: lo que la fila muestra', () => {
     await h.svc.tick()
     body = await vista(h)
     expect(body).toContain('Falló · Failed: casilla &lt;llena&gt;')
+  })
+
+  it('si el store no responde, la vista queda sin botones pero registra el fallo (no lo traga)', async () => {
+    const h = await arnes()
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      h.svc.estado = async () => { throw new Error('store ilegible') }
+      const body = await vista(h)
+      expect(body).not.toContain('value="ejecutar"')
+      expect(err.mock.calls.flat().join(' ')).toContain('store ilegible')
+    } finally {
+      err.mockRestore()
+    }
   })
 
   it('una corrida viva del motor que no casa con un pedido nuestro: «no la lanzó Mira»', async () => {

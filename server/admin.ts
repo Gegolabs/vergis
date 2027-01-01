@@ -2409,9 +2409,15 @@ async function domainFreshnessPage(deps: AdminDeps, nav: Chrome, domain: DomainD
     r.engineItemId ? domSlots.filter((s) => s.trigger?.processRef && s.trigger.processRef === r.engineItemId) : []
   const puertas = (xs: IntakeSlot[]): string => xs.map((s) => `<div><a href="/cargar/${encodeURIComponent(s.id)}">${escapeHtml(s.label)}</a></div>`).join('')
   // «Ejecutar ahora» (A1): procesos del dominio que declaran `ejecutar:`, con su último pedido. Solo
-  // store: la vista nunca pega al motor. Si el store no responde, sin botón (fail-closed) y sin romper.
+  // store: la vista nunca pega al motor. Si el store no responde, sin botón (fail-closed) y sin romper,
+  // pero el fallo queda en el log: una vista sin botones no dice por qué.
   const ejecuciones = new Map<string, EstadoEjecucion>(
-    deps.ejecutarAhora ? (await deps.ejecutarAhora.estado(domain.id).catch(() => [] as EstadoEjecucion[])).map((e) => [e.processId, e]) : [],
+    deps.ejecutarAhora
+      ? (await deps.ejecutarAhora.estado(domain.id).catch((e: unknown) => {
+          console.error(`[admin] ejecutar-ahora: no se pudo leer el estado del dominio ${domain.id}; la vista sale sin botones: ${errMsg(e)}`)
+          return [] as EstadoEjecucion[]
+        })).map((e) => [e.processId, e])
+      : [],
   )
   const ejecucionViva = [...ejecuciones.values()].some((e) => e.ultimo && !e.ultimo.cerradaAt)
   if (!rows.length && !domSlots.length && !ejecuciones.size) {
