@@ -102,10 +102,20 @@ describe('runNow · argumentos por corrida y la instancia del 202', () => {
     expect(r).toEqual({ instanceId: 'cfcec2af-1111-4222-8333-444455556666', location: loc })
   })
 
+  it('un `Location` con `%` mal formado no convierte el 202 en excepción', async () => {
+    const loc = 'https://api.fabric.microsoft.com/v1/workspaces/WS-1/items/SJD-1/jobs/instances/ab%E0%A4%A'
+    const r = await createFabricJobs(tokens, { fetch: grabador([], 202, { Location: loc }) }).runNow(TRIGGER, TARGET)
+    expect(r).toEqual({ location: loc })
+  })
+
   it('instanceIdDeLocation: solo la forma `…/jobs/instances/<id>`', () => {
     expect(instanceIdDeLocation('https://h/v1/workspaces/w/items/i/jobs/instances/abc-1?x=1')).toBe('abc-1')
     expect(instanceIdDeLocation('https://h/v1/operations/abc')).toBeUndefined()
     expect(instanceIdDeLocation(undefined)).toBeUndefined()
+    // Un `%` mal formado no lanza URIError: no hay instancia legible, nada más.
+    expect(instanceIdDeLocation('https://h/v1/workspaces/w/items/i/jobs/instances/ab%E0%A4%A')).toBeUndefined()
+    // Control: el escape bien formado sí se decodifica.
+    expect(instanceIdDeLocation('https://h/v1/workspaces/w/items/i/jobs/instances/ab%2Dc')).toBe('ab-c')
   })
 })
 

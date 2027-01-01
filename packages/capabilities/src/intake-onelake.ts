@@ -235,10 +235,19 @@ export interface FabricJobs {
   runNow(trigger: IntakeTrigger, target?: IntakeTarget, opts?: RunNowOptions): Promise<RunNowStarted>
 }
 
-/** El id de instancia de un `Location` de `jobs/instances`, o undefined si no tiene esa forma. */
+/**
+ * El id de instancia de un `Location` de `jobs/instances`, o undefined si no tiene esa forma o trae un
+ * escape `%` mal formado. Nunca lanza: corre DESPUÉS del 202, con la corrida ya aceptada, y una
+ * excepción acá haría pasar un disparo hecho por uno fallido.
+ */
 export function instanceIdDeLocation(location: string | null | undefined): string | undefined {
   const m = (location ?? '').match(/\/jobs\/instances\/([^/?#]+)/i)
-  return m ? decodeURIComponent(m[1]) : undefined
+  if (!m) return undefined
+  try {
+    return decodeURIComponent(m[1])
+  } catch {
+    return undefined
+  }
 }
 
 export function createFabricJobs(tokens: TokenSource, opts: { fetch?: FetchLike } = {}): FabricJobs {
