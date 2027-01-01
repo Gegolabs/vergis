@@ -417,6 +417,19 @@ describe('ejecutar · registro del pedido y línea en el registro de actos', () 
     expect(ultimo?.cerradaAt).toBeUndefined()
   })
 
+  it('estado(): un pedido que quedó abierto sin disparar no es «En curso»; el estado sigue en la última corrida', async () => {
+    const h = await arnes()
+    expect((await h.svc.ejecutar('finanzas', 'saldos', 'a@x')).disparada).toBe(true)
+    h.terminar('ITEM-A', 'Completed', '2027-01-05T14:05:00Z')
+    await h.svc.tick()
+    // El pedido a medias: algo lanzó entre crearlo y cerrarlo (un store que falla, un nodo que cae).
+    h.store.reservaEjecucion = async () => { throw new Error('store caído') }
+    await expect(h.svc.ejecutar('finanzas', 'saldos', 'b@x')).rejects.toThrow('store caído')
+    expect(await h.store.pedidosEjecucionAbiertos()).toMatchObject([{ byUser: 'b@x' }])
+    const ultimo = (await h.svc.estado('finanzas')).find((e) => e.processId === 'saldos')?.ultimo
+    expect(ultimo).toMatchObject({ byUser: 'a@x', resultado: 'ok' })
+  })
+
   it('estado(): solo los procesos del dominio que declaran `ejecutar`, con su último pedido', async () => {
     const h = await arnes()
     await h.svc.ejecutar('finanzas', 'saldos', 'a@x')

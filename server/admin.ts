@@ -2419,7 +2419,7 @@ async function domainFreshnessPage(deps: AdminDeps, nav: Chrome, domain: DomainD
         })).map((e) => [e.processId, e])
       : [],
   )
-  const ejecucionViva = [...ejecuciones.values()].some((e) => e.ultimo && !e.ultimo.cerradaAt)
+  const ejecucionViva = [...ejecuciones.values()].some((e) => e.ultimo?.disparadaAt && !e.ultimo.cerradaAt)
   if (!rows.length && !domSlots.length && !ejecuciones.size) {
     return adminPage(deps, nav, title, `${feedback}${back}<p class="sub">Este dominio aún no tiene entidades con fuente registrada. Conecta sus fuentes en <a href="/admin/sources">Fuentes</a> (plataforma) y asígnales este dominio.</p>`)
   }
@@ -2535,8 +2535,9 @@ function estadoEjecucionHtml(e: EstadoEjecucion, runs: RunRecord[] = []): string
   const u = e.ultimo
   const linea = (txt: string, err = false): string => `<div class="sub"${err ? ' style="color:var(--err)"' : ''}>${txt}</div>`
   const corto = (m: string | undefined): string => escapeHtml(m && m.length > 300 ? `${m.slice(0, 300)}…` : (m ?? ''))
-  if (u && !u.cerradaAt) {
-    return linea(`▶ En curso desde ${fecha(u.disparadaAt ?? u.pedidoAt)} · por ${escapeHtml(u.byUser)}`)
+  // «En curso» solo con disparo: un pedido abierto que no llegó a disparar no tiene corrida.
+  if (u?.disparadaAt && !u.cerradaAt) {
+    return linea(`▶ En curso desde ${fecha(u.disparadaAt)} · por ${escapeHtml(u.byUser)}`)
   }
   // Sin pedido nuestro abierto: si el motor (proyección) muestra una corrida viva, no la lanzó Mira.
   const viva = runs[0]

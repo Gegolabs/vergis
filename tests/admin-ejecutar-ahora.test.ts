@@ -275,6 +275,20 @@ describe('admin · «Ejecutar ahora»: lo que la fila muestra', () => {
     }
   })
 
+  it('un pedido abierto sin disparo no se muestra «En curso» ni recarga la página', async () => {
+    const h = await arnes()
+    const abierto = { id: 9, processId: 'p_sap', domainId: 'cartera', byUser: 'steward@ga.test', pedidoAt: '2027-01-05T14:00:00Z', engineWorkspace: 'WS', engineItem: 'SJD' }
+    h.svc.estado = async () => [{ processId: 'p_sap', confirmar: 'x', ultimo: abierto }]
+    const body = await vista(h)
+    expect(body).not.toContain('En curso')
+    expect(body).not.toContain('location.replace(location.pathname)')
+    // Control: el mismo pedido con disparo sí es «En curso» y recarga.
+    h.svc.estado = async () => [{ processId: 'p_sap', confirmar: 'x', ultimo: { ...abierto, disparadaAt: '2027-01-05T14:00:05Z' } }]
+    const vivo = await vista(h)
+    expect(vivo).toContain('▶ En curso desde')
+    expect(vivo).toContain('location.replace(location.pathname)')
+  })
+
   it('una corrida viva del motor que no casa con un pedido nuestro: «no la lanzó Mira»', async () => {
     const h = await arnes()
     h.filas.cartera = [fila('p_sap', [{ startedAt: '2027-01-05T13:40:00Z', status: 'InProgress', instanceId: 'ajena-1' }]), fila('p_otro')]

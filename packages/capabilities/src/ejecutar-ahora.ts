@@ -291,9 +291,12 @@ export function ultimoPedidoTerminado(db: SqlDb, processId: string, excluirId?: 
   return r ? pedidoOf(r) : null
 }
 
-/** El último pedido del proceso que disparó o que sigue abierto (el estado del proceso), sin ventana. */
-export function ultimoPedidoVigente(db: SqlDb, processId: string): PedidoEjecucionRow | null {
-  const r = query(db, `SELECT * FROM proceso_ejecucion WHERE process_id = ? AND (disparada_at IS NOT NULL OR cerrada_at IS NULL) ORDER BY id DESC LIMIT 1`, [processId])[0]
+/**
+ * El último pedido del proceso que llegó a disparar, abierto o cerrado (el estado del proceso), sin
+ * ventana. Un pedido abierto sin disparo no cuenta: no hay corrida que mostrar «En curso».
+ */
+export function ultimoPedidoDisparado(db: SqlDb, processId: string): PedidoEjecucionRow | null {
+  const r = query(db, `SELECT * FROM proceso_ejecucion WHERE process_id = ? AND disparada_at IS NOT NULL ORDER BY id DESC LIMIT 1`, [processId])[0]
   return r ? pedidoOf(r) : null
 }
 
@@ -316,7 +319,7 @@ export interface ProcesoEjecucionStore {
   pedidosEjecucionDeProceso(processId: string, limit?: number): Promise<PedidoEjecucionRow[]>
   pedidoEjecucionDeInstancia(instanceId: string): Promise<PedidoEjecucionRow | null>
   ultimoPedidoEjecucionTerminado(processId: string, excluirId?: number): Promise<PedidoEjecucionRow | null>
-  ultimoPedidoEjecucionVigente(processId: string): Promise<PedidoEjecucionRow | null>
+  ultimoPedidoEjecucionDisparado(processId: string): Promise<PedidoEjecucionRow | null>
 }
 
 // ─── El servicio ────────────────────────────────────────────────────────────────────────────────
@@ -374,7 +377,10 @@ export interface DesenlacePedido {
 export interface EstadoEjecucion {
   processId: string
   confirmar: string
-  /** El último pedido que llegó a disparar (o que sigue abierto). Ausente = nunca se lanzó desde Mira. */
+  /**
+   * El último pedido que llegó a disparar (abierto = «En curso»). Ausente = nunca se lanzó desde Mira.
+   * Un pedido abierto que no disparó no aparece: «En curso» exige que el motor haya aceptado el POST.
+   */
   ultimo?: PedidoEjecucionRow
 }
 
@@ -486,8 +492,8 @@ export function createEjecutarAhora(deps: EjecutarAhoraDeps): EjecutarAhora {
         if (domOf.get(p.sourceId) !== domainId || !p.engine) continue
         const decl = deps.declaracion(p.id)
         if (!decl) continue
-        // El último pedido que DISPARÓ o que sigue abierto: un rechazo no es el estado del proceso.
-        const ultimo = (await deps.store.ultimoPedidoEjecucionVigente(p.id)) ?? undefined
+        // El último pedido que DISPARÓ: ni un rechazo ni un pedido a medias son el estado del proceso.
+        const ultimo = (await deps.store.ultimoPedidoEjecucionDisparado(p.id)) ?? undefined
         out.push({ processId: p.id, confirmar: decl.confirmar, ...(ultimo ? { ultimo } : {}) })
       }
       return out
