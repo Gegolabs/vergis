@@ -65,6 +65,8 @@ import {
   pedidoDeInstancia,
   pedidosAbiertos,
   pedidosDeProceso,
+  ultimoPedidoTerminado,
+  ultimoPedidoVigente,
   tomarReserva,
   type PedidoEjecucionRow,
   type ProcesoEjecucionStore,
@@ -2668,6 +2670,12 @@ export class SqliteGovernanceStore implements GovernanceStore {
   }
   async pedidoEjecucionDeInstancia(instanceId: string): Promise<PedidoEjecucionRow | null> {
     return pedidoDeInstancia(this.db, instanceId)
+  }
+  async ultimoPedidoEjecucionTerminado(processId: string, excluirId?: number): Promise<PedidoEjecucionRow | null> {
+    return ultimoPedidoTerminado(this.db, processId, excluirId)
+  }
+  async ultimoPedidoEjecucionVigente(processId: string): Promise<PedidoEjecucionRow | null> {
+    return ultimoPedidoVigente(this.db, processId)
   }
 
   // ── IngestionRunStore (proyección de corridas + schedule observado, issue #105) ──

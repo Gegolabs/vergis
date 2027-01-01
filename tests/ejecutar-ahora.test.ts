@@ -228,6 +228,21 @@ describe('ejecutar · enfriamiento desde la última corrida lanzada por Mira', (
     expect(h.motor.disparos).toHaveLength(2)
   })
 
+  it('51 rechazos no sacan de vista la corrida previa: el enfriamiento sigue negando (sin ventana)', async () => {
+    const h = await arnes({ decls: { saldos: { ...DECL, minIntervaloSeg: 3600 } } })
+    expect((await h.svc.ejecutar('finanzas', 'saldos', 'a@x')).disparada).toBe(true)
+    h.terminar('ITEM-A', 'Completed', '2027-01-05T14:10:00Z')
+    h.avanzar(20 * 60_000) // 14:20Z: dentro del enfriamiento
+    // Cada rechazo es una fila: 51 bastan para empujar la corrida previa fuera de una ventana de 50.
+    for (let i = 0; i < 51; i++) expect((await h.svc.ejecutar('finanzas', 'saldos', `r${i}@x`)).disparada).toBe(false)
+    const r = await h.svc.ejecutar('finanzas', 'saldos', 'b@x')
+    expect(r.mensaje).toContain('se puede volver a lanzar desde las 12:10')
+    expect(h.motor.disparos).toHaveLength(1)
+    // Control: pasado el plazo, el mismo pedido dispara.
+    h.avanzar(51 * 60_000)
+    expect((await h.svc.ejecutar('finanzas', 'saldos', 'b@x')).disparada).toBe(true)
+  })
+
   it('una corrida que no lanzó Mira no cuenta para el enfriamiento (control del anterior)', async () => {
     const h = await arnes({ decls: { saldos: { ...DECL, minIntervaloSeg: 3600 } } })
     h.motor.instancias.set('ITEM-A', [{ id: 'ajena', estado: 'Completed', startedAt: '2027-01-05T13:50:00Z', endedAt: '2027-01-05T13:59:00Z' }])
@@ -363,6 +378,16 @@ describe('ejecutar · registro del pedido y línea en el registro de actos', () 
       { engine: ENGINE, argumentos: '--corte 2027-01-05' },
       { engine: ENGINE_B },
     ])
+  })
+
+  it('estado(): 21 rechazos sobre una corrida en curso no le borran el «En curso» (sin ventana)', async () => {
+    const h = await arnes()
+    expect((await h.svc.ejecutar('finanzas', 'saldos', 'a@x')).disparada).toBe(true)
+    h.motor.instancias.get('ITEM-A')![0]!.estado = 'InProgress'
+    for (let i = 0; i < 21; i++) expect((await h.svc.ejecutar('finanzas', 'saldos', `r${i}@x`)).disparada).toBe(false)
+    const ultimo = (await h.svc.estado('finanzas')).find((e) => e.processId === 'saldos')?.ultimo
+    expect(ultimo).toMatchObject({ byUser: 'a@x', instanceId: 'inst-1' })
+    expect(ultimo?.cerradaAt).toBeUndefined()
   })
 
   it('estado(): solo los procesos del dominio que declaran `ejecutar`, con su último pedido', async () => {

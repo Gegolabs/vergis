@@ -278,6 +278,25 @@ export function pedidosDeProceso(db: SqlDb, processId: string, limit = 10): Pedi
   return query(db, `SELECT * FROM proceso_ejecucion WHERE process_id = ? ORDER BY id DESC LIMIT ?`, [processId, Math.max(1, limit)]).map(pedidoOf)
 }
 
+/**
+ * El último pedido del proceso que disparó y ya cerró (la corrida previa del enfriamiento), sin
+ * ventana: cada rechazo es una fila, así que «los últimos N» se vacía a fuerza de clics.
+ */
+export function ultimoPedidoTerminado(db: SqlDb, processId: string, excluirId?: number): PedidoEjecucionRow | null {
+  const r = query(
+    db,
+    `SELECT * FROM proceso_ejecucion WHERE process_id = ? AND disparada_at IS NOT NULL AND cerrada_at IS NOT NULL AND id <> ? ORDER BY id DESC LIMIT 1`,
+    [processId, excluirId ?? -1],
+  )[0]
+  return r ? pedidoOf(r) : null
+}
+
+/** El último pedido del proceso que disparó o que sigue abierto (el estado del proceso), sin ventana. */
+export function ultimoPedidoVigente(db: SqlDb, processId: string): PedidoEjecucionRow | null {
+  const r = query(db, `SELECT * FROM proceso_ejecucion WHERE process_id = ? AND (disparada_at IS NOT NULL OR cerrada_at IS NULL) ORDER BY id DESC LIMIT 1`, [processId])[0]
+  return r ? pedidoOf(r) : null
+}
+
 /** El pedido que lanzó una instancia del motor, si fue nuestro. */
 export function pedidoDeInstancia(db: SqlDb, instanceId: string): PedidoEjecucionRow | null {
   const r = query(db, `SELECT * FROM proceso_ejecucion WHERE instance_id = ? ORDER BY id DESC LIMIT 1`, [instanceId])[0]
@@ -296,6 +315,8 @@ export interface ProcesoEjecucionStore {
   pedidosEjecucionAbiertos(): Promise<PedidoEjecucionRow[]>
   pedidosEjecucionDeProceso(processId: string, limit?: number): Promise<PedidoEjecucionRow[]>
   pedidoEjecucionDeInstancia(instanceId: string): Promise<PedidoEjecucionRow | null>
+  ultimoPedidoEjecucionTerminado(processId: string, excluirId?: number): Promise<PedidoEjecucionRow | null>
+  ultimoPedidoEjecucionVigente(processId: string): Promise<PedidoEjecucionRow | null>
 }
 
 // ─── El servicio ────────────────────────────────────────────────────────────────────────────────
@@ -462,7 +483,7 @@ export function createEjecutarAhora(deps: EjecutarAhoraDeps): EjecutarAhora {
         const decl = deps.declaracion(p.id)
         if (!decl) continue
         // El último pedido que DISPARÓ o que sigue abierto: un rechazo no es el estado del proceso.
-        const ultimo = (await deps.store.pedidosEjecucionDeProceso(p.id, 20)).find((x) => x.disparadaAt || !x.cerradaAt)
+        const ultimo = (await deps.store.ultimoPedidoEjecucionVigente(p.id)) ?? undefined
         out.push({ processId: p.id, confirmar: decl.confirmar, ...(ultimo ? { ultimo } : {}) })
       }
       return out
@@ -505,7 +526,7 @@ export function createEjecutarAhora(deps: EjecutarAhoraDeps): EjecutarAhora {
 
       // 4 · Enfriamiento desde el fin de la última corrida lanzada por Mira.
       if (decl.minIntervaloSeg > 0) {
-        const previa = (await deps.store.pedidosEjecucionDeProceso(proc.id, 50)).find((x) => x.id !== pedidoId && x.disparadaAt && x.cerradaAt)
+        const previa = await deps.store.ultimoPedidoEjecucionTerminado(proc.id, pedidoId)
         const fin = previa ? Date.parse(previa.finAt ?? previa.cerradaAt ?? '') : NaN
         if (!Number.isNaN(fin) && ahora() < fin + decl.minIntervaloSeg * 1000) {
           return rechazar(pedidoId, proc, domainId, by, `la última corrida lanzada desde Mira terminó a las ${hora(fin)}; se puede volver a lanzar desde las ${hora(fin + decl.minIntervaloSeg * 1000)}.`)
