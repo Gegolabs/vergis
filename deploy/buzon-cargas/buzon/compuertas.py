@@ -16,6 +16,8 @@ from email.utils import getaddresses
 AUTHSERV_MICROSOFT = "mx.microsoft.com"
 CABECERA_AR = "authentication-results"
 CABECERA_AUTHAS = "x-ms-exchange-organization-authas"
+CABECERA_TENANT = "x-ms-exchange-crosstenant-id"
+CABECERA_CT_AUTHAS = "x-ms-exchange-crosstenant-authas"
 
 # Una dirección con una sola arroba, sin espacios ni controles, dominio con al menos un punto.
 _DIRECCION = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$")
@@ -164,7 +166,7 @@ def resultados_ar(valor: str) -> list:
     return salida
 
 
-def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=()):
+def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=(), tenant_id: str = ""):
     """Compuerta 2. Devuelve Autenticado o Rechazo (cuarentena + aviso al operador, sin respuesta)."""
     direccion = direccion_from(cabeceras)
     if isinstance(direccion, Rechazo):
@@ -201,6 +203,32 @@ def autenticar(cabeceras, interno_habilitado: bool = False, dominios_internos=()
             return Rechazo("AuthAs: Internal con la compuerta interna deshabilitada")
         if dominio not in dominios_internos:
             return Rechazo("AuthAs: Internal desde un dominio que no es interno")
+        # Lo que distingue el origen interno es AuthAs MÁS X-MS-Exchange-CrossTenant-AuthAs: medido en la
+        # casilla real (30-12), el interno trae «Internal» en las dos y el externo «Anonymous» en las dos.
+        # Prueba el origen SOLO bajo un supuesto no medido: que Exchange estampa o borra esas cabeceras
+        # cuando el correo entra anónimo (no se probó con una forjada). CrossTenant-AuthAs es redundancia
+        # de la misma fuente, no una prueba independiente. Exactamente UNA, con valor Internal.
+        ct_authas = _valores(cabeceras, CABECERA_CT_AUTHAS)
+        if not ct_authas:
+            return Rechazo("AuthAs: Internal sin X-MS-Exchange-CrossTenant-AuthAs")
+        if len(ct_authas) != 1:
+            return Rechazo(f"{len(ct_authas)} X-MS-Exchange-CrossTenant-AuthAs (se exige exactamente una)")
+        if _desplegar(ct_authas[0]).lower() != "internal":
+            return Rechazo(f"AuthAs: Internal con X-MS-Exchange-CrossTenant-AuthAs: {_desplegar(ct_authas[0])[:40]}")
+        # X-MS-Exchange-CrossTenant-Id es solo coherencia, no prueba de origen (el externo también trae
+        # una, con el tenant propio): exactamente UNA, y que sea el tenant de la casilla. Ausente,
+        # repetida o de otro tenant va a cuarentena; sin tenant declarado no se acepta ningún interno.
+        tenants = _valores(cabeceras, CABECERA_TENANT)
+        if not tenants:
+            return Rechazo("AuthAs: Internal sin X-MS-Exchange-CrossTenant-Id")
+        if len(tenants) != 1:
+            return Rechazo(f"{len(tenants)} X-MS-Exchange-CrossTenant-Id (se exige exactamente una)")
+        propio = (tenant_id or "").strip().lower()
+        if not propio:
+            return Rechazo("AuthAs: Internal sin tenant declarado en la configuración")
+        tenant = _desplegar(tenants[0]).lower()
+        if tenant != propio:
+            return Rechazo(f"AuthAs: Internal con X-MS-Exchange-CrossTenant-Id de otro tenant: {tenant[:40]}")
         return Autenticado(direccion, "interno", ar, authas)
 
     return Rechazo(f"AuthAs no admitido: {authas[:40]}")

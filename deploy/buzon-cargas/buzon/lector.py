@@ -165,7 +165,7 @@ class Lector:
             return
 
         # 2 · autenticación fail-closed
-        auth = compuertas.autenticar(cab, self.cfg.interno_habilitado, self.cfg.dominios_internos)
+        auth = compuertas.autenticar(cab, self.cfg.interno_habilitado, self.cfg.dominios_internos, self.cfg.tenant_id)
         if isinstance(auth, compuertas.Rechazo):
             log.warning("cuarentena (autenticación): %s", auth.motivo)
             self._cuarentena(gid, "correo en cuarentena", f"Motivo: {auth.motivo}\n{resumen}")

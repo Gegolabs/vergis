@@ -153,6 +153,28 @@ class CompuertasDelCiclo(Base):
         self.assertSinCargaNiRespuesta()
         self.assertEqual(self.movidos()[0][2], self.carpeta_de("cuarentena"))
 
+    def test_interno_con_tenant_de_la_config_carga(self):
+        # El lector pasa su `tenant_id` a la compuerta: con el propio carga, con otro va a cuarentena.
+        self.cfg.interno_habilitado = True
+        self.cfg.dominios_internos = ("cliente.example",)
+        h = cabeceras(From="persona@cliente.example", X_MS_Exchange_Organization_AuthAs="Internal",
+                      X_MS_Exchange_CrossTenant_AuthAs="Internal", X_MS_Exchange_CrossTenant_Id=self.cfg.tenant_id)
+        self.g.agregar("m1", h, [planilla()])
+        self.lector.ciclo()
+        self.assertEqual(len(self.n.cargas), 1)
+        self.assertEqual(self.n.cargas[0]["acto"]["authas"], "Internal")
+
+    def test_interno_de_otro_tenant_va_a_cuarentena(self):
+        self.cfg.interno_habilitado = True
+        self.cfg.dominios_internos = ("cliente.example",)
+        h = cabeceras(From="persona@cliente.example", X_MS_Exchange_Organization_AuthAs="Internal",
+                      X_MS_Exchange_CrossTenant_AuthAs="Internal", X_MS_Exchange_CrossTenant_Id="otro-tenant")
+        self.g.agregar("m1", h, [planilla()])
+        self.lector.ciclo()
+        self.assertSinCargaNiRespuesta()
+        self.assertEqual(self.movidos()[0][2], self.carpeta_de("cuarentena"))
+        self.assertEqual(len(self.avisos()), 1)
+
     def test_remitente_no_declarado_silencio(self):
         self.n.respuestas.append((403, {"estado": "rechazado", "error": "remitente-no-declarado",
                                          "motivo": "remitente-no-declarado", "remitente_declarado": False}))
