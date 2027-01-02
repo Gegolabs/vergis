@@ -54,6 +54,25 @@ import {
   type ServiceRenewal,
   type ServiceToken,
 } from './service-identity'
+import {
+  cerrarPedido,
+  crearPedido,
+  ensureProcesoEjecucionTables,
+  leerPedido,
+  leerReserva,
+  liberarReserva,
+  marcarDisparo,
+  pedidoDeInstancia,
+  pedidosAbiertos,
+  pedidosDeProceso,
+  ultimoPedidoTerminado,
+  ultimoPedidoDisparado,
+  tomarReserva,
+  type PedidoEjecucionRow,
+  type ProcesoEjecucionStore,
+  type ReservaEjecucionRow,
+  type ResultadoEjecucion,
+} from './ejecutar-ahora'
 import type { RunRecord, RunStatus } from './ingestion-observability'
 import type { ClaveAccion } from './intake-revert'
 import type { OneLakeEntry } from './intake-onelake'
@@ -799,7 +818,8 @@ export interface GovernanceStore
     IngestionRunStore,
     IntakeWatchStore,
     IdentityClaimStore,
-    JobPublicationStore {
+    JobPublicationStore,
+    ProcesoEjecucionStore {
   close(): Promise<void>
 }
 
@@ -1468,6 +1488,9 @@ export class SqliteGovernanceStore implements GovernanceStore {
     // Identidades de servicio (diseño 022 §3.1): tablas propias y aditivas; sus ops viven en
     // `service-identity.ts` (puras sobre SqlDb, el mismo patrón que el ledger de arriba).
     ensureServiceIdentityTables(db)
+    // «Ejecutar ahora» (A1, diseño 463 del lab): registro de pedidos y reserva por item del motor. Tabla
+    // nueva + índice nuevo, aditivos: el anillo anterior abre este archivo sin mirarlas (no sube SCHEMA_VERSION).
+    ensureProcesoEjecucionTables(db)
     // Semilla de la secuencia de códigos PI (idempotente: OR IGNORE no re-siembra si ya existe).
     db.run(`INSERT OR IGNORE INTO miranda_seq (id, next_code) VALUES (1, ?)`, [MIRANDA_SEQ_SEED])
     applySeed(db, seed)
@@ -2607,6 +2630,52 @@ export class SqliteGovernanceStore implements GovernanceStore {
     const nuevo = resolveUnknownPublication(this.db, id, resolution)
     this.persist()
     return nuevo
+  }
+
+  // ── ProcesoEjecucionStore («Ejecutar ahora», A1): funciones puras de `ejecutar-ahora.ts` + persist ──
+  async crearPedidoEjecucion(p: Parameters<typeof crearPedido>[1]): Promise<number> {
+    const id = crearPedido(this.db, p)
+    this.persist()
+    return id
+  }
+  async pedidoEjecucion(id: number): Promise<PedidoEjecucionRow | null> {
+    return leerPedido(this.db, id)
+  }
+  async tomarReservaEjecucion(engine: Pick<EngineRef, 'workspaceId' | 'itemId'>, pedidoId: number, venceAt: string, tomadaAt?: string): Promise<boolean> {
+    const ok = tomarReserva(this.db, engine, pedidoId, venceAt, tomadaAt)
+    if (ok) this.persist()
+    return ok
+  }
+  async reservaEjecucion(engine: Pick<EngineRef, 'workspaceId' | 'itemId'>): Promise<ReservaEjecucionRow | null> {
+    return leerReserva(this.db, engine)
+  }
+  async liberarReservaEjecucion(engine: Pick<EngineRef, 'workspaceId' | 'itemId'>, pedidoId: number): Promise<void> {
+    liberarReserva(this.db, engine, pedidoId)
+    this.persist()
+  }
+  async marcarDisparoEjecucion(pedidoId: number, instanceId: string | undefined, at?: string): Promise<void> {
+    marcarDisparo(this.db, pedidoId, instanceId, at)
+    this.persist()
+  }
+  async cerrarPedidoEjecucion(pedidoId: number, resultado: ResultadoEjecucion, opts: { motivo?: string; finAt?: string; at?: string } = {}): Promise<boolean> {
+    const cerrado = cerrarPedido(this.db, pedidoId, resultado, opts)
+    if (cerrado) this.persist()
+    return cerrado
+  }
+  async pedidosEjecucionAbiertos(): Promise<PedidoEjecucionRow[]> {
+    return pedidosAbiertos(this.db)
+  }
+  async pedidosEjecucionDeProceso(processId: string, limit?: number): Promise<PedidoEjecucionRow[]> {
+    return pedidosDeProceso(this.db, processId, limit)
+  }
+  async pedidoEjecucionDeInstancia(instanceId: string): Promise<PedidoEjecucionRow | null> {
+    return pedidoDeInstancia(this.db, instanceId)
+  }
+  async ultimoPedidoEjecucionTerminado(processId: string, excluirId?: number): Promise<PedidoEjecucionRow | null> {
+    return ultimoPedidoTerminado(this.db, processId, excluirId)
+  }
+  async ultimoPedidoEjecucionDisparado(processId: string): Promise<PedidoEjecucionRow | null> {
+    return ultimoPedidoDisparado(this.db, processId)
   }
 
   // ── IngestionRunStore (proyección de corridas + schedule observado, issue #105) ──

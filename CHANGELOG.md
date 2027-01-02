@@ -63,6 +63,44 @@ veinte minutos después del tag. Detalle y comandos en [`scripts/README-fabric-l
 
 ## Sin publicar
 
+### «Ejecutar ahora» un proceso desde Frescura: la clave `ejecutar` (CAP-246)
+
+- **Botón «Ejecutar ahora» en la vista de procesos del dominio** (`/admin/dominio/<id>/frescura`), junto a pausar y aplicar cadencia, para un proceso con un solo `engine`. Lanza el item del motor del proceso. Solo aparece, y el servidor solo acepta el pedido, si el proceso declara `ejecutar:` en `VERGIS_SOURCES`. Sin la clave, no hay botón.
+- **La clave `ejecutar` del proceso**: `confirmar` (texto de la confirmación, obligatorio), `minIntervalo` (enfriamiento desde el fin de la última corrida lanzada por Mira, obligatorio; `0m` = sin enfriamiento), `reservaMax` (tope de la reserva, obligatorio, mayor que cero y hasta 24h) y `argumentos` (opcional, string). Las duraciones van como `60m`, `2h`, `45s` o ISO `PT1H30M`. Se valida al cargar: una clave desconocida, una duración sin unidad, un campo obligatorio ausente o `ejecutar` en un proceso sin `engine` tumban el arranque nombrando el proceso, y en la recarga se conserva lo vigente. La declaración no se siembra en el store: vive en la config viva, así que quitarla del YAML apaga el botón desde la recarga siguiente.
+- **Autoriza el mismo `canMng` del dominio que pausar y aplicar cadencia**, con la pertenencia del proceso al dominio validada en el servidor (fail-closed). El POST lleva CSRF como el resto.
+- **La confirmación la muestra el servidor**: el primer POST devuelve una página con el texto de `confirmar` escapado, y solo un segundo POST con `confirmado=si` lanza. No hay `confirm()` de JavaScript.
+- **Guarda viva**: antes de lanzar se lee `jobs/instances` del item en el motor, no la proyección. Si hay una corrida `NotStarted` o `InProgress`, si la lectura falla o si el motor informa un estado que no conocemos, no se lanza y la página dice por qué («ya hay una corrida en curso desde las HH:MM (lanzada por <correo> | no la lanzó Mira)»). La lectura de la guarda es `FabricJobStatus.listInstancesVivas`, que conserva el estado crudo. `listInstances` y su `toRunStatus` (desconocido → `NotStarted`) no cambian.
+- **Enfriamiento** (`minIntervalo`) desde el fin de la última corrida lanzada desde Mira. La corrida previa se consulta sin ventana: los pedidos rechazados, que también son filas, no la sacan de vista.
+- **Reserva por item del motor en el store, con índice único** (`proceso_ejecucion_reserva`), tomada antes del POST. La libera el lazo nuevo `ejecutar-ahora` (cada 30 s, solo en el nodo que tiene el control) al ver la instancia terminada o al cumplirse `reservaMax`; también se libera si el POST falla.
+- **Registro**: una fila por pedido en `proceso_ejecucion` (proceso, dominio, correo, instante, instancia, resultado y motivo al cerrar), también los rechazados, y una línea en el registro de actos (`frescura-ejecutar` al pedir, `frescura-ejecutar-cierre` al cerrar). La fila del proceso dice «En curso desde HH:MM · por <correo>», «Terminó · ok» o «Falló · <motivo>», y la página se recarga sola cada 15 s mientras hay una corrida lanzada desde acá sin cerrar. «En curso» exige que el motor haya aceptado el POST: un pedido que quedó a medias sin disparar no se muestra y lo cierra el lazo a la hora («sin-cierre»). Una corrida viva que no casa con un pedido nuestro dice «no la lanzó Mira»; si el store no responde la atribución, el rechazo dice «no se pudo saber quién la lanzó». Los fallos que la vuelta del lazo, la vista y la atribución toleran quedan en el log (`[ejecutar-ahora]`, `[admin] ejecutar-ahora`).
+- **`runNow` acepta argumentos y devuelve la instancia.** `FabricJobs.runNow(trigger, target?, { argumentos })` manda cuerpo (`executionData.commandLineArguments`, JSON) **solo** si hay argumentos, y devuelve `{ instanceId, location }` leídos del `Location` del 202 (un `Location` con un escape `%` mal formado no lanza: deja `instanceId` ausente). Sin argumentos, el POST es el de siempre: mismo URL, sin cuerpo, sin content-type, mismo manejo del 202 y de los errores. Así lo siguen llamando la carga por archivo, el reproceso y la reversión, que ignoran el retorno.
+- **Esquema del store de gobierno**: dos tablas y tres índices nuevos, aditivos. `SCHEMA_VERSION` sigue en 1 y el label `vergis.schema.stores` no cambia. La 0.57.0 abre y escribe un archivo con las tablas nuevas, así que la vuelta atrás no exige restaurar nada.
+
+**Qué exige al operador:**
+
+1. **Nada para seguir como estaba.** Sin `ejecutar:` en ningún proceso, ningún botón aparece. El lazo `ejecutar-ahora` se declara igual (si hay motor cableado) y, sin pedidos abiertos, no lee nada.
+2. **Para ofrecer el botón en un proceso**, en `sources.yaml`:
+
+   ```yaml
+   processes:
+     - id: carga_saldos
+       label: Ingesta de saldos
+       sourceId: sap
+       engine: { workspaceId: …, itemId: …, jobType: sparkjob }
+       ejecutar:
+         confirmar: "Vuelve a cargar la semana con lo que SAP tenga ahora."
+         minIntervalo: 60m
+         reservaMax: 90m
+         argumentos: "intake"     # opcional
+   ```
+
+   La recarga en caliente de `VERGIS_SOURCES` lo toma.
+3. **Quién puede apretarlo**: quien gestiona el dominio (stewards, grupos steward, admins). Es el mismo permiso de pausar, aplicar cadencia y subir por `/cargar`.
+
+**Medido.** `tests/ejecutar-ahora.test.ts` (servicio sobre el store real): la declaración y sus rechazos; el índice único (el segundo pedido sobre el mismo item choca, aun con otra grafía; otro item no); proceso de otro dominio, sin `ejecutar`, desconocido o vacío se niega sin registrar ni lanzar, y desde su dominio lanza; corrida `InProgress` o `NotStarted` ajena, lanzada desde Mira, lectura fallida y estado desconocido no lanzan, y con un estado terminal sí; enfriamiento dentro y fuera de plazo, también tras 51 rechazos, y una corrida ajena no cuenta; dos pedidos simultáneos lanzan uno solo, y sobre items distintos los dos; la reserva se libera al terminar, al fallar el POST y al vencer `reservaMax`, y no antes; registro y actos; `estado()` conserva el «En curso» tras 21 rechazos y no toma un pedido a medias; la vuelta con el motor ilegible y la atribución con el store caído quedan en el log; argumentos presentes y ausentes; el esquema se crea sin subir `user_version` ni dejar respaldo. `tests/admin-ejecutar-ahora.test.ts` (la ruta con el servicio real): botón solo con `ejecutar`; confirmación con apóstrofo, comillas y `<` escapados y sin `confirm(`; sin `confirmado=si` no lanza; 403 a quien no gestiona y al steward de otro dominio; proceso ajeno o sin `ejecutar` forzado por el formulario; CSRF inválido; los estados de la fila y la recarga, sin «En curso» ni recarga para un pedido abierto sin disparo; el store caído deja la vista sin botones y en el log. `tests/run-now-a1.test.ts`: el POST sin argumentos tiene exactamente tres claves, solo el bearer y ningún cuerpo, y la misma aserción falla con argumentos; 200 y 202 son éxito y un 4xx lanza el mismo mensaje; el `Location` del 202, y el mal formado no lanza. Once mutantes (índice no único, sin guarda, estado desconocido aceptado, sin enfriamiento, POST fallido que no suelta, `reservaMax` que no vence, `runNow` siempre con cuerpo, sin confirmación, sin exigir `ejecutar`, sin pertenencia, texto sin escapar) ponen la suite en rojo.
+
+**Sin medir contra Fabric.** El argumento por corrida se midió el 30-12 en el endpoint propio del SJD (`sparkJobDefinitions/<id>/jobs/sparkjob/instances`). `runNow` usa el genérico (`items/<id>/jobs/instances?jobType=…`), y que ese endpoint aplique `executionData.commandLineArguments` no está medido. El `Location` del 202 se midió en el genérico sobre un pipeline (`jobType=Pipeline`, sin cuerpo); sobre un SJD, sin medir. Sin `Location`, el pedido queda abierto hasta `reservaMax` y cierra «sin-cierre».
+
 ### Lector de buzón: el correo interno exige `CrossTenant-AuthAs: Internal` y el tenant propio
 
 - **Lo que distingue el origen interno es `X-MS-Exchange-Organization-AuthAs` más `X-MS-Exchange-CrossTenant-AuthAs`.** Medido el 30-12 en la casilla real, leyendo por Graph: el correo interno trae `Internal` en las dos, y los externos traen `Anonymous` en las dos. **Eso prueba el origen solo bajo un supuesto que no se midió**: que Exchange estampa o borra esas cabeceras cuando el correo entra anónimo, de modo que una forjada por el remitente no sobrevive. No se probó con una cabecera forjada. Y `CrossTenant-AuthAs` es redundancia de la misma fuente (Exchange), no una prueba independiente: si el supuesto falla para una, no hay razón medida para creer que vale para la otra. La rama interna de la compuerta de autenticación (`AuthAs: Internal`) exige ahora además **exactamente una** `X-MS-Exchange-CrossTenant-AuthAs`, con valor `Internal` (sin distinguir mayúsculas y sin espacios en los bordes).

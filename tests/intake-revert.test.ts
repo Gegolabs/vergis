@@ -139,7 +139,7 @@ describe('intake-revert · ejecución del plan (#63)', () => {
       copy: async (t, from, to) => { orden.push(`copy ${to}`); return reader.copy(t, from, to) },
       remove: async (t, p) => { orden.push(`remove ${p}`); return reader.remove(t, p) },
     }
-    const runNow = vi.fn(async () => {})
+    const runNow = vi.fn(async () => ({}))
     const slot = slotCon()
     const deps = { reader: espiado, intake: lake.intake, uploads: uploadsCon([UPLOAD]), jobs: { runNow } as FabricJobs }
     const plan = await deriveRevertPlan(deps, slot, { uploadId: 7 })
@@ -163,7 +163,7 @@ describe('intake-revert · ejecución del plan (#63)', () => {
   it('(i) el sidecar ausente en _processed/ no aborta la re-materialización', async () => {
     const lake = fixture() // v1.xlsx no tiene sidecar archivado
     const slot = slotCon()
-    const deps = depsDe(lake, { runNow: async () => {} })
+    const deps = depsDe(lake, { runNow: async () => ({}) })
     const plan = await deriveRevertPlan(deps, slot, { uploadId: 7 })
     const out = await executeRevertPlan(deps, slot, plan.hash, { uploadId: 7 }, 'steward@ga.test')
     expect(out.ok).toBe(true)
@@ -176,7 +176,7 @@ describe('intake-revert · ejecución del plan (#63)', () => {
     lake.put(`${PROC}/W28/saldos.xlsx`, CARGA, '2026-07-13T16:19:00Z')
     const slot = slotCon({ revert_delete: true })
     expect(slot.revertDelete).toBe(true)
-    const runNow = vi.fn(async () => {})
+    const runNow = vi.fn(async () => ({}))
     const deps = depsDe(lake, { runNow })
     const plan = await deriveRevertPlan(deps, slot, { uploadId: 7 })
     expect(plan.claves).toEqual([{ clave: 'W28', accion: 'vaciar', revertido: `${PROC}/W28/saldos.xlsx` }])
@@ -195,7 +195,7 @@ describe('intake-revert · ejecución del plan (#63)', () => {
     const lake = new FakeLake()
     lake.put(`${PROC}/W28/saldos.xlsx`, CARGA, '2026-07-13T16:19:00Z')
     const antes = lake.paths()
-    const runNow = vi.fn(async () => {})
+    const runNow = vi.fn(async () => ({}))
     const slot = slotCon()
     const deps = depsDe(lake, { runNow })
     const plan = await deriveRevertPlan(deps, slot, { uploadId: 7 })
@@ -209,7 +209,7 @@ describe('intake-revert · ejecución del plan (#63)', () => {
   it('(e) hash mismatch: el estado del slot cambió ⇒ no ejecuta y devuelve el plan fresco', async () => {
     const lake = fixture()
     const slot = slotCon()
-    const deps = depsDe(lake, { runNow: async () => {} })
+    const deps = depsDe(lake, { runNow: async () => ({}) })
     const plan = await deriveRevertPlan(deps, slot, { uploadId: 7 })
     // Alguien subió una carga posterior a W28 entre la confirmación y la ejecución.
     lake.put(`${PROC}/W28/posterior.xlsx`, 'lo-que-llego-despues', '2026-07-30T12:00:00Z')
@@ -225,7 +225,7 @@ describe('intake-revert · ejecución del plan (#63)', () => {
   it('(f) re-entrada: tras ejecutar, el plan re-derivado ya no tiene acciones con efecto', async () => {
     const lake = fixture()
     const slot = slotCon()
-    const deps = depsDe(lake, { runNow: async () => {} })
+    const deps = depsDe(lake, { runNow: async () => ({}) })
     const plan = await deriveRevertPlan(deps, slot, { uploadId: 7 })
     expect((await executeRevertPlan(deps, slot, plan.hash, { uploadId: 7 }, 'steward@ga.test')).ok).toBe(true)
     const otra = await deriveRevertPlan(deps, slot, { uploadId: 7 })

@@ -235,8 +235,22 @@ export type { SlotObservation, MedidaCalidad, SlotAlertReason, SlotWatchState, S
 export type { IntakeSlot, IntakeMail, IntakeMetaField, IntakeMetaOption, IntakeCatalog, IntakeMetaType, IntakeFromFilename, IntakeTarget, IntakeTrigger, ValidateResult, ValidateMetaResult, DeriveResult } from './intake'
 export { credentialProviderFor, resolveAuthMode, SCOPE_ONELAKE, SCOPE_FABRIC } from './aad-token'
 export type { CredentialProvider, TokenSource, AccessToken, AuthMode, CredentialSource, SqlAuth, CredentialProviderOpts } from './aad-token'
-export { createOneLakeIntake, createOneLakeReader, createFabricJobs, createFabricJobStatus, asUtcIso } from './intake-onelake'
-export type { OneLakeIntake, OneLakeReader, OneLakeListingReader, OneLakeListing, OneLakeEntry, FabricJobs, FabricJobStatus } from './intake-onelake'
+export { createOneLakeIntake, createOneLakeReader, createFabricJobs, createFabricJobStatus, asUtcIso, instanceIdDeLocation } from './intake-onelake'
+export type { OneLakeIntake, OneLakeReader, OneLakeListingReader, OneLakeListing, OneLakeEntry, FabricJobs, FabricJobStatus, RunNowOptions, RunNowStarted } from './intake-onelake'
+export { createEjecutarAhora, parseEjecutarDecl, duracionASegundos, ensureProcesoEjecucionTables } from './ejecutar-ahora'
+export type {
+  EjecutarDecl,
+  EjecutarAhora,
+  EjecutarAhoraOps,
+  EjecutarAhoraDeps,
+  EstadoEjecucion,
+  DesenlacePedido,
+  InstanciaViva,
+  PedidoEjecucionRow,
+  ReservaEjecucionRow,
+  ResultadoEjecucion,
+  ProcesoEjecucionStore,
+} from './ejecutar-ahora'
 export { deriveRevertPlan, executeRevertPlan, revertManifestName, buildRevertManifest } from './intake-revert'
 export type { RevertPlan, RevertDeps, RevertRef, RevertResult, ClaveAccion } from './intake-revert'
 export { createFabricScheduler, createFabricEngineClient } from './fabric-engine'
